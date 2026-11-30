@@ -23,9 +23,12 @@ def build_storypack_goal_intake(
     # Dynamic proposals must never enter the existing static-only trusted pipeline.
     if pack.dynamic_motion is not None and not scoped_dynamic:
         reasons.append("DYNAMIC_SCOPED_GOAL_REQUIRED")
-    if pack.output_profile != "p0_landscape" or (
-        width, height, fps, seconds
-    ) != (832, 480, 24, _P0_SECONDS_PER_SHOT):
+    allowed_geometry = {("p0_landscape", 832, 480)}
+    if scoped_dynamic and pack.dynamic_motion is not None:
+        allowed_geometry.add(("design_portrait", 480, 832))
+    if (pack.output_profile, width, height) not in allowed_geometry or (
+        fps, seconds
+    ) != (24, _P0_SECONDS_PER_SHOT):
         reasons.append("P0_OUTPUT_PROFILE_UNSUPPORTED")
     if len(pack.shots) != _P0_SHOTS:
         reasons.append("P0_REQUIRES_EXACTLY_THREE_SHOTS")
@@ -39,7 +42,12 @@ def build_storypack_goal_intake(
         "目标：通过现有 Mac Core 本地 video.creative Goal 完成证据核验、导演创意及正式生产规划；不直接执行 GPU。",
         f"故事：{pack.title}。",
         f"目标与结局：{pack.story.goal}；{pack.story.payoff}",
-        "创作边界：832×480、24fps、每镜97渲染帧；所有角色、场景、风格来源及主人权限必须真实核验，未授权则停在 NeedsHuman。",
+        (
+            "创作边界：832×480、24fps、每镜97渲染帧；所有角色、场景、风格来源及主人权限必须真实核验，未授权则停在 NeedsHuman。"
+            if pack.output_profile == "p0_landscape"
+            else "创作边界：竖屏 9:16（video.vertical.v1，480×832 草稿几何）、24fps、每镜97渲染帧；"
+            "所有角色、场景、风格来源及主人权限必须真实核验，未授权则停在 NeedsHuman。"
+        ),
         f"角色草稿标签：{pack.character_ref}；场景草稿标签：{pack.scene_ref}；风格草稿标签：{pack.style_ref or '未提供'}。这些标签不是已认证资产。",
     ]
     for shot in pack.shots:

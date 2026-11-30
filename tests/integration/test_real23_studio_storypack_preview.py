@@ -467,10 +467,11 @@ def scoped_story(studio):
 
 
 @pytest.mark.parametrize(
-    ("dynamic", "model_declares_human"), [(False, False), (True, False), (True, True)]
+    ("dynamic", "model_declares_human", "portrait"),
+    [(False, False, False), (True, False, False), (True, True, False), (True, False, True)],
 )
 def test_scoped_goal_pins_exact_existing_packet_and_local_workflow(
-    studio, scoped_story, dynamic, model_declares_human,
+    studio, scoped_story, dynamic, model_declares_human, portrait,
 ):
     from picotoopet_core.autonomous.discovery import ContentDiscoveryCoordinator
     from picotoopet_core.autonomous.evidence_ledger import CanonicalEvidenceLedger
@@ -478,6 +479,10 @@ def test_scoped_goal_pins_exact_existing_packet_and_local_workflow(
 
     if dynamic:
         scoped_story["storypack"]["dynamic_motion"] = dynamic_dinner_pack()["dynamic_motion"]
+        if portrait:
+            # Owner decision 2026-11-30: the film is 9:16, matching the verified
+            # portrait FLUX runner (864x1536) and LTX validation (704x1280).
+            scoped_story["storypack"]["output_profile"] = "design_portrait"
         preview = studio.post(ROUTE, json=scoped_story["storypack"])
         assert preview.status_code == 200, preview.text
         scoped_story["confirmed_subject_sha256"] = preview.json()["owner_review_subject"]["subject_sha256"]
@@ -607,6 +612,7 @@ def test_scoped_goal_pins_exact_existing_packet_and_local_workflow(
     if dynamic:
         _verify_dynamic_creative_and_production_gate(
             studio, created, binding, job, source, model_declares_human=model_declares_human,
+            portrait=portrait,
         )
         return
 
@@ -772,9 +778,22 @@ def test_motion_extension_does_not_change_legacy_digest(studio):
     assert normal["canonical_goal_intake"]["ready_for_user_submission"] is True
 
 
+def test_dynamic_motion_accepts_owner_selected_portrait_profile(studio):
+    """Owner decision 2026-11-30: the film is 9:16 (verified FLUX/LTX chain is portrait)."""
+
+    pack = dynamic_dinner_pack()
+    pack["output_profile"] = "design_portrait"
+    response = studio.post(ROUTE, json=pack)
+    assert response.status_code == 200, response.text
+    preview = response.json()
+    assert preview["dynamic_motion_proposal"]["status"] == "DYNAMIC_PROPOSAL_REQUIRES_OWNER_REVIEW"
+    assert preview["dynamic_motion_proposal"]["owner_approved"] is False
+    assert preview["dynamic_motion_proposal"]["gpu_post_authorized"] is False
+
+
 @pytest.mark.parametrize("case", [
     "event_order", "same_location", "close_approach", "duplicate_framing",
-    "foreign_shot", "noncontinuous", "portrait", "extra_cast", "fake_approval",
+    "foreign_shot", "noncontinuous", "extra_cast", "fake_approval",
 ])
 def test_dynamic_motion_invalid_input_fails_closed(studio, case):
     pack = dynamic_dinner_pack()
@@ -793,8 +812,6 @@ def test_dynamic_motion_invalid_input_fails_closed(studio, case):
         motion["shots"][2]["shot_id"] = "S99"
     elif case == "noncontinuous":
         pack["shots"][1]["handoff"] = "cut"
-    elif case == "portrait":
-        pack["output_profile"] = "design_portrait"
     elif case == "extra_cast":
         pack["supporting_character_refs"] = ["other_pet"]
     else:
@@ -873,7 +890,7 @@ def test_dynamic_motion_uses_existing_bible_and_shot_plan_but_stays_unapproved()
 
 
 def _verify_dynamic_creative_and_production_gate(
-    studio, created, binding, job, source, *, model_declares_human=False,
+    studio, created, binding, job, source, *, model_declares_human=False, portrait=False,
 ):
     """Real SQLite owner review and canonical durable Creative stages, CPU model fixture only.
 
@@ -988,7 +1005,7 @@ def _verify_dynamic_creative_and_production_gate(
                     "target_audience": "pet lovers", "customer_problem": "short story",
                     "value_proposition": "warmth", "primary_hook": "pet notices dinner",
                     "emotional_tone": "warm", "content_format": "short film",
-                    "output_profile_id": "video.landscape.v1",
+                    "output_profile_id": "video.vertical.v1" if portrait else "video.landscape.v1",
                     "duration_min_seconds": 12, "duration_max_seconds": 12,
                     "message_hierarchy": ["discover", "approach", "eat"],
                     "required_source_finding_refs": refs,
@@ -1018,6 +1035,9 @@ def _verify_dynamic_creative_and_production_gate(
     assert stages["dynamic_story_review.v1"]["motion_digest"] == motion["motion_digest"]
     assert stages["dynamic_story_review.v1"]["render_authorized"] is False
     assert len(stages["keyframe_kit.v1"]["keyframes"]) == 3
+    assert stages["creative_brief.v1"]["output_profile_id"] == (
+        "video.vertical.v1" if portrait else "video.landscape.v1"
+    )
     assert all("round steel bowl" in item["still_prompt"] for item in stages["keyframe_kit.v1"]["keyframes"])
     assert "walks left to right" in stages["shot_plan.v1"]["shots"][1]["action"]
     assert "first bites" in stages["shot_plan.v1"]["shots"][2]["action"]
@@ -1101,7 +1121,8 @@ def _verify_dynamic_creative_and_production_gate(
         assert task_plan["render_intent"] == "IMAGE_TO_VIDEO"
         assert task_plan["workflow_id"] == "comfy.wan22.ti2v5b.i2v.v1"
         assert (task_plan["width"], task_plan["height"], task_plan["fps"],
-                task_plan["frame_count"], task_plan["target_duration_ms"]) == (832, 480, 24, 97, 4000)
+                task_plan["frame_count"], task_plan["target_duration_ms"]) == (
+                    (480, 832, 24, 97, 4000) if portrait else (832, 480, 24, 97, 4000))
         ref = task_plan["reference_asset"]
         assert ref["approval_id"] == receipt["approval_id"]
         assert ref["approval_request_digest"] == receipt["approval_request_digest"]
