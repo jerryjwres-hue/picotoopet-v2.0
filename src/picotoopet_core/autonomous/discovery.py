@@ -211,12 +211,18 @@ class ContentDiscoveryCoordinator:
         successful: list[dict[str, str]] = []
         radar_inputs: list[RadarCandidateInput] = []
         failed_count = 0
+        # A zero-query (owner-bound StoryPack) run reports the skip without a counter:
+        # the progress contract requires total >= 1, and 0/0 is not real work.
         self._emit_progress(
             task=task,
             stage="research-search",
-            completed=0,
-            total=len(queries),
-            message=f"准备执行 {len(queries)} 个只读研究查询。",
+            completed=0 if queries else None,
+            total=len(queries) or None,
+            message=(
+                f"准备执行 {len(queries)} 个只读研究查询。"
+                if queries
+                else "已绑定主人审核声明的私有宠物剧本：不执行外部研究查询。"
+            ),
             component="research",
             details={"successful_sources": 0, "failed_sources": 0},
         )
