@@ -466,8 +466,12 @@ def scoped_story(studio):
     }
 
 
-@pytest.mark.parametrize("dynamic", [False, True])
-def test_scoped_goal_pins_exact_existing_packet_and_local_workflow(studio, scoped_story, dynamic):
+@pytest.mark.parametrize(
+    ("dynamic", "model_declares_human"), [(False, False), (True, False), (True, True)]
+)
+def test_scoped_goal_pins_exact_existing_packet_and_local_workflow(
+    studio, scoped_story, dynamic, model_declares_human,
+):
     from picotoopet_core.autonomous.discovery import ContentDiscoveryCoordinator
     from picotoopet_core.autonomous.evidence_ledger import CanonicalEvidenceLedger
     from picotoopet_core.autonomous.local_intelligence import LocalAnalysisResult
@@ -601,7 +605,9 @@ def test_scoped_goal_pins_exact_existing_packet_and_local_workflow(studio, scope
     assert services.creative.get_package(job_id) is None
 
     if dynamic:
-        _verify_dynamic_creative_and_production_gate(studio, created, binding, job, source)
+        _verify_dynamic_creative_and_production_gate(
+            studio, created, binding, job, source, model_declares_human=model_declares_human,
+        )
         return
 
     # A post-Goal modification cannot pass either handoff or pre-model Creative.
@@ -866,8 +872,16 @@ def test_dynamic_motion_uses_existing_bible_and_shot_plan_but_stays_unapproved()
     assert decision.outcome is CreativeQualityOutcome.NEEDS_HUMAN
 
 
-def _verify_dynamic_creative_and_production_gate(studio, created, binding, job, source):
-    """Real SQLite owner review and canonical durable Creative stages, CPU model fixture only."""
+def _verify_dynamic_creative_and_production_gate(
+    studio, created, binding, job, source, *, model_declares_human=False,
+):
+    """Real SQLite owner review and canonical durable Creative stages, CPU model fixture only.
+
+    Regression 2026-11-30 (real Mac, Goals 4e524e0a / 8cd01bb8): the local model set
+    needs_human=true in idea_ranking / creative_brief of an Owner-committed dynamic story,
+    so the job stopped as MODEL_DECLARED_HUMAN_REVIEW although the Owner had already
+    reviewed and committed the exact story, facts and motion.
+    """
     from types import SimpleNamespace
 
     from picotoopet_core.autonomous.owner_structured_review import (
@@ -954,6 +968,8 @@ def _verify_dynamic_creative_and_production_gate(studio, created, binding, job, 
             refs = [source.findings[0].source_finding_ref]
             evidence = source.evidence_ids
             header = {"schema_version": "1.0", "creative_profile": "creative.content_plan.v1"}
+            if model_declares_human:
+                header["needs_human"] = True
             assert context["trusted_dynamic_story"]["motion"]["motion_digest"] == motion["motion_digest"]
             if kind == "idea_ranking.v1":
                 return {**header, "ideas": [

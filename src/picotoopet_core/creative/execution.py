@@ -901,6 +901,7 @@ class CreativeIntelligenceCoordinator:
             )
             raw = self.adapter.run(stage_definition, context, correction=correction)
             last_raw = raw
+            raw = self._owner_committed_dynamic_raw(stage_definition.stage_kind, trusted_pet, raw)
             decision, parsed = self.quality.evaluate(
                 stage_kind=stage_definition.stage_kind,
                 profile=profile,
@@ -957,6 +958,31 @@ class CreativeIntelligenceCoordinator:
             last_raw,
             ["CREATIVE_STAGE_ATTEMPT_BUDGET_EXHAUSTED"],
         )
+
+    @staticmethod
+    def _owner_committed_dynamic_raw(
+        stage_kind: CreativeStageKind,
+        trusted_pet: TrustedPetCreativeBinding | None,
+        raw: dict[str, Any],
+    ) -> dict[str, Any]:
+        """The Owner already reviewed this exact dynamic story; the model cannot re-gate it.
+
+        For an Owner-committed dynamic pet story (verified commitment + bound pack), the
+        model's self-declared ``needs_human`` in idea ranking / brief is advisory only: the
+        human decision it asks for was already made. Every other quality rule still applies,
+        including ``needs_deep_ai``, schema, sources, profile and duration checks.
+        """
+
+        if (
+            trusted_pet is None
+            or trusted_pet.dynamic_pack is None
+            or trusted_pet.story_policy_opt_in != DYNAMIC_PET_POLICY
+            or stage_kind not in {CreativeStageKind.IDEA_RANKING, CreativeStageKind.CREATIVE_BRIEF}
+            or not isinstance(raw, dict)
+            or raw.get("needs_human") is not True
+        ):
+            return raw
+        return {**raw, "needs_human": False}
 
     @staticmethod
     def _dynamic_stage_payload(
