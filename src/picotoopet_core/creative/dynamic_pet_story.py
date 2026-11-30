@@ -31,6 +31,12 @@ if TYPE_CHECKING:
     from picotoopet_core.domain.storypack import StoryPackV1
 
 DYNAMIC_PET_POLICY = "dynamic-pet-feeding-v1.0.0"
+# StoryPack geometry -> Creative output profile. Portrait (Owner decision 2026-11-30)
+# matches the verified FLUX runner (864x1536) and LTX validation (704x1280).
+DYNAMIC_OUTPUT_PROFILES = {
+    "p0_landscape": "video.landscape.v1",
+    "design_portrait": "video.vertical.v1",
+}
 _BoundedPhrase = Annotated[str, Field(min_length=1, max_length=80)]
 
 
@@ -136,7 +142,7 @@ def build_dynamic_motion_proposal(pack: StoryPackV1) -> dict:
     if motion is None:
         raise ValueError("DYNAMIC_MOTION_NOT_SELECTED")
     if (
-        pack.output_profile != "p0_landscape"
+        pack.output_profile not in DYNAMIC_OUTPUT_PROFILES
         or len(pack.shots) != 3
         or pack.supporting_character_refs
         or pack.additional_scene_refs

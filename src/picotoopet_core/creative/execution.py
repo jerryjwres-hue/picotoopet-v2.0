@@ -24,6 +24,7 @@ from picotoopet_core.worker.handlers import HandlerResult
 
 from .director import director_constraints, parse_goal_directives, story_gate_applies
 from .dynamic_pet_story import (
+    DYNAMIC_OUTPUT_PROFILES,
     DYNAMIC_PET_POLICY,
     bind_dynamic_bible_proposal,
     build_dynamic_motion_proposal,
@@ -999,7 +1000,7 @@ class CreativeIntelligenceCoordinator:
         facts = binding.facts
         if stage_kind is CreativeStageKind.SCRIPT:
             brief = CreativeBriefResult.model_validate(previous[CreativeStageKind.CREATIVE_BRIEF.value])
-            if (brief.output_profile_id.value != "video.landscape.v1"
+            if (brief.output_profile_id.value != DYNAMIC_OUTPUT_PROFILES.get(pack.output_profile)
                 or not brief.duration_min_seconds <= 12 <= brief.duration_max_seconds):
                 raise ValueError("CREATIVE_DYNAMIC_BRIEF_PROFILE_INVALID")
             # Preserve the exact dominant action plus opening/closing state in each beat.
