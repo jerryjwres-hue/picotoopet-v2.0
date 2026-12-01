@@ -102,6 +102,28 @@ internal static class LtxDesktopLocalI2vPreflightSmokeTests
             transport.QueueBusy = true;
             await ExpectStop(client.PreflightAsync(request, settingsPath), "LTX_DESKTOP_QUEUE_BUSY");
             transport.QueueBusy = false;
+            // 05a. Current LTX Desktop reports an idle queue as "active": [].
+            //      An empty array is idle; a non-empty array is busy; any
+            //      other active shape stays unverified.
+            transport.QueueActiveShape = "[]";
+            var idleArray = await client.PreflightAsync(request, settingsPath);
+            SmokeAssert.True(idleArray.VendorSubmissionTemplate is not null,
+                "Empty active array must be treated as an idle LTX queue");
+            transport.QueueActiveShape = """[{"generation":{"id":"busy"}}]""";
+            await ExpectStop(client.PreflightAsync(request, settingsPath), "LTX_DESKTOP_QUEUE_BUSY");
+            transport.QueueActiveShape = "\"busy\"";
+            await ExpectStop(client.PreflightAsync(request, settingsPath),
+                "LTX_DESKTOP_QUEUE_SCHEMA_UNVERIFIED");
+            transport.QueueActiveShape = null;
+            // 05b. Real LTX Desktop models-specs is ~2.4 MB; read-only GETs
+            //      stay bounded but must accept it. Oversized replies still stop.
+            transport.ModelsSpecsPadding = 2_600_000;
+            var largeSpecs = await client.PreflightAsync(request, settingsPath);
+            SmokeAssert.True(largeSpecs.VendorSubmissionTemplate is not null,
+                "A 2.6 MB local models-specs reply must be accepted");
+            transport.ModelsSpecsPadding = 17_000_000;
+            await ExpectStop(client.PreflightAsync(request, settingsPath), "LTX_DESKTOP_REPLY_TOO_LARGE");
+            transport.ModelsSpecsPadding = 0;
             transport.MalformedQueue = true;
             await ExpectStop(client.PreflightAsync(request, settingsPath),
                 "LTX_DESKTOP_QUEUE_SCHEMA_UNVERIFIED");
@@ -136,6 +158,18 @@ internal static class LtxDesktopLocalI2vPreflightSmokeTests
             catch (InvalidOperationException e) { denied = e.Message == "LTX_DESKTOP_PAIRING_REQUIRED"; }
             SmokeAssert.True(denied, "Missing pair token accepted");
             SmokeAssert.Equal(0, transport.PostCount, "Local LTX preflight performed a POST");
+            // 07. The Worker pause line names the closed failure code, never
+            //     free text that could carry vendor data or a URL.
+            SmokeAssert.Equal(
+                "LTX_PILOT_PAUSED; pending journal retained; exception_type=InvalidDataException code=LTX_DESKTOP_REPLY_TOO_LARGE",
+                PicotooPet.Desktop.Services.P0MediaWorkerHost.LtxPauseLine(
+                    new InvalidDataException("LTX_DESKTOP_REPLY_TOO_LARGE")),
+                "Pause log must carry the closed failure code");
+            SmokeAssert.Equal(
+                "LTX_PILOT_PAUSED; pending journal retained; exception_type=HttpRequestException code=UNCLASSIFIED",
+                PicotooPet.Desktop.Services.P0MediaWorkerHost.LtxPauseLine(
+                    new HttpRequestException("http://127.0.0.1:41955/x Bearer abc")),
+                "Free-text exception messages must never be logged");
             Console.WriteLine("LTX_DESKTOP_LOCAL_4S_PREFLIGHT=PASS; GPU_POST=0");
 
             // 07. Exercise actual transport against a synthetic handler ONLY.
@@ -301,6 +335,8 @@ internal static class LtxDesktopLocalI2vPreflightSmokeTests
         public int Count { get; private set; }
         public int PostCount { get; private set; }
         public bool QueueBusy { get; set; }
+        public string? QueueActiveShape { get; set; }
+        public int ModelsSpecsPadding { get; set; }
         public bool MalformedQueue { get; set; }
         public bool Unsupported4s { get; set; }
         public bool HistoryDuplicate { get; set; }
@@ -357,11 +393,16 @@ internal static class LtxDesktopLocalI2vPreflightSmokeTests
             string json = path switch
             {
                 "/api/session" => """{"status":"connected"}""",
-                "/api/generation-queue" => MalformedQueue
+                "/api/generation-queue" => QueueActiveShape is not null
+                    ? "{\"active\":" + QueueActiveShape + ",\"queued\":[]}"
+                    : MalformedQueue
                     ? """{"active":null}"""
                     : QueueBusy
                         ? """{"active":{"generation":{"id":"busy"}},"queued":[]}"""
                         : """{"active":null,"queued":[]}""",
+                "/api/generate/models-specs" when ModelsSpecsPadding > 0 =>
+                    """{"downloaded_local_models":[{"model":"ltx-2.5-fast","spec":{"supported_resolutions_durations":{"720p":{"aspect_ratios":["9:16"],"fps_to_durations":{"24":[4,8]}}}}}]}"""
+                        .Insert(1, "\"padding\":\"" + new string('x', ModelsSpecsPadding) + "\","),
                 "/api/generate/models-specs" => Unsupported4s
                     ? """{"downloaded_local_models":[{"model":"ltx-2.5-fast","spec":{"supported_resolutions_durations":{"720p":{"aspect_ratios":["9:16"],"fps_to_durations":{"24":[8]}}}}}]}"""
                     : """{"downloaded_local_models":[{"model":"ltx-2.5-fast","spec":{"supported_resolutions_durations":{"720p":{"aspect_ratios":["9:16"],"fps_to_durations":{"24":[4,8]}}}}}]}""",
