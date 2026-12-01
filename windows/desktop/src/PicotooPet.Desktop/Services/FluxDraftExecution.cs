@@ -139,6 +139,18 @@ internal static class FluxDraftExecution
         return new(runs, Array.AsReadOnly(manifests));
     }
 
+    // 06. The fixed app-owned runs folder for one package, if it exists.
+    internal static string? ExistingRunsRoot(string packageDigest)
+    {
+        if (packageDigest.Length != 64
+            || packageDigest.Any(ch => ch is not (>= 'a' and <= 'f') and not (>= '0' and <= '9')))
+            return null;
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (string.IsNullOrWhiteSpace(local)) return null;
+        var runs = Path.Combine(local, "PicotooPetV2", "FluxDrafts", packageDigest, "runs");
+        return Directory.Exists(runs) ? runs : null;
+    }
+
     private static void RequireFile(string path)
     {
         if (!MasterVideoPathPolicy.IsSafeLocalFullyQualified(path)

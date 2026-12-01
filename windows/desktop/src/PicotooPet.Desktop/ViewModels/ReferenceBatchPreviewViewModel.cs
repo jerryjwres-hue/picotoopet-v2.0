@@ -36,7 +36,13 @@ public sealed record ReferenceCompositionWorkItem(
 public sealed record ReferenceObservedCandidate(string ShotId, string OutputRelativePath,
     string Sha256, long Bytes, int Width, int Height, string PromptId,
     BitmapSource? Preview = null, string CandidateBatch = "单份候选",
-    string SelectionStatus = "尚未选用");
+    string SelectionStatus = "尚未选用", string OwnerLocalProvenanceSha256 = "")
+{
+    // 01. Only FLUX drafts this app generated into its own FluxDrafts root
+    //     carry the SHA-256 of that run's keyframe-candidates.json as provenance.
+    public bool IsOwnerLocal => OwnerLocalProvenanceSha256.Length == 64;
+}
+
 
 /// <summary>Local preview and explicit request for existing Core approvals; never grants execution permission.</summary>
 public sealed class ReferenceBatchPreviewViewModel : ObservableObject
@@ -59,6 +65,10 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
     private bool _approvalFresh;
     private bool _consent;
     private int _operation;
+    // 01. Owner-local FLUX drafts: the app-owned runs root and the shots
+    //     whose staged image came from one of those runs (no typed digest).
+    private string? _ownerLocalRoot;
+    private readonly HashSet<string> _ownerLocalShots = new(StringComparer.Ordinal);
     private string _statusText = "请选择镜头与参考图，查看预览后确认使用权。";
 
     public ReferenceBatchPreviewViewModel(IReferenceBatchGateway gateway, ReferencePreviewSnapshotStager stager,
@@ -187,10 +197,84 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
             throw;
         }
         finally { Exit(); }
-        await LoadObservedCandidateManifestsAsync(result.ManifestPaths, ct);
+        await LoadObservedCandidateManifestsCoreAsync(result.ManifestPaths, true, ct);
         await InspectObservedCandidatesAsync(result.OutputRoot, ct);
-        StatusText = "首帧候选已生成并核对缩略图；请选择满意图片并确认使用权。";
+        _ownerLocalRoot = result.OutputRoot;
+        StatusText = "首帧候选已生成；点“选用这张”挑好每个镜头，满意后点“满意，用这几张”。";
+        NotifyState();
         return result.OutputRoot;
+    }
+
+    // 02. Reopening the window reloads this package's own earlier FLUX runs
+    //     (newest eight vNNNNN folders) instead of asking for manifest files.
+    public async Task LoadOwnerLocalFluxDraftsAsync(string runsRoot, CancellationToken ct = default)
+    {
+        if (!CanLoadObservedCandidates || !_portraitFluxCandidate
+            || !Path.IsPathFullyQualified(runsRoot) || !Directory.Exists(runsRoot))
+            throw new InvalidDataException("FLUX_OWNER_LOCAL_ROOT_INVALID");
+        var manifests = new List<string>();
+        foreach (var folder in Directory.EnumerateDirectories(runsRoot)
+            .Where(path => System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(path),
+                "^v[0-9]{5}$", System.Text.RegularExpressions.RegexOptions.CultureInvariant))
+            .OrderBy(path => Path.GetFileName(path), StringComparer.Ordinal))
+        {
+            ProductionLocalEnvironment.AssertNoLinkEscape(runsRoot, folder);
+            if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("FLUX_OWNER_LOCAL_FOLDER_LINK");
+            var manifest = Path.Combine(folder, "keyframe-candidates.json");
+            if (ProductionLocalEnvironment.IsOrdinaryFile(manifest)) manifests.Add(manifest);
+        }
+        if (manifests.Count == 0) throw new InvalidDataException("FLUX_OWNER_LOCAL_DRAFTS_MISSING");
+        await LoadObservedCandidateManifestsCoreAsync(manifests.TakeLast(8).ToArray(), true, ct);
+        await InspectObservedCandidatesAsync(runsRoot, ct);
+        _ownerLocalRoot = runsRoot;
+        StatusText = "已载入本机生成的首帧；点“选用这张”挑好每个镜头，满意后点“满意，用这几张”。";
+        NotifyState();
+    }
+
+    public bool CanUseOwnerLocalCandidates => CanEdit && _portraitFluxCandidate && _ownerLocalRoot is not null;
+
+    // 03. Owner-local pick: the provenance digest is the run's own candidate
+    //     manifest SHA-256, so the Owner never types a LICENSED digest.
+    public async Task UseOwnerLocalCandidateAsync(ReferenceObservedCandidate candidate, CancellationToken ct = default)
+    {
+        if (!CanUseOwnerLocalCandidates || candidate is null || !candidate.IsOwnerLocal
+            || !ObservedCandidates.Contains(candidate))
+            throw new InvalidDataException("FLUX_OWNER_LOCAL_CANDIDATE_REQUIRED");
+        await AddObservedCandidateAsync(candidate, _ownerLocalRoot!, candidate.OwnerLocalProvenanceSha256, ct);
+        _ownerLocalShots.Add(candidate.ShotId);
+        StatusText = Items.Count == EligibleShots.Length
+            ? "每个镜头都已选好；满意的话点“满意，用这几张”。"
+            : $"已选 {Items.Count}/{EligibleShots.Length} 个镜头。";
+        NotifyState();
+    }
+
+    public bool CanConfirmOwnerLocalSelection => !IsBusy && _initialReceipt is null && _portraitFluxCandidate
+        && _gateway is IOwnerReferenceApprovalGateway && Items.Count > 0
+        && Items.All(item => _ownerLocalShots.Contains(item.ShotId))
+        && LtxCoverage(Items.Select(x => x.ShotId)) && DistinctSelectedImages;
+
+    // 04. One Owner click for app-generated drafts: request the existing
+    //     reference approval and decide exactly that approval (same digest).
+    public async Task ConfirmOwnerLocalSelectionAsync(CancellationToken ct = default)
+    {
+        if (!CanConfirmOwnerLocalSelection || _gateway is not IOwnerReferenceApprovalGateway approvals)
+            throw new InvalidDataException("FLUX_OWNER_LOCAL_CONFIRMATION_NOT_ELIGIBLE");
+        _consent = true;
+        RaisePropertyChanged(nameof(UserConfirmsPreviewAndRights));
+        await SubmitAsync(ct);
+        var receipt = _initialReceipt ?? throw new InvalidDataException("REFERENCE_RECEIPT_REQUIRED");
+        var records = await approvals.GetApprovalsAsync(ct);
+        var record = records.SingleOrDefault(x => x.ApprovalId == receipt.ApprovalId);
+        if (record is null || record.RequestDigest != receipt.ApprovalRequestDigest
+            || record.Status != "Pending" || record.ExpiresAt <= DateTimeOffset.UtcNow)
+            throw new InvalidDataException("FLUX_OWNER_LOCAL_APPROVAL_MISMATCH");
+        await approvals.DecideApprovalAsync(record, "approve",
+            "主人在参考图窗口确认使用本机生成的首帧", "owner-local-reference-" + receipt.ApprovalId, ct);
+        await RefreshAsync(ct);
+        StatusText = Receipt is { Status: "Approved" }
+            ? "已确认并批准这几张首帧；下一步可冻结 LTX 计划。"
+            : "已提交确认，但 Core 尚未返回批准状态；请稍后刷新。";
     }
     public bool CanLoadCompositionWorkOrder => CanEdit && _p0PlanCandidate;
     // 02. Export is solely a copy of frozen source data, even after a
@@ -639,10 +723,15 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
     // 08. Every selected candidate manifest retains its own Comfy prompt
     //     provenance, per-shot graph digest and original image bytes. This
     //     method only joins review thumbnails; no candidate is auto-staged.
-    public async Task LoadObservedCandidateManifestsAsync(
+    public Task LoadObservedCandidateManifestsAsync(
         IReadOnlyList<string> manifestPaths, CancellationToken cancellationToken = default)
+        => LoadObservedCandidateManifestsCoreAsync(manifestPaths, false, cancellationToken);
+
+    private async Task LoadObservedCandidateManifestsCoreAsync(
+        IReadOnlyList<string> manifestPaths, bool ownerLocalFlux, CancellationToken cancellationToken)
     {
-        if (!CanLoadObservedCandidates || manifestPaths is null || manifestPaths.Count is < 1 or > 8)
+        if (!CanLoadObservedCandidates || manifestPaths is null || manifestPaths.Count is < 1 or > 8
+            || (ownerLocalFlux && !_portraitFluxCandidate))
             throw new InvalidDataException("KEYFRAME_OBSERVATION_NOT_ELIGIBLE");
         if (!Enter()) throw new InvalidOperationException("REFERENCE_OPERATION_BUSY");
         try
@@ -668,6 +757,7 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
                 var raw = await File.ReadAllBytesAsync(manifestPath, cancellationToken);
                 if (raw.LongLength != info.Length)
                     throw new InvalidDataException("KEYFRAME_CANDIDATE_MANIFEST_CHANGED");
+                var ownerDigest = ownerLocalFlux ? Convert.ToHexStringLower(SHA256.HashData(raw)) : string.Empty;
                 using var document = JsonDocument.Parse(raw, new JsonDocumentOptions
                 {
                     AllowTrailingCommas = false,
@@ -749,7 +839,8 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
                             || Bool(item, "pixels_decoded") || Text(item, "visual_review") != "UNREVIEWED")
                             throw new InvalidDataException("KEYFRAME_OBSERVATION_IMAGE_INVALID");
                         parsed.Add(new(shotId, relative, digest, bytes, (int)width, (int)height,
-                            promptId, CandidateBatch: $"候选批次 {batchIndex + 1}/{manifestPaths.Count}"));
+                            promptId, CandidateBatch: $"候选批次 {batchIndex + 1}/{manifestPaths.Count}",
+                            OwnerLocalProvenanceSha256: ownerDigest));
                         if (parsed.Count > 96)
                             throw new InvalidDataException("KEYFRAME_OBSERVATION_TOO_MANY_CANDIDATES");
                     }
@@ -764,6 +855,7 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
             foreach (var observed in parsed.OrderBy(x =>
                 Array.IndexOf(EligibleShots, x.ShotId)))
                 ObservedCandidates.Add(observed);
+            if (!ownerLocalFlux) _ownerLocalRoot = null;
             SyncLocalShotSelections();
             StatusText = provenanceMode == "PNG_EMBEDDED_NO_HISTORY"
                 ? $"已核验 {manifestPaths.Count} 份 PNG 内嵌工作流候选；未认证历史推理成功，仍需人工审片和许可。"
@@ -920,6 +1012,7 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
             var item = new ReferencePreviewItem(shotId, snapshot.Sha256, snapshot.Bytes, snapshot.InputRelativePath,
                 sourceReference, sourceReference == "USER_SUPPLIED" ? snapshot.Sha256 : sourceDigest!, preview);
             if (_snapshots.TryGetValue(shotId, out var previous)) Items.Remove(previous.Item);
+            _ownerLocalShots.Remove(shotId);
             _snapshots[shotId] = (snapshot, item);
             Items.Add(item);
             SyncLocalShotSelections();
@@ -940,6 +1033,7 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
     {
         AssertEditable();
         if (_snapshots.Remove(shotId, out var previous)) Items.Remove(previous.Item);
+        _ownerLocalShots.Remove(shotId);
         SyncLocalShotSelections();
         _consent = false;
         RaisePropertyChanged(nameof(UserConfirmsPreviewAndRights));
@@ -1358,6 +1452,8 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
         RaisePropertyChanged(nameof(CanEdit));
         RaisePropertyChanged(nameof(CanLoadObservedCandidates));
         RaisePropertyChanged(nameof(CanGenerateFluxDraft));
+        RaisePropertyChanged(nameof(CanUseOwnerLocalCandidates));
+        RaisePropertyChanged(nameof(CanConfirmOwnerLocalSelection));
         RaisePropertyChanged(nameof(CanLoadCompositionWorkOrder));
         RaisePropertyChanged(nameof(CanResumeReferenceBatch));
         RaisePropertyChanged(nameof(CanSubmit));

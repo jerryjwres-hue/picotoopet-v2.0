@@ -2,8 +2,16 @@ using PicotooPet.Desktop.Core.Contracts;
 
 namespace PicotooPet.Desktop.Services;
 
+/// <summary>Owner decision on the reference approval the preview window itself just requested.</summary>
+public interface IOwnerReferenceApprovalGateway
+{
+    Task<ApprovalRecord[]> GetApprovalsAsync(CancellationToken cancellationToken);
+    Task<ApprovalRecord> DecideApprovalAsync(ApprovalRecord approval, string decision, string reason,
+        string idempotencyKey, CancellationToken cancellationToken);
+}
+
 /// <summary>审批中心使用的有界读取和摘要绑定决策。</summary>
-public sealed partial class ControlCenterSession
+public sealed partial class ControlCenterSession : IOwnerReferenceApprovalGateway
 {
     /// <summary>读取 Mac Core 当前审批快照。</summary>
     public Task<ApprovalRecord[]> GetApprovalsAsync(CancellationToken cancellationToken)
