@@ -102,6 +102,19 @@ internal static class LtxDesktopLocalI2vPreflightSmokeTests
             transport.QueueBusy = true;
             await ExpectStop(client.PreflightAsync(request, settingsPath), "LTX_DESKTOP_QUEUE_BUSY");
             transport.QueueBusy = false;
+            // 05a. Current LTX Desktop reports an idle queue as "active": [].
+            //      An empty array is idle; a non-empty array is busy; any
+            //      other active shape stays unverified.
+            transport.QueueActiveShape = "[]";
+            var idleArray = await client.PreflightAsync(request, settingsPath);
+            SmokeAssert.True(idleArray.VendorSubmissionTemplate is not null,
+                "Empty active array must be treated as an idle LTX queue");
+            transport.QueueActiveShape = """[{"generation":{"id":"busy"}}]""";
+            await ExpectStop(client.PreflightAsync(request, settingsPath), "LTX_DESKTOP_QUEUE_BUSY");
+            transport.QueueActiveShape = "\"busy\"";
+            await ExpectStop(client.PreflightAsync(request, settingsPath),
+                "LTX_DESKTOP_QUEUE_SCHEMA_UNVERIFIED");
+            transport.QueueActiveShape = null;
             transport.MalformedQueue = true;
             await ExpectStop(client.PreflightAsync(request, settingsPath),
                 "LTX_DESKTOP_QUEUE_SCHEMA_UNVERIFIED");
@@ -301,6 +314,7 @@ internal static class LtxDesktopLocalI2vPreflightSmokeTests
         public int Count { get; private set; }
         public int PostCount { get; private set; }
         public bool QueueBusy { get; set; }
+        public string? QueueActiveShape { get; set; }
         public bool MalformedQueue { get; set; }
         public bool Unsupported4s { get; set; }
         public bool HistoryDuplicate { get; set; }
@@ -357,7 +371,9 @@ internal static class LtxDesktopLocalI2vPreflightSmokeTests
             string json = path switch
             {
                 "/api/session" => """{"status":"connected"}""",
-                "/api/generation-queue" => MalformedQueue
+                "/api/generation-queue" => QueueActiveShape is not null
+                    ? "{\"active\":" + QueueActiveShape + ",\"queued\":[]}"
+                    : MalformedQueue
                     ? """{"active":null}"""
                     : QueueBusy
                         ? """{"active":{"generation":{"id":"busy"}},"queued":[]}"""
