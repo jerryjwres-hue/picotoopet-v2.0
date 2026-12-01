@@ -237,6 +237,29 @@ internal static class ThreeShotAcceptanceGateTests
             && !P0ThreeShotAcceptanceGate.BelongsToStory([], "creative-a"),
             "FLUX story boundary must match the creative package exactly");
 
+        // 08. Owner "放弃未开始的视频批次": read the ACTIVE batch's own facts and
+        //     close it only when nothing is in flight; HOLD is an idempotent no-op.
+        var journalRoot = Path.Combine(Path.GetDirectoryName(path)!, "abandon-journal");
+        Directory.CreateDirectory(journalRoot);
+        var journal = new ProductionSubmissionJournal(journalRoot);
+        RecoveryTests.Assert(P0ThreeShotAcceptanceGate.AbandonUnstartedLtxBatchAtAsync(path, journal,
+                (id, _) => Task.FromResult(a.Single(job => job.ProductionJobId == id)), CancellationToken.None)
+            .GetAwaiter().GetResult() == 0, "HOLD has nothing to abandon");
+        P0ThreeShotAcceptanceGate.ArmReviewedLtxJobsAtPath(b, path);
+        Expect("LTX_BATCH_IN_FLIGHT", () => P0ThreeShotAcceptanceGate.AbandonUnstartedLtxBatchAtAsync(path, journal,
+                (id, _) => Task.FromResult(b.Single(job => job.ProductionJobId == id) is var job && job == b[1]
+                    ? job with { Status = "Rendering" } : b.Single(x => x.ProductionJobId == id)),
+                CancellationToken.None).GetAwaiter().GetResult(),
+            "a rendering shot must never be abandoned");
+        RecoveryTests.Assert(Mode() == "allow_ltx_batch", "rejected abandon must keep the permit");
+        RecoveryTests.Assert(P0ThreeShotAcceptanceGate.AbandonUnstartedLtxBatchAtAsync(path, journal,
+                (id, _) => Task.FromResult(b.Single(job => job.ProductionJobId == id)), CancellationToken.None)
+            .GetAwaiter().GetResult() == 3, "three never-started shots are abandoned");
+        RecoveryTests.Assert(Mode() == "hold", "abandoned batch must return to HOLD");
+        P0ThreeShotAcceptanceGate.ArmReviewedLtxJobsAtPath(c, path);
+        RecoveryTests.Assert(Mode() == "allow_ltx_batch", "a new batch may be armed after abandon");
+        Console.WriteLine("LTX_ABANDON_UNSTARTED_BATCH=PASS");
+
         // 07. FLUX paths come only from the SHA-pinned runner's own constants.
         var runnerSource = "COMFY = Path(r\"D:\\x\\ComfyUI\")\nPY = Path(r\"D:\\x\\python.exe\")\n";
         var (comfy, python) = FluxRunnerLocalPaths.ParseRunnerPaths(runnerSource);

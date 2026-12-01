@@ -1020,14 +1020,37 @@ internal static class ReferenceBatchPreviewWpfSmokeTests
             SmokeAssert.True(gateway.RegisterCalls == 0 && gateway.Decisions.Count == 0,
                 "Picking images must never request or decide an approval");
             SmokeAssert.True(vm.CanConfirmOwnerLocalSelection, "Three owner-local picks enable one-click confirm");
-            await vm.ConfirmOwnerLocalSelectionAsync();
+            // C. One click approves, then immediately freezes (and would arm)
+            //    the LTX plan; the fixture stops at the first freeze.
+            await RejectAsync(() => vm.ConfirmOwnerLocalSelectionAsync());
+            SmokeAssert.Equal(1, gateway.FreezeCalls, "Approval must be followed by the LTX freeze in the same click");
+            SmokeAssert.Equal(gateway.CurrentApprovalId, gateway.FrozenApprovalId, "Freeze must use the just-decided approval");
+            SmokeAssert.Equal(3600, gateway.LastRequest?.ExpiresSeconds,
+                "Owner-local portrait approval must use the longest Core window (60 minutes)");
             SmokeAssert.Equal(1, gateway.RegisterCalls, "One-click confirm must request exactly once");
             SmokeAssert.Equal(1, gateway.Decisions.Count, "One-click confirm must decide exactly once");
             SmokeAssert.Equal("approve", gateway.Decisions[0].Decision, "Owner confirmation must approve");
-            SmokeAssert.Equal(gateway.Receipt("Pending").ApprovalRequestDigest, gateway.Decisions[0].Digest,
+            SmokeAssert.Equal(new string('e', 64), gateway.Decisions[0].Digest,
                 "Decision must bind the exact requested approval digest");
             SmokeAssert.Equal("Approved", vm.Receipt?.Status, "Receipt must be refreshed to Approved");
             SmokeAssert.True(!vm.CanConfirmOwnerLocalSelection, "A confirmed batch cannot be confirmed twice");
+
+            // B. Re-confirming the same images after the approval expired: Core
+            //    replays the old expired receipt for the same key, so the window
+            //    renews once with a distinct key and decides the NEW approval.
+            var renewalGateway = new OwnerLocalGateway(runs, [first]) { ReplayExpiredFirst = true };
+            var renewal = new ReferenceBatchPreviewViewModel(renewalGateway, stager, Continuation(),
+                PortraitCandidatePackage());
+            await renewal.LoadOwnerLocalFluxDraftsAsync(runs);
+            foreach (var shot in renewal.EligibleShots)
+                await renewal.UseOwnerLocalCandidateAsync(renewal.ObservedCandidates.First(x => x.ShotId == shot));
+            await RejectAsync(() => renewal.ConfirmOwnerLocalSelectionAsync());
+            SmokeAssert.Equal(2, renewalGateway.RegisterCalls, "Expired replay must be renewed exactly once");
+            SmokeAssert.True(renewalGateway.Keys.Distinct(StringComparer.Ordinal).Count() == 2,
+                "Renewal must use a distinct idempotency key");
+            SmokeAssert.Equal(1, renewalGateway.Decisions.Count, "Only the new approval is decided");
+            SmokeAssert.Equal(renewalGateway.CurrentApprovalId, renewalGateway.FrozenApprovalId,
+                "Freeze must use the renewed approval, never the expired one");
 
             // 02. Reopening loads every earlier run for this package with its own digest.
             var second = WriteOwnerLocalRun(runs, "v00001", 90);
@@ -1060,6 +1083,8 @@ internal static class ReferenceBatchPreviewWpfSmokeTests
             var panel = new ReferenceBatchPreviewPanel();
             SmokeAssert.True(panel.FindName("ConfirmOwnerLocalSelectionButton") is Button,
                 "One-click owner confirmation button is missing");
+            SmokeAssert.True(panel.FindName("AbandonUnstartedLtxBatchButton") is Button,
+                "Abandon-unstarted-video-batch button is missing");
             Console.WriteLine("REFERENCE_OWNER_LOCAL_FLUX=PASS; TYPED_DIGEST=0; OWNER_CLICKS=1; GPU_POST=0");
         }
         finally
@@ -1137,11 +1162,19 @@ internal static class ReferenceBatchPreviewWpfSmokeTests
     };
 
     private sealed class OwnerLocalGateway(string runs, IReadOnlyList<string> manifests)
-        : IReferenceBatchGateway, IFluxDraftGateway, IOwnerReferenceApprovalGateway
+        : IReferenceBatchGateway, IFluxDraftGateway, IOwnerReferenceApprovalGateway, IReviewedLtxPilotGateway
     {
-        private ReferenceBatchRequest? _request;
+        private const string ExpiredApprovalId = "44444444-4444-4444-8444-444444444444";
+        private const string FreshApprovalId = "44444444-4444-4444-8444-444444444445";
         private bool _approved;
+        private bool _expiredReplay;
+        public bool ReplayExpiredFirst { get; init; }
+        public ReferenceBatchRequest? LastRequest { get; private set; }
         public int RegisterCalls { get; private set; }
+        public int FreezeCalls { get; private set; }
+        public string? FrozenApprovalId { get; private set; }
+        public string CurrentApprovalId => _expiredReplay ? ExpiredApprovalId : FreshApprovalId;
+        public List<string> Keys { get; } = new();
         public List<(string Decision, string Digest, string Key)> Decisions { get; } = new();
 
         public Task<FluxDraftResult> GenerateFluxDraftAsync(string creativeJobId, string packageId,
@@ -1152,16 +1185,21 @@ internal static class ReferenceBatchPreviewWpfSmokeTests
             string key, CancellationToken cancellationToken)
         {
             RegisterCalls++;
-            _request = request;
-            return Task.FromResult(Receipt("Pending"));
+            LastRequest = request;
+            Keys.Add(key);
+            _expiredReplay = ReplayExpiredFirst && RegisterCalls == 1;
+            return Task.FromResult(Receipt());
         }
 
         public Task<ReferenceBatchReceipt> GetReferenceBatchAsync(string approvalId, CancellationToken cancellationToken)
-            => Task.FromResult(Receipt(_approved ? "Approved" : "Pending"));
+        {
+            SmokeAssert.Equal(CurrentApprovalId, approvalId, "Refresh must read the current approval");
+            return Task.FromResult(Receipt());
+        }
 
         public Task<ApprovalRecord[]> GetApprovalsAsync(CancellationToken cancellationToken)
         {
-            var receipt = Receipt(_approved ? "Approved" : "Pending");
+            var receipt = Receipt();
             return Task.FromResult(new[]
             {
                 new ApprovalRecord(receipt.ApprovalId, null, "production.reference_assets.v1", "fixture",
@@ -1174,20 +1212,40 @@ internal static class ReferenceBatchPreviewWpfSmokeTests
             string idempotencyKey, CancellationToken cancellationToken)
         {
             SmokeAssert.True(!string.IsNullOrWhiteSpace(reason), "Decision reason must be recorded");
+            SmokeAssert.Equal(FreshApprovalId, approval.ApprovalId, "Never decide an expired approval");
             Decisions.Add((decision, approval.RequestDigest, idempotencyKey));
             _approved = decision == "approve";
             return Task.FromResult(approval with { Status = _approved ? "Approved" : "Rejected" });
         }
 
-        public ReferenceBatchReceipt Receipt(string status)
+        public Task<ProductionJobRecord> FreezeReviewedLtxPilotAsync(string creativePackageId, string approvalId,
+            string idempotencyKey, CancellationToken cancellationToken, string? selectedShotId = null)
         {
-            var request = _request ?? throw new InvalidOperationException("No request");
+            FreezeCalls++;
+            FrozenApprovalId = approvalId;
+            return Task.FromException<ProductionJobRecord>(new InvalidDataException("FIXTURE_LTX_FREEZE_STOP"));
+        }
+
+        public Task<JsonElement> ReadReviewedLtxPlanAsync(string jobId, CancellationToken cancellationToken)
+            => Task.FromException<JsonElement>(new InvalidDataException("FIXTURE_UNUSED"));
+
+        public Task<ProductionJobRecord> ReadReviewedLtxJobAsync(string jobId, CancellationToken cancellationToken)
+            => Task.FromException<ProductionJobRecord>(new InvalidDataException("FIXTURE_UNUSED"));
+
+        private ReferenceBatchReceipt Receipt()
+        {
+            var request = LastRequest ?? throw new InvalidOperationException("No request");
             var json = JsonSerializer.Serialize(new
             {
-                schema_version = "reference_batch.v1", batch_id = "33333333-3333-4333-8333-333333333333",
-                approval_id = "44444444-4444-4444-8444-444444444444",
-                approval_request_digest = new string('e', 64), status,
-                expires_at = new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero), goal_id = request.GoalId,
+                schema_version = "reference_batch.v1",
+                batch_id = _expiredReplay ? "33333333-3333-4333-8333-333333333333" : "33333333-3333-4333-8333-333333333334",
+                approval_id = CurrentApprovalId,
+                approval_request_digest = new string(_expiredReplay ? 'd' : 'e', 64),
+                status = _expiredReplay || _approved ? "Approved" : "Pending",
+                expires_at = _expiredReplay
+                    ? new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero)
+                    : new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero),
+                goal_id = request.GoalId,
                 creative_package_id = request.CreativePackageId, creative_package_digest = request.CreativePackageDigest,
                 references = request.SelectedReferences.Select((x, i) => new
                 {

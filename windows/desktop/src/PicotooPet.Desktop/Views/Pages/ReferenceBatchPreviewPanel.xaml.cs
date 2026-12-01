@@ -47,13 +47,25 @@ public partial class ReferenceBatchPreviewPanel : UserControl
         OperationStatusText.SetCurrentValue(System.Windows.Controls.TextBlock.TextProperty, vm.StatusText);
     }
 
+    // A. Abandon a released video batch that never started (e.g. expired).
+    private async void AbandonUnstartedLtxBatch_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is not ReferenceBatchPreviewViewModel vm || !vm.CanAbandonUnstartedLtxBatch) return;
+        if (System.Windows.MessageBox.Show(Window.GetWindow(this),
+                "放弃已放行但还没开始生成的视频镜头？正在生成的镜头不会被动，也不会删除任何已生成的视频。",
+                "放弃未开始的视频批次", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        try { await vm.AbandonUnstartedLtxBatchAsync(); }
+        catch (Exception) { /* Status text explains why nothing changed. */ }
+        OperationStatusText.SetCurrentValue(System.Windows.Controls.TextBlock.TextProperty, vm.StatusText);
+    }
+
     // 01. The single Owner decision for app-generated drafts.
     private async void ConfirmOwnerLocalSelection_Click(object sender, RoutedEventArgs e)
     {
         if (DataContext is not ReferenceBatchPreviewViewModel vm || !vm.CanConfirmOwnerLocalSelection) return;
         var shots = string.Join("、", vm.Items.Select(item => item.ShotId));
         if (System.Windows.MessageBox.Show(Window.GetWindow(this),
-                $"确认用选中的 {shots} 作为首帧？确认后即批准，可以继续生成视频。",
+                $"确认用选中的 {shots} 作为首帧，并开始用本机 GPU 生成视频？",
                 "确认首帧", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         try { await vm.ConfirmOwnerLocalSelectionAsync(); }
         catch (Exception) { /* Status text keeps the exact unfinished step. */ }
