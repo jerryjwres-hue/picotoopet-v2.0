@@ -329,6 +329,75 @@ class ExistingFluxBoardHandoffTests(unittest.TestCase):
             collect_flux_batch(batch, {prompt_id: entry}, output)
 
 
+    def test_embedded_graph_accepts_only_exact_comfy_load_image_input_hashes(self):
+        # 01. ComfyUI 0.45.x writes each LoadImage IS_CHANGED result (the
+        #     staged input file SHA-256) back into the embedded prompt. Only
+        #     the exact handoff reference hash for that exact node is allowed.
+        import struct
+        import zlib
+        from test_prepare_local_keyframe_batch import fixture, PACKAGE_ID
+        from test_collect_local_keyframe_outputs import png
+        from collect_local_keyframe_outputs import collect_flux_batch
+        from prepare_local_keyframe_batch import canonical_bytes
+        _, _, _, package = fixture()
+        package["stage_results"]["creative_brief.v1"]["output_profile_id"] = "video.vertical.v1"
+        archive = self.root / "source.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr(f"{PACKAGE_ID}/creative-package.json", canonical_bytes(package))
+        digest = _sha(archive.read_bytes())
+        bindings = self.root / "map.json"
+        bindings.write_text(json.dumps({"schema": "picotoo.flux-board-reference-map.v1",
+            "creative_package_sha256": digest, "shots": {"shot-2": self.value["references"]}}))
+        batch = self.root / "reroll-2"
+        module.prepare_package_batch(package_file=archive, package_sha=digest, bindings_file=bindings,
+            runner_file=self.runner, lora_file=self.lora, output_dir=batch, variant=4, selected_shot="shot-2")
+        output = self.root / "comfy-out"
+        output.mkdir()
+        prepared = json.loads((batch / "batch_manifest.json").read_bytes())
+        copied = output / prepared["shots"][0]["runner_output_filename"]
+        character, scene = (ref["sha256"] for ref in self.value["references"])
+
+        def write_embedded(mutate) -> None:
+            graph = json.loads((batch / "shot-02" / "flux_board_candidate_api_graph.json").read_bytes())
+            mutate(graph)
+            meta = b"prompt\x00" + canonical_bytes(graph)
+            chunk = (struct.pack(">I", len(meta)) + b"tEXt" + meta
+                     + struct.pack(">I", zlib.crc32(b"tEXt" + meta) & 0xffffffff))
+            plain = png(864, 1536)
+            copied.write_bytes(plain[:-12] + chunk + plain[-12:])
+
+        def exact(graph):
+            graph["100"]["is_changed"] = [character]
+            graph["110"]["is_changed"] = [scene]
+        write_embedded(exact)
+        result = collect_flux_batch(batch, None, output)
+        self.assertTrue(result["shots"][0]["candidates"][0]["embedded_prompt_graph_verified"])
+        self.assertEqual(result["shots"][0]["candidates"][0]["sha256"], _sha(copied.read_bytes()))
+
+        def swapped(graph):
+            graph["100"]["is_changed"] = [scene]
+            graph["110"]["is_changed"] = [character]
+
+        def foreign(graph):
+            graph["100"]["is_changed"] = ["f" * 64]
+
+        def not_load_image(graph):
+            graph["23"]["is_changed"] = [character]
+
+        def scalar(graph):
+            graph["100"]["is_changed"] = character
+
+        def other_change(graph):
+            exact(graph)
+            graph["23"]["inputs"]["noise_seed"] = 1
+
+        for mutate in (swapped, foreign, not_load_image, scalar, other_change):
+            with self.subTest(mutate.__name__):
+                write_embedded(mutate)
+                with self.assertRaisesRegex(ValueError, "FLUX_CANDIDATE_EMBEDDED_GRAPH_MISMATCH"):
+                    collect_flux_batch(batch, None, output)
+
+
     def test_reusable_binding_is_exact_and_does_not_require_per_package_map(self):
         # 01. Synthetic sealed Bible and Kit with explicit pet identity/scene.
         #     Same catalog may be reused across different Creative ZIPs.
