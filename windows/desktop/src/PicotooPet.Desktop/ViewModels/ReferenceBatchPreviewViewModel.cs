@@ -197,7 +197,7 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
             throw;
         }
         finally { Exit(); }
-        await LoadObservedCandidateManifestsAsync(result.ManifestPaths, ct, ownerLocalFlux: true);
+        await LoadObservedCandidateManifestsCoreAsync(result.ManifestPaths, true, ct);
         await InspectObservedCandidatesAsync(result.OutputRoot, ct);
         _ownerLocalRoot = result.OutputRoot;
         StatusText = "首帧候选已生成；点“选用这张”挑好每个镜头，满意后点“满意，用这几张”。";
@@ -225,7 +225,7 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
             if (ProductionLocalEnvironment.IsOrdinaryFile(manifest)) manifests.Add(manifest);
         }
         if (manifests.Count == 0) throw new InvalidDataException("FLUX_OWNER_LOCAL_DRAFTS_MISSING");
-        await LoadObservedCandidateManifestsAsync(manifests.TakeLast(8).ToArray(), ct, ownerLocalFlux: true);
+        await LoadObservedCandidateManifestsCoreAsync(manifests.TakeLast(8).ToArray(), true, ct);
         await InspectObservedCandidatesAsync(runsRoot, ct);
         _ownerLocalRoot = runsRoot;
         StatusText = "已载入本机生成的首帧；点“选用这张”挑好每个镜头，满意后点“满意，用这几张”。";
@@ -723,9 +723,12 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
     // 08. Every selected candidate manifest retains its own Comfy prompt
     //     provenance, per-shot graph digest and original image bytes. This
     //     method only joins review thumbnails; no candidate is auto-staged.
-    public async Task LoadObservedCandidateManifestsAsync(
-        IReadOnlyList<string> manifestPaths, CancellationToken cancellationToken = default,
-        bool ownerLocalFlux = false)
+    public Task LoadObservedCandidateManifestsAsync(
+        IReadOnlyList<string> manifestPaths, CancellationToken cancellationToken = default)
+        => LoadObservedCandidateManifestsCoreAsync(manifestPaths, false, cancellationToken);
+
+    private async Task LoadObservedCandidateManifestsCoreAsync(
+        IReadOnlyList<string> manifestPaths, bool ownerLocalFlux, CancellationToken cancellationToken)
     {
         if (!CanLoadObservedCandidates || manifestPaths is null || manifestPaths.Count is < 1 or > 8
             || (ownerLocalFlux && !_portraitFluxCandidate))
