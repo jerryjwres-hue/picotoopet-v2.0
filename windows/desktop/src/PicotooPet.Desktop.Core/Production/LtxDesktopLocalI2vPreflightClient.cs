@@ -163,7 +163,14 @@ public sealed partial class LtxDesktopLocalI2vPreflightClient : IAsyncDisposable
         {
             throw new InvalidDataException("LTX_DESKTOP_QUEUE_SCHEMA_UNVERIFIED");
         }
-        if (queue["active"] is not null || queued.Count > 0)
+        // 05a. Current LTX Desktop reports idle as "active": []; older builds
+        //      used null. A non-empty array or an object is a running job.
+        var active = queue["active"];
+        if (active is not null and not JsonArray and not JsonObject)
+        {
+            throw new InvalidDataException("LTX_DESKTOP_QUEUE_SCHEMA_UNVERIFIED");
+        }
+        if (active is JsonObject || (active is JsonArray running && running.Count > 0) || queued.Count > 0)
         {
             throw new InvalidOperationException("LTX_DESKTOP_QUEUE_BUSY");
         }
