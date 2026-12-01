@@ -29,6 +29,22 @@ def _shipped_flux_scripts() -> list[Path]:
     raise AssertionError("flux-tools/scripts Content item not found in csproj")
 
 
+def _probe(body: str, decoy: bool) -> str:
+    """Optionally append a directory holding an empty ``scripts`` folder.
+
+    On Windows a Python install's ``Scripts`` folder is on ``sys.path``'s
+    parent chain and resolves as a namespace package (case-insensitive file
+    system), so ``import scripts`` succeeds while ``scripts.<module>`` fails.
+    """
+    if not decoy:
+        return body
+    setup = ("import os, sys, tempfile\n"
+             "_decoy = tempfile.mkdtemp()\n"
+             "os.mkdir(os.path.join(_decoy, 'scripts'))\n"
+             "sys.path.append(_decoy)\n")
+    return setup + body
+
+
 class ShippedFluxToolsLayoutTests(unittest.TestCase):
     def test_every_shipped_module_imports_from_flat_directory(self) -> None:
         files = _shipped_flux_scripts()
@@ -40,11 +56,13 @@ class ShippedFluxToolsLayoutTests(unittest.TestCase):
                 shutil.copy2(source, target / source.name)
             for source in files:
                 module = source.stem
-                result = subprocess.run(
-                    [sys.executable, "-B", "-E", "-s", "-c", f"import {module}"],
-                    cwd=target, capture_output=True, text=True, timeout=120, check=False,
-                )
-                self.assertEqual(result.returncode, 0, f"{module}: {result.stderr[-800:]}")
+                for decoy in (False, True):
+                    result = subprocess.run(
+                        [sys.executable, "-B", "-E", "-s", "-c", _probe(f"import {module}", decoy)],
+                        cwd=target, capture_output=True, text=True, timeout=120, check=False,
+                    )
+                    self.assertEqual(result.returncode, 0,
+                                     f"{module} decoy={decoy}: {result.stderr[-800:]}")
 
     def test_collector_lazy_png_evidence_import_resolves_in_flat_directory(self) -> None:
         files = _shipped_flux_scripts()
@@ -56,12 +74,13 @@ class ShippedFluxToolsLayoutTests(unittest.TestCase):
             probe = ("import collect_local_keyframe_outputs\n"
                      "from comfy_png_embedded_evidence import recover_embedded_png\n"
                      "print(recover_embedded_png.__module__)\n")
-            result = subprocess.run(
-                [sys.executable, "-B", "-E", "-s", "-c", probe],
-                cwd=target, capture_output=True, text=True, timeout=120, check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr[-800:])
-            self.assertEqual(result.stdout.strip(), "comfy_png_embedded_evidence")
+            for decoy in (False, True):
+                result = subprocess.run(
+                    [sys.executable, "-B", "-E", "-s", "-c", _probe(probe, decoy)],
+                    cwd=target, capture_output=True, text=True, timeout=120, check=False,
+                )
+                self.assertEqual(result.returncode, 0, f"decoy={decoy}: {result.stderr[-800:]}")
+                self.assertEqual(result.stdout.strip(), "comfy_png_embedded_evidence")
 
 
 if __name__ == "__main__":

@@ -11,16 +11,16 @@ import struct
 import zlib
 from pathlib import Path
 
-try:
+if __package__ == "scripts":
     from scripts.recover_comfy_keyframe_workflow import (
         IMAGE_SUFFIXES, MAX_INPUTS, MAX_NODES, MODEL_NAMES, SLOT_NAMES,
         canonical_bytes, parse_history,
     )
-except ModuleNotFoundError as error:
-    # The Windows app ships these files flat in flux-tools/scripts (no
-    # ``scripts`` package); fall back only when that package is absent.
-    if error.name != "scripts":
-        raise
+else:
+    # The Windows app ships these files flat in flux-tools/scripts and imports
+    # them as top-level modules. Never probe a ``scripts`` package there: on
+    # Windows a Python install's ``Scripts`` folder resolves as a namespace
+    # package (case-insensitive) and would shadow the sibling module.
     from recover_comfy_keyframe_workflow import (  # type: ignore[no-redef]
         IMAGE_SUFFIXES, MAX_INPUTS, MAX_NODES, MODEL_NAMES, SLOT_NAMES,
         canonical_bytes, parse_history,
