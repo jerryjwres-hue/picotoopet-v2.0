@@ -11,10 +11,20 @@ import struct
 import zlib
 from pathlib import Path
 
-from scripts.recover_comfy_keyframe_workflow import (
-    IMAGE_SUFFIXES, MAX_INPUTS, MAX_NODES, MODEL_NAMES, SLOT_NAMES,
-    canonical_bytes, parse_history,
-)
+try:
+    from scripts.recover_comfy_keyframe_workflow import (
+        IMAGE_SUFFIXES, MAX_INPUTS, MAX_NODES, MODEL_NAMES, SLOT_NAMES,
+        canonical_bytes, parse_history,
+    )
+except ModuleNotFoundError as error:
+    # The Windows app ships these files flat in flux-tools/scripts (no
+    # ``scripts`` package); fall back only when that package is absent.
+    if error.name != "scripts":
+        raise
+    from recover_comfy_keyframe_workflow import (  # type: ignore[no-redef]
+        IMAGE_SUFFIXES, MAX_INPUTS, MAX_NODES, MODEL_NAMES, SLOT_NAMES,
+        canonical_bytes, parse_history,
+    )
 
 MAX_PNG_BYTES = 32 * 1024 * 1024
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"

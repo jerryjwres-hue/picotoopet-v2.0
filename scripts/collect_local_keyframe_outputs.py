@@ -305,6 +305,29 @@ def collect(batch: dict, batch_dir: Path, identities: dict,
     }
 
 
+def _without_exact_load_image_input_hashes(graph_bytes: bytes, staged: dict[str, str]) -> bytes:
+    """Drop ComfyUI's LoadImage IS_CHANGED echo only when it is the exact staged hash.
+
+    ComfyUI 0.45.x writes each node's IS_CHANGED result back into the executed
+    prompt it embeds; for LoadImage that is the SHA-256 of the input file. It is
+    removed only on a LoadImage node whose image is a handoff reference and whose
+    value is exactly ``[that reference SHA-256]``. Anything else fails closed.
+    """
+    graph = parse_history(graph_bytes)
+    changed = False
+    for node in graph.values():
+        if not isinstance(node, dict) or "is_changed" not in node:
+            continue
+        inputs = node.get("inputs")
+        image = inputs.get("image") if isinstance(inputs, dict) else None
+        if (node.get("class_type") != "LoadImage" or not isinstance(image, str)
+            or image not in staged or node["is_changed"] != [staged[image]]):
+            raise ValueError("FLUX_CANDIDATE_EMBEDDED_GRAPH_MISMATCH")
+        del node["is_changed"]
+        changed = True
+    return canonical_bytes(graph) if changed else graph_bytes
+
+
 def collect_flux_batch(batch_dir: Path, listing: dict | None, output_root: Path) -> dict:
     """Collect the existing FLUX runner's exact graph outputs for all or one shot.
 
@@ -376,7 +399,16 @@ def collect_flux_batch(batch_dir: Path, listing: dict | None, output_root: Path)
             or handoff.get("production_authorized") is not False
             or handoff.get("owner_approved") is not False or handoff.get("gpu_post") != 0):
             raise ValueError("FLUX_CANDIDATE_HANDOFF_MISMATCH")
-        expected[digest] = shot
+        references = handoff.get("references")
+        if (not isinstance(references, list) or not references
+            or any(not isinstance(item, dict) or not isinstance(item.get("relative_path"), str)
+                   for item in references)):
+            raise ValueError("FLUX_CANDIDATE_HANDOFF_MISMATCH")
+        staged = {"PTV2_" + PurePosixPath(item["relative_path"]).name: require_digest(item["sha256"])
+                  for item in references}
+        if len(staged) != len(references):
+            raise ValueError("FLUX_CANDIDATE_HANDOFF_MISMATCH")
+        expected[digest] = {**shot, "_staged_reference_sha256": staged}
 
     # 02. The actual runner stops its private Comfy server in finally.
     #     Without saved history, use its exact copied PNG's embedded graph.
@@ -403,6 +435,8 @@ def collect_flux_batch(batch_dir: Path, listing: dict | None, output_root: Path)
                 raise ValueError("FLUX_RUNNER_JOB_IDENTITY_MISMATCH")
             path, data, (width, height) = verified_output(output_root, "", filename)
             graph_bytes, proof = recover_embedded_png(data, filename)
+            graph_bytes = _without_exact_load_image_input_hashes(
+                graph_bytes, shot["_staged_reference_sha256"])
             sha = file_sha(data)
             if ((width, height) != (864, 1536) or file_sha(graph_bytes) != digest
                 or proof["source_image_sha256"] != sha or sha in seen_hashes):
