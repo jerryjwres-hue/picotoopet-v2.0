@@ -81,13 +81,20 @@
      </ItemsControl>
     </StackPanel>
    </Expander>
-   <Expander Header="本地 ComfyUI 首帧候选（需人工审核）" Margin="0,12,0,0">
+   <Expander Header="首帧候选" Margin="0,12,0,0" IsExpanded="True">
     <StackPanel>
-     <TextBlock Text="候选清单只显示历史结果，不证明图像质量或使用权。本地 AI 输出不能自动归类为 USER_SUPPLIED；使用前须提供 LICENSED 来源凭据 SHA-256。" TextWrapping="Wrap" Margin="0,0,0,7"/>
+     <!-- 00. Owner-local FLUX drafts carry their own provenance record; the
+          Owner only picks images. Other imports keep the LICENSED digest. -->
+     <TextBlock Text="本机生成的首帧：每个镜头点“选用这张”，满意后点“满意，用这几张”。其他来源的图片仍需填写 LICENSED 来源凭据。" TextWrapping="Wrap" Margin="0,0,0,7"/>
      <WrapPanel Margin="0,0,0,8">
       <!-- 01. Explicit FLUX generation; only the current frozen portrait Kit. -->
       <Button Content="生成三张 FLUX 首帧" Padding="12,6" Margin="0,0,8,0"
               IsEnabled="{Binding CanGenerateFluxDraft, FallbackValue=False}" Click="GenerateFluxBatch_Click"/>
+      <!-- 02. One Owner click: request and decide this exact reference batch. -->
+      <Button x:Name="ConfirmOwnerLocalSelectionButton" Content="满意，用这几张" Padding="12,6" Margin="0,0,8,0"
+              FontWeight="SemiBold"
+              IsEnabled="{Binding CanConfirmOwnerLocalSelection, FallbackValue=False}"
+              Click="ConfirmOwnerLocalSelection_Click"/>
       <Button x:Name="LoadObservedCandidatesButton" Content="读取单份候选清单..." Padding="12,6"
               HorizontalAlignment="Left" IsEnabled="{Binding CanLoadObservedCandidates, FallbackValue=False}"
               Click="LoadObservedCandidates_Click" Margin="0,0,8,0"/>
@@ -105,8 +112,15 @@
        <GroupStyle>
         <GroupStyle.HeaderTemplate>
          <DataTemplate>
-          <TextBlock Text="{Binding Name, StringFormat=镜头 {0} 的候选（未审批）}"
-                     FontSize="14" FontWeight="SemiBold" Margin="0,12,0,6"/>
+          <StackPanel Orientation="Horizontal" Margin="0,12,0,6">
+           <TextBlock Text="{Binding Name, StringFormat=镜头 {0} 的候选}"
+                      FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
+           <!-- 03. Portrait packages have no composition work-order list;
+                expose the existing per-shot reroll beside each shot group. -->
+           <Button Content="重抽这个镜头" Tag="{Binding Name}" Padding="8,3" Margin="12,0,0,0"
+                   IsEnabled="{Binding DataContext.CanGenerateFluxDraft, RelativeSource={RelativeSource AncestorType=UserControl}, FallbackValue=False}"
+                   Click="GenerateFluxShot_Click"/>
+          </StackPanel>
          </DataTemplate>
         </GroupStyle.HeaderTemplate>
         <GroupStyle.Panel>
@@ -126,9 +140,33 @@
                  AutomationProperties.Name="本地候选缩略图（未批准）"/>
           <TextBlock Text="{Binding OutputRelativePath}" TextWrapping="Wrap" FontSize="10"/>
           <TextBlock Text="{Binding Sha256, StringFormat=本地观察 SHA-256：{0}}" TextWrapping="Wrap" FontSize="10" FontFamily="Consolas"/>
+          <Button Content="选用这张" Tag="{Binding}" HorizontalAlignment="Left" Padding="12,4"
+                  IsEnabled="{Binding DataContext.CanUseOwnerLocalCandidates, RelativeSource={RelativeSource AncestorType=UserControl}, FallbackValue=False}"
+                  Click="UseOwnerLocalCandidate_Click" Margin="0,5,0,0">
+           <Button.Style>
+            <Style TargetType="Button">
+             <Setter Property="Visibility" Value="Collapsed"/>
+             <Style.Triggers>
+              <DataTrigger Binding="{Binding IsOwnerLocal}" Value="True">
+               <Setter Property="Visibility" Value="Visible"/>
+              </DataTrigger>
+             </Style.Triggers>
+            </Style>
+           </Button.Style>
+          </Button>
           <Button Content="使用此候选作参考图（需 LICENSED 凭据）" Tag="{Binding}" HorizontalAlignment="Left"
                   IsEnabled="{Binding DataContext.CanEdit, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                  Click="UseObservedCandidate_Click" Margin="0,5,0,0"/>
+                  Click="UseObservedCandidate_Click" Margin="0,5,0,0">
+           <Button.Style>
+            <Style TargetType="Button">
+             <Style.Triggers>
+              <DataTrigger Binding="{Binding IsOwnerLocal}" Value="True">
+               <Setter Property="Visibility" Value="Collapsed"/>
+              </DataTrigger>
+             </Style.Triggers>
+            </Style>
+           </Button.Style>
+          </Button>
          </StackPanel>
         </Border>
        </DataTemplate>

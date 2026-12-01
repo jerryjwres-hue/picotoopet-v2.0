@@ -17,6 +17,47 @@ public partial class ReferenceBatchPreviewPanel : UserControl
     {
         ArgumentNullException.ThrowIfNull(viewModel);
         DataContext = viewModel;
+        Loaded += OwnerLocalDrafts_Loaded;
+    }
+
+    // 00. Reopening the window shows this package's own earlier FLUX drafts
+    //     again; nothing is selected, requested or approved automatically.
+    private async void OwnerLocalDrafts_Loaded(object sender, RoutedEventArgs e)
+    {
+        Loaded -= OwnerLocalDrafts_Loaded;
+        if (DataContext is not ReferenceBatchPreviewViewModel vm || !vm.CanGenerateFluxDraft
+            || vm.ObservedCandidates.Count != 0) return;
+        var runs = FluxDraftExecution.ExistingRunsRoot(vm.CreativePackageDigest);
+        if (runs is null) return;
+        try
+        {
+            await vm.LoadOwnerLocalFluxDraftsAsync(runs);
+            _observedOutputRoot = runs;
+        }
+        catch (Exception) { /* Keep the manual paths; status text explains nothing was loaded. */ }
+        OperationStatusText.SetCurrentValue(System.Windows.Controls.TextBlock.TextProperty, vm.StatusText);
+    }
+
+    private async void UseOwnerLocalCandidate_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is not ReferenceBatchPreviewViewModel vm || !vm.CanUseOwnerLocalCandidates
+            || sender is not Button { Tag: ReferenceObservedCandidate candidate }) return;
+        try { await vm.UseOwnerLocalCandidateAsync(candidate); }
+        catch (Exception) { /* The ViewModel status explains the rejected image. */ }
+        OperationStatusText.SetCurrentValue(System.Windows.Controls.TextBlock.TextProperty, vm.StatusText);
+    }
+
+    // 01. The single Owner decision for app-generated drafts.
+    private async void ConfirmOwnerLocalSelection_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is not ReferenceBatchPreviewViewModel vm || !vm.CanConfirmOwnerLocalSelection) return;
+        var shots = string.Join("、", vm.Items.Select(item => item.ShotId));
+        if (System.Windows.MessageBox.Show(Window.GetWindow(this),
+                $"确认用选中的 {shots} 作为首帧？确认后即批准，可以继续生成视频。",
+                "确认首帧", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        try { await vm.ConfirmOwnerLocalSelectionAsync(); }
+        catch (Exception) { /* Status text keeps the exact unfinished step. */ }
+        OperationStatusText.SetCurrentValue(System.Windows.Controls.TextBlock.TextProperty, vm.StatusText);
     }
 
     // 01. Generic picker and per-shot card share exactly one original
