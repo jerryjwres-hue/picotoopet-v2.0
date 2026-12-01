@@ -68,6 +68,8 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
     // 01. Owner-local FLUX drafts: the app-owned runs root and the shots
     //     whose staged image came from one of those runs (no typed digest).
     private string? _ownerLocalRoot;
+    // B. Set once when Core replays an expired/decided receipt for the same key.
+    private string _renewalKeySuffix = string.Empty;
     private readonly HashSet<string> _ownerLocalShots = new(StringComparer.Ordinal);
     private string _statusText = "请选择镜头与参考图，查看预览后确认使用权。";
 
@@ -264,17 +266,83 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
         RaisePropertyChanged(nameof(UserConfirmsPreviewAndRights));
         await SubmitAsync(ct);
         var receipt = _initialReceipt ?? throw new InvalidDataException("REFERENCE_RECEIPT_REQUIRED");
-        var records = await approvals.GetApprovalsAsync(ct);
-        var record = records.SingleOrDefault(x => x.ApprovalId == receipt.ApprovalId);
-        if (record is null || record.RequestDigest != receipt.ApprovalRequestDigest
-            || record.Status != "Pending" || record.ExpiresAt <= DateTimeOffset.UtcNow)
-            throw new InvalidDataException("FLUX_OWNER_LOCAL_APPROVAL_MISMATCH");
-        await approvals.DecideApprovalAsync(record, "approve",
-            "主人在参考图窗口确认使用本机生成的首帧", "owner-local-reference-" + receipt.ApprovalId, ct);
+        // B. Same images after an expiry: Core replays the old receipt for the
+        //    same key. Renew once with a distinct key; never decide a stale one.
+        if (receipt.ExpiresAt <= DateTimeOffset.UtcNow || receipt.Status is not ("Pending" or "Approved"))
+        {
+            _renewalKeySuffix = "-renewal-" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                .ToString(System.Globalization.CultureInfo.InvariantCulture);
+            _initialReceipt = null;
+            Receipt = null;
+            _approvalFresh = false;
+            await SubmitAsync(ct);
+            receipt = _initialReceipt ?? throw new InvalidDataException("REFERENCE_RECEIPT_REQUIRED");
+            if (receipt.ExpiresAt <= DateTimeOffset.UtcNow || receipt.Status != "Pending")
+                throw new InvalidDataException("FLUX_OWNER_LOCAL_APPROVAL_RENEWAL_FAILED");
+        }
+        if (receipt.Status == "Pending")
+        {
+            var records = await approvals.GetApprovalsAsync(ct);
+            var record = records.SingleOrDefault(x => x.ApprovalId == receipt.ApprovalId);
+            if (record is null || record.RequestDigest != receipt.ApprovalRequestDigest
+                || record.Status != "Pending" || record.ExpiresAt <= DateTimeOffset.UtcNow)
+                throw new InvalidDataException("FLUX_OWNER_LOCAL_APPROVAL_MISMATCH");
+            await approvals.DecideApprovalAsync(record, "approve",
+                "主人在参考图窗口确认使用本机生成的首帧", "owner-local-reference-" + receipt.ApprovalId, ct);
+        }
         await RefreshAsync(ct);
-        StatusText = Receipt is { Status: "Approved" }
-            ? "已确认并批准这几张首帧；下一步可冻结 LTX 计划。"
-            : "已提交确认，但 Core 尚未返回批准状态；请稍后刷新。";
+        if (Receipt is not { Status: "Approved" })
+        {
+            StatusText = "已提交确认，但 Core 尚未返回批准状态；请稍后刷新。";
+            return;
+        }
+        // C. Same Owner click: freeze the approved LTX plan and release it to
+        //    the local Worker before the approval window can lapse.
+        try
+        {
+            if (CanCreateReviewedPlan) await CreateReviewedPlanAsync(ct);
+            if (CanArmReviewedLtxJobs) await ArmReviewedLtxJobsAsync(ct);
+        }
+        catch
+        {
+            StatusText = "首帧已批准，但视频没能自动开始：" + StatusText;
+            throw;
+        }
+        StatusText = CreatedLtxJobs.Count > 0
+            ? $"已确认首帧并开始生成 {CreatedLtxJobs.Count} 个视频镜头；本机 Worker 按顺序执行。"
+            : "首帧已批准；视频计划尚未冻结，请稍后重试。";
+    }
+
+    public bool CanAbandonUnstartedLtxBatch => !IsBusy && _portraitFluxCandidate && _gateway is IReviewedLtxPilotGateway;
+
+    // A. Close a released-but-never-started video batch (e.g. its approval
+    //    expired) so a new one can be released. In-flight shots are refused.
+    public async Task<int> AbandonUnstartedLtxBatchAsync(CancellationToken ct = default)
+    {
+        if (!CanAbandonUnstartedLtxBatch || _gateway is not IReviewedLtxPilotGateway production)
+            throw new InvalidDataException("LTX_ABANDON_CONTEXT_INVALID");
+        if (!Enter()) throw new InvalidOperationException("REFERENCE_OPERATION_BUSY");
+        try
+        {
+            var count = await P0ThreeShotAcceptanceGate.AbandonUnstartedLtxBatchAsync(
+                production.ReadReviewedLtxJobAsync, ct);
+            StatusText = count == 0
+                ? "当前没有已放行、未开始的视频批次。"
+                : $"已放弃 {count} 个未开始的视频镜头；可以重新确认首帧并开始生成。";
+            return count;
+        }
+        catch (PicotooPet.Desktop.Core.Production.ProductionWorkerException error)
+            when (error.Code == "LTX_BATCH_IN_FLIGHT")
+        {
+            StatusText = "有镜头正在生成，不能放弃；请等它完成。";
+            throw;
+        }
+        catch
+        {
+            StatusText = "没能放弃这批视频；未改动任何正在生成的镜头。";
+            throw;
+        }
+        finally { Exit(); }
     }
     public bool CanLoadCompositionWorkOrder => CanEdit && _p0PlanCandidate;
     // 02. Export is solely a copy of frozen source data, even after a
@@ -1065,7 +1133,7 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
             _frozenRequest ??= request;
             NotifyState();
             var receipt = await _gateway.RegisterReferenceBatchAsync(request,
-                ReferenceBatchValidation.IdempotencyKey(request), cancellationToken);
+                ReferenceBatchValidation.IdempotencyKey(request) + _renewalKeySuffix, cancellationToken);
             ReferenceBatchValidation.ValidateReceipt(request, receipt);
             _initialReceipt = receipt with { References = receipt.References.ToArray() };
             Receipt = receipt;
@@ -1418,7 +1486,9 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
         return new ReferenceBatchRequest("reference_batch.v1", GoalId, CreativePackageId, CreativePackageDigest,
             Items.OrderBy(x => x.ShotId, StringComparer.Ordinal).Select(x => new ReferenceCandidate(x.ShotId,
                 x.InputRelativePath, x.Sha256, x.Bytes, x.SourceReference, x.SourceDigest,
-                _portraitFluxCandidate ? ReferenceBatchValidation.LtxRightsScope : ReferenceBatchValidation.WanRightsScope)).ToArray(), true);
+                _portraitFluxCandidate ? ReferenceBatchValidation.LtxRightsScope : ReferenceBatchValidation.WanRightsScope)).ToArray(), true,
+            // C. Portrait LTX: the longest window Core allows (60 minutes).
+            _portraitFluxCandidate ? 3600 : 1800);
     }
 
     private async Task VerifySnapshotsAsync(ReferenceBatchRequest request, CancellationToken cancellationToken)
@@ -1454,6 +1524,7 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
         RaisePropertyChanged(nameof(CanGenerateFluxDraft));
         RaisePropertyChanged(nameof(CanUseOwnerLocalCandidates));
         RaisePropertyChanged(nameof(CanConfirmOwnerLocalSelection));
+        RaisePropertyChanged(nameof(CanAbandonUnstartedLtxBatch));
         RaisePropertyChanged(nameof(CanLoadCompositionWorkOrder));
         RaisePropertyChanged(nameof(CanResumeReferenceBatch));
         RaisePropertyChanged(nameof(CanSubmit));

@@ -109,7 +109,7 @@
       <Button Content="生成三张 FLUX 首帧" Padding="12,6" Margin="0,0,8,0"
               IsEnabled="{Binding CanGenerateFluxDraft, FallbackValue=False}" Click="GenerateFluxBatch_Click"/>
       <!-- 02. One Owner click: request and decide this exact reference batch. -->
-      <Button x:Name="ConfirmOwnerLocalSelectionButton" Content="满意，用这几张" Padding="12,6" Margin="0,0,8,0"
+      <Button x:Name="ConfirmOwnerLocalSelectionButton" Content="满意，开始生成视频" Padding="12,6" Margin="0,0,8,0"
               FontWeight="SemiBold"
               IsEnabled="{Binding CanConfirmOwnerLocalSelection, FallbackValue=False}"
               Click="ConfirmOwnerLocalSelection_Click"/>
@@ -234,6 +234,10 @@
    <Button x:Name="ArmReviewedLtxJobsButton" Content="放行已冻结的 LTX 镜头（使用本地 GPU）"
            HorizontalAlignment="Left" Padding="12,7" Margin="0,0,0,8"
            IsEnabled="{Binding CanArmReviewedLtxJobs, FallbackValue=False}" Click="ArmReviewedLtxJobs_Click"/>
+   <!-- A. Close a released-but-never-started batch (e.g. its approval expired). -->
+   <Button x:Name="AbandonUnstartedLtxBatchButton" Content="放弃未开始的视频批次"
+           HorizontalAlignment="Left" Padding="12,7" Margin="0,0,0,8"
+           IsEnabled="{Binding CanAbandonUnstartedLtxBatch, FallbackValue=False}" Click="AbandonUnstartedLtxBatch_Click"/>
    <TextBlock Text="{Binding CreatedProductionJob.ProductionJobId, StringFormat=首个生产 Job：{0}}" TextWrapping="Wrap" />
    <!-- 01. Show every verified held LTX job in frozen shot order. -->
    <ItemsControl ItemsSource="{Binding CreatedLtxJobs}">
