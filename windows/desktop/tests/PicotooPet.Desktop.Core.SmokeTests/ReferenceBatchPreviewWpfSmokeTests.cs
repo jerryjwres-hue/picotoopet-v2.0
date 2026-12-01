@@ -122,6 +122,7 @@ internal static class ReferenceBatchPreviewWpfSmokeTests
         var pythonFixtureDir = Environment.GetEnvironmentVariable("PICOTOO_WPF_QWEN_FIXTURE_DIR");
         if (!string.IsNullOrWhiteSpace(pythonFixtureDir))
             await VerifyPythonQwenReadinessInteropAsync(pythonFixtureDir);
+        await VerifyOwnerLocalFluxDraftsAsync();
         Console.WriteLine("REFERENCE_PREVIEW_GUI_API=PASS; PNG_JPEG_PIXELS=PASS; GPU_POST=0");
         var codecs = Windows.Graphics.Imaging.BitmapDecoder.GetDecoderInformationEnumerator();
         Console.WriteLine("NATIVE_WEBP_CODEC_REGISTERED=" + codecs.Any(codec => codec.CodecId == Windows.Graphics.Imaging.BitmapDecoder.WebpDecoderId));
@@ -980,6 +981,225 @@ internal static class ReferenceBatchPreviewWpfSmokeTests
              {"shot_id":"shot-3","render_intent":"GENERATIVE_VIDEO","duration_seconds":4}]}}}
         """),
     };
+
+    // 01. Owner-local FLUX drafts: the app's own runs carry provenance, so the
+    //     Owner only picks images and confirms once. Manual imports and mixed
+    //     LICENSED picks keep the existing separate request/approval path.
+    private static async Task VerifyOwnerLocalFluxDraftsAsync()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "reference-owner-local-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var policy = new ReferencePreviewFilePolicy(ProductionLocalEnvironment.ResolveUnderRoot,
+                ProductionLocalEnvironment.AssertNoLinkEscape, ProductionLocalEnvironment.IsOrdinaryFile,
+                ProductionLocalEnvironment.Sha256FileAsync);
+            var input = Path.Combine(root, "comfy-input");
+            Directory.CreateDirectory(input);
+            var stager = new ReferencePreviewSnapshotStager(input, policy,
+                ReferenceBatchPreviewViewModel.ValidateImageAsync);
+            var runs = Path.Combine(root, "FluxDrafts", "runs");
+            var first = WriteOwnerLocalRun(runs, "v00000", 40);
+            var gateway = new OwnerLocalGateway(runs, [first]);
+            var vm = new ReferenceBatchPreviewViewModel(gateway, stager, Continuation(), PortraitCandidatePackage());
+            SmokeAssert.True(vm.CanGenerateFluxDraft, "Portrait package with FLUX gateway must allow drafts");
+            SmokeAssert.True(!vm.CanUseOwnerLocalCandidates, "Nothing owner-local is loaded yet");
+            await vm.GenerateFluxDraftAsync(null);
+            var firstDigest = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(first)));
+            SmokeAssert.Equal(3, vm.ObservedCandidates.Count, "Generated run must show three candidates");
+            SmokeAssert.True(vm.ObservedCandidates.All(x => x.IsOwnerLocal
+                    && x.OwnerLocalProvenanceSha256 == firstDigest),
+                "App-generated candidates must carry their run manifest SHA-256 as provenance");
+            SmokeAssert.True(vm.CanUseOwnerLocalCandidates && !vm.CanConfirmOwnerLocalSelection,
+                "Owner can pick, but cannot confirm before picking");
+            foreach (var shot in vm.EligibleShots)
+                await vm.UseOwnerLocalCandidateAsync(vm.ObservedCandidates.First(x => x.ShotId == shot));
+            SmokeAssert.Equal(3, vm.Items.Count, "Each shot must stage its picked image");
+            SmokeAssert.True(vm.Items.All(x => x.SourceReference == "LICENSED" && x.SourceDigest == firstDigest),
+                "Owner-local picks must use the run provenance digest without typing one");
+            SmokeAssert.True(gateway.RegisterCalls == 0 && gateway.Decisions.Count == 0,
+                "Picking images must never request or decide an approval");
+            SmokeAssert.True(vm.CanConfirmOwnerLocalSelection, "Three owner-local picks enable one-click confirm");
+            await vm.ConfirmOwnerLocalSelectionAsync();
+            SmokeAssert.Equal(1, gateway.RegisterCalls, "One-click confirm must request exactly once");
+            SmokeAssert.Equal(1, gateway.Decisions.Count, "One-click confirm must decide exactly once");
+            SmokeAssert.Equal("approve", gateway.Decisions[0].Decision, "Owner confirmation must approve");
+            SmokeAssert.Equal(gateway.Receipt("Pending").ApprovalRequestDigest, gateway.Decisions[0].Digest,
+                "Decision must bind the exact requested approval digest");
+            SmokeAssert.Equal("Approved", vm.Receipt?.Status, "Receipt must be refreshed to Approved");
+            SmokeAssert.True(!vm.CanConfirmOwnerLocalSelection, "A confirmed batch cannot be confirmed twice");
+
+            // 02. Reopening loads every earlier run for this package with its own digest.
+            var second = WriteOwnerLocalRun(runs, "v00001", 90);
+            var reopenedGateway = new OwnerLocalGateway(runs, [first, second]);
+            var reopened = new ReferenceBatchPreviewViewModel(reopenedGateway, stager, Continuation(),
+                PortraitCandidatePackage());
+            await reopened.LoadOwnerLocalFluxDraftsAsync(runs);
+            var secondDigest = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(second)));
+            SmokeAssert.Equal(6, reopened.ObservedCandidates.Count, "Both earlier runs must be shown again");
+            SmokeAssert.Equal(3, reopened.ObservedCandidates.Count(x => x.OwnerLocalProvenanceSha256 == secondDigest),
+                "Each run's candidates must carry that run's own manifest digest");
+            await reopened.UseOwnerLocalCandidateAsync(reopened.ObservedCandidates.First(x => x.ShotId == "shot-1"));
+            await reopened.UseOwnerLocalCandidateAsync(reopened.ObservedCandidates.First(x => x.ShotId == "shot-2"));
+            await reopened.AddObservedCandidateAsync(
+                reopened.ObservedCandidates.First(x => x.ShotId == "shot-3"), runs, new string('e', 64));
+            SmokeAssert.True(!reopened.CanConfirmOwnerLocalSelection,
+                "A manual LICENSED pick must keep the normal request/approval path");
+            await RejectAsync(() => reopened.ConfirmOwnerLocalSelectionAsync());
+            SmokeAssert.True(reopenedGateway.RegisterCalls == 0 && reopenedGateway.Decisions.Count == 0,
+                "A rejected one-click confirm must not request or decide anything");
+
+            // 03. A manually imported manifest is never treated as owner-local.
+            var manual = new ReferenceBatchPreviewViewModel(new OwnerLocalGateway(runs, [first]), stager,
+                Continuation(), PortraitCandidatePackage());
+            await manual.LoadObservedCandidatesAsync(first);
+            SmokeAssert.True(manual.ObservedCandidates.All(x => !x.IsOwnerLocal) && !manual.CanUseOwnerLocalCandidates,
+                "Manual imports must not gain owner-local provenance");
+            await RejectAsync(() => manual.UseOwnerLocalCandidateAsync(manual.ObservedCandidates[0]));
+
+            var panel = new ReferenceBatchPreviewPanel();
+            SmokeAssert.True(panel.FindName("ConfirmOwnerLocalSelectionButton") is Button,
+                "One-click owner confirmation button is missing");
+            Console.WriteLine("REFERENCE_OWNER_LOCAL_FLUX=PASS; TYPED_DIGEST=0; OWNER_CLICKS=1; GPU_POST=0");
+        }
+        finally
+        {
+            foreach (var path in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+                File.SetAttributes(path, FileAttributes.Normal);
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static string WriteOwnerLocalRun(string runs, string variant, int tone)
+    {
+        var output = Path.Combine(runs, variant, "keyframes");
+        Directory.CreateDirectory(output);
+        var shots = new List<object>();
+        for (var i = 1; i <= 3; i++)
+        {
+            var pixels = new byte[864 * 1536 * 4];
+            for (var p = 0; p < pixels.Length; p += 4)
+            {
+                pixels[p] = (byte)(tone + i);
+                pixels[p + 1] = (byte)(tone * i);
+                pixels[p + 2] = (byte)(200 - tone);
+                pixels[p + 3] = 255;
+            }
+            var image = BitmapSource.Create(864, 1536, 96, 96, PixelFormats.Bgra32, null, pixels, 864 * 4);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(image));
+            using var stream = new MemoryStream();
+            encoder.Save(stream);
+            var bytes = stream.ToArray();
+            var name = $"S{i:00}.png";
+            File.WriteAllBytes(Path.Combine(output, name), bytes);
+            shots.Add(new
+            {
+                shot_id = $"shot-{i}", order = i, prompt_id = (string?)null,
+                prepared_graph_sha256 = new string('c', 64), selected_reference = (object?)null,
+                candidates = new[]
+                {
+                    new
+                    {
+                        output_relative_path = $"{variant}/keyframes/{name}",
+                        sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)), bytes = bytes.Length,
+                        width = 864, height = 1536, comfy_output_node = (string?)null, format = "png",
+                        image_container_crc_verified = true, embedded_prompt_graph_verified = true,
+                        pixels_decoded = false, visual_review = "UNREVIEWED",
+                    }
+                }
+            });
+        }
+        var manifest = Path.Combine(runs, variant, "keyframe-candidates.json");
+        File.WriteAllText(manifest, JsonSerializer.Serialize(new
+        {
+            schema = "picotoo.local-keyframe-output-candidates.v1",
+            renderer = "flux2.still.864x1536.v1", source_output_profile = "video.vertical.v1",
+            creative_package_id = "22222222-2222-4222-8222-222222222222",
+            creative_package_sha256 = new string('c', 64), keyframe_kit_digest = new string('a', 64),
+            batch_manifest_sha256 = Convert.ToHexStringLower(SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes(variant))),
+            variant = int.Parse(variant[1..], System.Globalization.CultureInfo.InvariantCulture),
+            selected_shot = (string?)null, shots,
+            history_provenance = "PNG_EMBEDDED_NO_HISTORY", comfy_history_success_verified = false,
+            recorded_image_bytes_observed = true, candidate_files_staged = false,
+            review_status = "NEEDS_HUMAN_REVIEW", source_rights_confirmed = false,
+            reference_approved = false, gpu_post = 0,
+        }));
+        return manifest;
+    }
+
+    private static CreativePackageRecord PortraitCandidatePackage() => V2CandidatePackage() with
+    {
+        Manifest = JsonElement.Parse(V2CandidatePackage().Manifest.GetRawText().Replace(
+            "\"output_profile_id\":\"video.landscape.v1\"", "\"output_profile_id\":\"video.vertical.v1\"",
+            StringComparison.Ordinal)),
+    };
+
+    private sealed class OwnerLocalGateway(string runs, IReadOnlyList<string> manifests)
+        : IReferenceBatchGateway, IFluxDraftGateway, IOwnerReferenceApprovalGateway
+    {
+        private ReferenceBatchRequest? _request;
+        private bool _approved;
+        public int RegisterCalls { get; private set; }
+        public List<(string Decision, string Digest, string Key)> Decisions { get; } = new();
+
+        public Task<FluxDraftResult> GenerateFluxDraftAsync(string creativeJobId, string packageId,
+            string packageDigest, string? shotId, CancellationToken cancellationToken)
+            => Task.FromResult(new FluxDraftResult(runs, manifests));
+
+        public Task<ReferenceBatchReceipt> RegisterReferenceBatchAsync(ReferenceBatchRequest request,
+            string key, CancellationToken cancellationToken)
+        {
+            RegisterCalls++;
+            _request = request;
+            return Task.FromResult(Receipt("Pending"));
+        }
+
+        public Task<ReferenceBatchReceipt> GetReferenceBatchAsync(string approvalId, CancellationToken cancellationToken)
+            => Task.FromResult(Receipt(_approved ? "Approved" : "Pending"));
+
+        public Task<ApprovalRecord[]> GetApprovalsAsync(CancellationToken cancellationToken)
+        {
+            var receipt = Receipt(_approved ? "Approved" : "Pending");
+            return Task.FromResult(new[]
+            {
+                new ApprovalRecord(receipt.ApprovalId, null, "production.reference_assets.v1", "fixture",
+                    receipt.ApprovalRequestDigest, receipt.Status, "windows", null, receipt.ExpiresAt,
+                    DateTimeOffset.UtcNow, null, null)
+            });
+        }
+
+        public Task<ApprovalRecord> DecideApprovalAsync(ApprovalRecord approval, string decision, string reason,
+            string idempotencyKey, CancellationToken cancellationToken)
+        {
+            SmokeAssert.True(!string.IsNullOrWhiteSpace(reason), "Decision reason must be recorded");
+            Decisions.Add((decision, approval.RequestDigest, idempotencyKey));
+            _approved = decision == "approve";
+            return Task.FromResult(approval with { Status = _approved ? "Approved" : "Rejected" });
+        }
+
+        public ReferenceBatchReceipt Receipt(string status)
+        {
+            var request = _request ?? throw new InvalidOperationException("No request");
+            var json = JsonSerializer.Serialize(new
+            {
+                schema_version = "reference_batch.v1", batch_id = "33333333-3333-4333-8333-333333333333",
+                approval_id = "44444444-4444-4444-8444-444444444444",
+                approval_request_digest = new string('e', 64), status,
+                expires_at = new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero), goal_id = request.GoalId,
+                creative_package_id = request.CreativePackageId, creative_package_digest = request.CreativePackageDigest,
+                references = request.SelectedReferences.Select((x, i) => new
+                {
+                    asset_id = $"55555555-5555-4555-8555-55555555555{i + 1}", shot_id = x.ShotId,
+                    input_relative_path = x.InputRelativePath, sha256 = x.Sha256, bytes = x.Bytes,
+                    source_reference = x.SourceReference, source_digest = x.SourceDigest
+                }),
+                rights_scope = request.SelectedReferences[0].RightsScope,
+            });
+            return JsonSerializer.Deserialize<ReferenceBatchReceipt>(json)!;
+        }
+    }
 
     private static CreativePackageRecord V1TextCandidatePackage() => Package() with
     {
