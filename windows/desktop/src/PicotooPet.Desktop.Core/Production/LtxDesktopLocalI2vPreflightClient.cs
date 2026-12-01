@@ -46,6 +46,9 @@ public sealed partial class LtxDesktopLocalI2vPreflightClient : IAsyncDisposable
         new("http://127.0.0.1:41955/", UriKind.Absolute);
 
     private const int MaxJsonBytes = 2 * 1024 * 1024;
+    // 01. Read-only local GETs: real LTX Desktop models-specs is ~2.4 MB.
+    //     Still bounded; write/submission replies keep MaxJsonBytes.
+    private const int MaxReadOnlyJsonBytes = 16 * 1024 * 1024;
     private const long MaxFirstFrameBytes = 32 * 1024 * 1024;
     private readonly HttpClient _http;
     private readonly bool _ownsClient;
@@ -277,12 +280,12 @@ public sealed partial class LtxDesktopLocalI2vPreflightClient : IAsyncDisposable
             throw new HttpRequestException("LTX_DESKTOP_HTTP_" + (int)response.StatusCode);
         }
         var length = response.Content.Headers.ContentLength;
-        if (length.HasValue && length.Value > MaxJsonBytes)
+        if (length.HasValue && length.Value > MaxReadOnlyJsonBytes)
         {
             throw new InvalidDataException("LTX_DESKTOP_REPLY_TOO_LARGE");
         }
         var bytes = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
-        if (bytes.Length is <= 0 or > MaxJsonBytes)
+        if (bytes.Length is <= 0 or > MaxReadOnlyJsonBytes)
         {
             throw new InvalidDataException("LTX_DESKTOP_REPLY_TOO_LARGE");
         }
@@ -299,8 +302,12 @@ public sealed partial class LtxDesktopLocalI2vPreflightClient : IAsyncDisposable
         {
             throw new HttpRequestException("LTX_DESKTOP_HTTP_" + (int)response.StatusCode);
         }
+        if (response.Content.Headers.ContentLength > MaxReadOnlyJsonBytes)
+        {
+            throw new InvalidDataException("LTX_DESKTOP_REPLY_TOO_LARGE");
+        }
         var bytes = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
-        if (bytes.Length is <= 0 or > MaxJsonBytes)
+        if (bytes.Length is <= 0 or > MaxReadOnlyJsonBytes)
         {
             throw new InvalidDataException("LTX_DESKTOP_REPLY_TOO_LARGE");
         }

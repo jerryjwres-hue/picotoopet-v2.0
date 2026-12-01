@@ -20,6 +20,17 @@ public static class P0MediaWorkerHost
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan FailureBackoff = TimeSpan.FromMinutes(2);
+
+    // 00. Name only a closed UPPER_SNAKE failure code; any free-text message
+    //     (URLs, vendor bodies, credentials) is reduced to UNCLASSIFIED.
+    internal static string LtxPauseLine(Exception error)
+    {
+        var raw = (error as PicotooPet.Desktop.Core.Networking.ApiException)?.Code ?? error.Message;
+        var code = raw is { Length: >= 5 and <= 120 }
+            && raw.All(character => character is (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '_')
+            ? raw : "UNCLASSIFIED";
+        return $"LTX_PILOT_PAUSED; pending journal retained; exception_type={error.GetType().Name} code={code}";
+    }
     private const string ExplicitStopEventName = @"Local\PicotooPetV2.P0MediaWorker.ExplicitExit";
 
     /// <summary>Only explicit Exit stops background work; ordinary WPF close never signals.</summary>
@@ -176,11 +187,11 @@ public static class P0MediaWorkerHost
                                         .ConfigureAwait(false);
                                     backoff.Remove(ltxJob.ProductionJobId);
                                 }
-                                catch (Exception) when (!cancellationToken.IsCancellationRequested)
+                                catch (Exception error) when (!cancellationToken.IsCancellationRequested)
                                 {
                                     // 02. Do not log vendor data or credentials. Any
                                     //     uncertain reservation remains in the shared journal.
-                                    logger.Info("LTX_PILOT_PAUSED; pending journal retained");
+                                    logger.Info(LtxPauseLine(error));
                                     backoff[ltxJob.ProductionJobId] = DateTimeOffset.UtcNow + FailureBackoff;
                                 }
                             }
