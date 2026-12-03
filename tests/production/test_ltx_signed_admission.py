@@ -568,3 +568,30 @@ def test_ltx_recovery_refuses_anything_but_an_expired_signed_reservation(pilot, 
         before = facts(p)
         assert client.post(p.root + "/ltx-recovery-challenge", json=body).status_code == 409
         assert facts(p) == before
+
+
+def test_owner_ltx_consent_outlives_its_decision_window_but_not_revocation(pilot):
+    # Owner decision (2026-12-03): once the Owner approves an LTX shot batch,
+    # consent stays valid until explicitly revoked. The request TTL only
+    # bounds how long a PENDING request may be decided.
+    p = pilot
+    with TestClient(p.app) as client:
+        lease = _claim(client, p)
+        generation, asset = str(uuid4()), str(uuid4())
+        assert client.post(p.root + "/ltx-vendor/bind", json=dict(
+            lease, generation_id=generation, start_frame_asset_id=asset)).status_code == 200
+        _expire(p)
+        p.db.execute("UPDATE approvals SET expires_at=? WHERE approval_id=?",
+                     ((datetime.now(UTC) - timedelta(days=2)).isoformat(), p.receipt.approval_id))
+        body = {"plan_digest": p.plan.digest(), "vendor_intent_digest": vendor_intent_digest(p.plan)}
+        assert client.post(p.root + "/ltx-reference/check", json=body).status_code == 200
+        challenge = issue_recovery(client, p)
+        recovered = client.post(p.root + "/ltx-recover", json=recovery_witness(
+            p, challenge, generation, asset).model_dump(mode="json"))
+        assert recovered.status_code == 200, recovered.text
+        renewed = dict(lease, lease_token=recovered.json()["lease_token"])
+        assert client.post(p.root + "/ltx-lease/heartbeat", json=renewed).status_code == 200
+        p.registration.revoke(p.receipt.approval_id, request_digest=p.receipt.approval_request_digest,
+                              reason="fixture revoke")
+        assert client.post(p.root + "/ltx-lease/heartbeat", json=renewed).status_code == 409
+        assert client.post(p.root + "/ltx-reference/check", json=body).status_code == 409
