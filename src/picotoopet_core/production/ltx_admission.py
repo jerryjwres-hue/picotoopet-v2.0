@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from picotoopet_core.security.worker_pairing import PairedWorkerTrust, _verify_ed25519
 from .ltx_plan import LtxPilotPlanV12, recompile_frozen_ltx_plan, load_frozen_ltx_pilot_plan
@@ -302,7 +302,7 @@ def _check_ltx_lease_locked(service: ProductionService, connection, job_id: str,
         or hashlib.sha256(row["admitted_witness_json"].encode()).hexdigest()
             != row["admitted_witness_sha256"]):
         raise ValueError("LTX_LEASE_SIGNED_ADMISSION_REQUIRED")
-    proof = LtxWorkerWitnessV12.model_validate_json(row["admitted_witness_json"])
+    proof = _admitted_proof(row["admitted_witness_json"])
     if (proof.production_job_id != job_id or proof.plan_digest != plan.digest()
         or proof.executor_id != request.executor_id or proof.worker_key_id != row["key_id"]
         or hashlib.sha256(proof.nonce.encode("ascii")).hexdigest() != row["nonce_digest"]):
@@ -349,6 +349,203 @@ def _check_ltx_lease_locked(service: ProductionService, connection, job_id: str,
         plan_digest=plan.digest(), vendor_intent_digest=request.vendor_intent_digest,
         lease_expires_at=expires,
     )
+
+
+_GUID = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+
+
+class LtxRecoveryWitnessV12(BaseModel):
+    """Signed re-admission of one already-reserved attempt after a restart.
+
+    The Windows lease token lives only in process memory. This witness proves
+    the same paired key still holds the exact submitted vendor generation; it
+    never reserves a new attempt or authorizes a new vendor request.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    schema_version: Literal["production.ltx.recovery_witness.v1"] = "production.ltx.recovery_witness.v1"
+    algorithm: Literal["ed25519"] = "ed25519"
+    worker_key_id: str = Field(min_length=16, max_length=128, pattern=r"^[A-Za-z0-9_.-]+$")
+    executor_id: str = Field(min_length=1, max_length=120, pattern=r"^[A-Za-z0-9_.-]+$")
+    production_job_id: str = Field(min_length=1, max_length=160)
+    plan_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    vendor_intent_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    generation_id: str = Field(pattern=_GUID)
+    start_frame_asset_id: str = Field(pattern=_GUID)
+    issued_at: datetime
+    expires_at: datetime
+    nonce: str = Field(pattern=r"^[0-9a-f]{64}$")
+    worker_executable_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    signature: str = Field(pattern=r"^[0-9a-f]{128}$")
+
+    @model_validator(mode="after")
+    def _window(self) -> LtxRecoveryWitnessV12:
+        if (self.issued_at.tzinfo is None or self.expires_at.tzinfo is None
+            or self.issued_at.utcoffset() != timedelta(0) or self.expires_at.utcoffset() != timedelta(0)
+            or not timedelta(0) < self.expires_at - self.issued_at <= timedelta(seconds=30)):
+            raise ValueError("PRODUCTION_V11_WITNESS_WINDOW_INVALID")
+        if UUID(self.generation_id).int == 0 or UUID(self.start_frame_asset_id).int == 0:
+            raise ValueError("LTX_RECOVERY_VENDOR_IDS_INVALID")
+        return self
+
+    def require_fresh(self, now: datetime) -> None:
+        if now.tzinfo is None:
+            raise ValueError("PRODUCTION_V11_WITNESS_CLOCK_INVALID")
+        if self.issued_at > now + timedelta(seconds=5) or self.expires_at <= now:
+            raise ValueError("PRODUCTION_V11_WITNESS_STALE")
+
+    def signed_payload(self) -> bytes:
+        # 01. Own signature domain: a claim witness can never re-admit.
+        fields = self.model_dump(mode="json", exclude={"signature"})
+        return (b"picotoopet.production.ltx.recovery_witness.v1\n"
+                + json.dumps(fields, sort_keys=True, separators=(",", ":"),
+                             ensure_ascii=False).encode("utf-8"))
+
+
+class LtxRecoveryReceiptV12(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["production.ltx.recovery.v1"] = "production.ltx.recovery.v1"
+    production_job_id: str
+    production_task_id: str
+    production_attempt_id: str
+    executor_id: str
+    lease_token: str
+    lease_expires_at: datetime
+    plan_digest: str
+    vendor_intent_digest: str
+    generation_id: str
+    start_frame_asset_id: str
+    plan: LtxPilotPlanV12
+
+
+def _admitted_proof(raw: str) -> LtxWorkerWitnessV12 | LtxRecoveryWitnessV12:
+    # 02. A lease is either the original signed claim or a signed re-admission.
+    try:
+        schema = json.loads(raw).get("schema_version")
+    except (ValueError, AttributeError) as error:
+        raise ValueError("LTX_LEASE_SIGNED_ADMISSION_REQUIRED") from error
+    if schema == "production.ltx.recovery_witness.v1":
+        return LtxRecoveryWitnessV12.model_validate_json(raw)
+    if schema == "production.ltx.worker_witness.v1":
+        return LtxWorkerWitnessV12.model_validate_json(raw)
+    raise ValueError("LTX_LEASE_SIGNED_ADMISSION_REQUIRED")
+
+
+def _audit_recoverable(service: ProductionService, connection, job_id: str,
+                       executor_id: str, plan_digest: str):
+    """The exact signed reservation, its lease expired, its attempt unsettled."""
+    plan = load_frozen_ltx_pilot_plan(service, job_id)
+    job = connection.execute(
+        "SELECT * FROM production_jobs WHERE production_job_id=?", (job_id,),
+    ).fetchone()
+    if (job is None or job["status"] != "Rendering"
+        or job["production_profile"] != plan.production_profile
+        or job["lease_executor_id"] != executor_id
+        or not job["lease_token_digest"] or not job["lease_expires_at"]
+        or job["plan_digest"] != plan_digest or plan.digest() != plan_digest):
+        raise ValueError("LTX_RECOVERY_NOT_RESERVED")
+    # 01. A live lease belongs to a running process; never take it over.
+    if datetime.fromisoformat(job["lease_expires_at"]) > datetime.now(UTC):
+        raise ValueError("LTX_RECOVERY_LEASE_LIVE")
+    if recompile_frozen_ltx_plan(service, plan) != plan:
+        raise ValueError("LTX_RECOVERY_SOURCE_CHANGED")
+    admitted = connection.execute(
+        "SELECT * FROM production_worker_challenges WHERE production_job_id=? "
+        "AND admitted_lease_token_digest=? AND consumed_at IS NOT NULL",
+        (job_id, job["lease_token_digest"]),
+    ).fetchone()
+    if admitted is None or admitted["executor_id"] != executor_id or admitted["plan_digest"] != plan_digest:
+        raise ValueError("LTX_RECOVERY_SIGNED_ADMISSION_REQUIRED")
+    tasks = connection.execute(
+        "SELECT * FROM production_tasks WHERE production_job_id=?", (job_id,),
+    ).fetchall()
+    attempts = connection.execute(
+        "SELECT * FROM production_attempts WHERE production_job_id=?", (job_id,),
+    ).fetchall()
+    if len(tasks) != 1 or len(attempts) != 1:
+        raise ValueError("LTX_RECOVERY_ATTEMPT_SCOPE_INVALID")
+    task, attempt = tasks[0], attempts[0]
+    if (task["production_task_id"] != plan.production_task_id
+        or task["workflow_id"] != plan.workflow_id or task["status"] != "Running"
+        or task["attempt_count"] != 1
+        or json.loads(task["task_plan_json"]) != plan.model_dump(mode="json")
+        or attempt["production_task_id"] != plan.production_task_id
+        or attempt["attempt_number"] != 1 or attempt["status"] != "Running"
+        or attempt["executor_id"] != executor_id
+        or task["comfy_prompt_id"] is not None or attempt["comfy_prompt_id"] is not None
+        or attempt["ltx_result_digest"] is not None
+        or (attempt["ltx_generation_id"] is None) != (attempt["ltx_start_frame_asset_id"] is None)):
+        raise ValueError("LTX_RECOVERY_ATTEMPT_SCOPE_INVALID")
+    return plan, job, attempt
+
+
+def issue_ltx_recovery_challenge(service: ProductionService, job_id: str, key_id: str,
+                                 executor_id: str, plan_digest: str) -> tuple[str, datetime, datetime]:
+    db = service.repository.database
+    with db.transaction() as connection:
+        _audit_recoverable(service, connection, job_id, executor_id, plan_digest)
+        require_b_key_locked(connection, key_id, executor_id)
+        nonce = PairedWorkerTrust(db).issue_challenge(
+            key_id, job_id, executor_id, plan_digest, connection=connection,
+            plan_schema_version="1.2",
+        )
+        row = connection.execute(
+            "SELECT issued_at,expires_at FROM production_worker_challenges WHERE nonce_digest=?",
+            (hashlib.sha256(nonce.encode("ascii")).hexdigest(),),
+        ).fetchone()
+        return nonce, datetime.fromisoformat(row["issued_at"]), datetime.fromisoformat(row["expires_at"])
+
+
+def recover_ltx_lease(service: ProductionService, job_id: str,
+                      witness: LtxRecoveryWitnessV12) -> LtxRecoveryReceiptV12:
+    """Rotate the lease of the SAME attempt; no task, attempt or vendor request."""
+    db = service.repository.database
+    with db.transaction() as connection:
+        plan, job, attempt = _audit_recoverable(
+            service, connection, job_id, witness.executor_id, witness.plan_digest)
+        intent = vendor_intent_digest(plan)
+        if witness.production_job_id != job_id or witness.vendor_intent_digest != intent:
+            raise ValueError("LTX_RECOVERY_WITNESS_SCOPE_MISMATCH")
+        bound = (attempt["ltx_generation_id"], attempt["ltx_start_frame_asset_id"])
+        claimed = (witness.generation_id, witness.start_frame_asset_id)
+        if bound != (None, None) and bound != claimed:
+            raise ValueError("LTX_RECOVERY_VENDOR_MISMATCH")
+        if bound == (None, None) and connection.execute(
+            "SELECT 1 FROM production_attempts WHERE ltx_generation_id=?", (witness.generation_id,),
+        ).fetchone() is not None:
+            raise ValueError("LTX_VENDOR_GENERATION_ALREADY_BOUND")
+        require_b_key_locked(connection, witness.worker_key_id, witness.executor_id)
+        PairedWorkerTrust(db).verify_locked(connection, witness, redeem=True)
+        token = secrets.token_urlsafe(32)
+        token_digest = hashlib.sha256(token.encode()).hexdigest()
+        now = datetime.now(UTC)
+        expires = now + timedelta(seconds=600)
+        witness_json = json.dumps(witness.model_dump(mode="json"), sort_keys=True,
+                                  separators=(",", ":"), ensure_ascii=False)
+        result = connection.execute(
+            "UPDATE production_worker_challenges SET admitted_lease_token_digest=?,"
+            "admitted_witness_sha256=?,admitted_witness_json=? "
+            "WHERE nonce_digest=? AND consumed_at IS NOT NULL AND admitted_lease_token_digest IS NULL",
+            (token_digest, hashlib.sha256(witness_json.encode()).hexdigest(), witness_json,
+             hashlib.sha256(witness.nonce.encode("ascii")).hexdigest()),
+        )
+        if result.rowcount != 1:
+            raise ValueError("LTX_CLAIM_NONCE_REPLAY")
+        result = connection.execute(
+            "UPDATE production_jobs SET lease_token_digest=?,lease_expires_at=?,updated_at=? "
+            "WHERE production_job_id=? AND status='Rendering' AND lease_token_digest=?",
+            (token_digest, expires.isoformat(), now.isoformat(), job_id, job["lease_token_digest"]),
+        )
+        if result.rowcount != 1:
+            raise ValueError("LTX_CLAIM_CONCURRENT_MUTATION")
+        return LtxRecoveryReceiptV12(
+            production_job_id=job_id, production_task_id=plan.production_task_id,
+            production_attempt_id=attempt["production_attempt_id"], executor_id=witness.executor_id,
+            lease_token=token, lease_expires_at=expires, plan_digest=plan.digest(),
+            vendor_intent_digest=intent, generation_id=witness.generation_id,
+            start_frame_asset_id=witness.start_frame_asset_id, plan=plan,
+        )
 
 
 class LtxVendorBindingRequestV12(LtxLeaseRequestV12):

@@ -178,6 +178,30 @@ internal sealed class ProtectedWorkerSigningKey
         return await SignPinnedAsync(witness, payload, executable, journal, gpu, ct).ConfigureAwait(false);
     }
 
+    // 01a. Restart recovery: sign only for the single durable Submitted LTX
+    //      generation in this journal. No snapshot, claim or vendor request.
+    internal async Task<string> SignLtxRecoveryUnderLockAsync(JsonElement witness, ProductionSubmission marker,
+        ProductionSubmissionJournal journal, ProductionSubmissionJournal.GpuLease gpu, DateTimeOffset now, CancellationToken ct)
+    {
+        gpu.RequireOwnedBy(journal);
+        ct.ThrowIfCancellationRequested();
+        var payload = WorkerWitnessEncoding.LtxRecoveryPayload(witness);
+        WorkerWitnessEncoding.RequireFresh(witness, now);
+        var pending = journal.Pending();
+        if (pending.Count != 1 || pending[0] != marker || !marker.IsLtx || marker.Phase != "Submitted"
+            || !Guid.TryParseExact(marker.PromptId, "D", out var generation)
+            || !Guid.TryParseExact(marker.VendorStartFrameAssetId, "D", out var asset))
+            throw new ProductionWorkerException("MEDIA_PENDING_RECONCILIATION");
+        Match(witness, "executor_id", _executor); Match(witness, "worker_key_id", Identity.KeyId);
+        Match(witness, "production_job_id", marker.JobId); Match(witness, "plan_digest", marker.PlanDigest);
+        Match(witness, "vendor_intent_digest", marker.GraphDigest);
+        Match(witness, "generation_id", generation.ToString("D"));
+        Match(witness, "start_frame_asset_id", asset.ToString("D"));
+        using var executable = await CoreWorkerChallengeClient.MeasureProcessImageAsync(ct).ConfigureAwait(false);
+        Match(witness, "worker_executable_sha256", executable.Sha256);
+        return await SignPinnedAsync(witness, payload, executable, journal, gpu, ct).ConfigureAwait(false);
+    }
+
     // 02. Keep the sensitive DPAPI and nonce operation in one implementation.
     private async Task<string> SignPinnedAsync(JsonElement witness, byte[] payload,
         CoreWorkerChallengeClient.ProcessImageMeasurement executable, ProductionSubmissionJournal journal,

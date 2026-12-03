@@ -414,3 +414,194 @@ def test_ltx_candidate_settles_one_shot_without_certifying_a_film(pilot):
                               reason="fixture revoke")
         assert client.post(freeze, json=reroll).status_code == 409
         assert p.db.scalar("SELECT COUNT(*) FROM production_jobs") == 2
+
+
+# ── Restart recovery: the in-memory lease token is lost when the Windows
+# ── process restarts. The same paired key may re-admit the SAME attempt
+# ── after the old lease expires. Never a new attempt or a new render.
+
+def _claim(client, p):
+    claim = client.post(p.root + "/ltx-claim", json=witness(p, issue(client, p)).model_dump(mode="json"))
+    assert claim.status_code == 200, claim.text
+    data = claim.json()
+    return {key: data[key] for key in (
+        "executor_id", "lease_token", "production_attempt_id", "plan_digest", "vendor_intent_digest")}
+
+
+def _expire(p):
+    p.db.execute("UPDATE production_jobs SET lease_expires_at=?",
+                 ((datetime.now(UTC) - timedelta(seconds=1)).isoformat(),))
+
+
+def issue_recovery(client, p):
+    body = {"worker_key_id": p.key, "executor_id": p.executor, "plan_digest": p.plan.digest()}
+    response = client.post(p.root + "/ltx-recovery-challenge", json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()["schema_version"] == "production.ltx.recovery_challenge.v1"
+    return response.json()
+
+
+def recovery_witness(p, challenge, generation, asset, **changes):
+    from picotoopet_core.production.ltx_admission import LtxRecoveryWitnessV12
+    now = datetime.now(UTC)
+    draft = LtxRecoveryWitnessV12.model_validate({
+        "worker_key_id": p.key, "executor_id": p.executor,
+        "production_job_id": p.job.production_job_id, "plan_digest": p.plan.digest(),
+        "vendor_intent_digest": vendor_intent_digest(p.plan),
+        "generation_id": generation, "start_frame_asset_id": asset,
+        "issued_at": now, "expires_at": now + timedelta(seconds=15), "nonce": challenge["nonce"],
+        "worker_executable_sha256": "b"*64, "signature": "1"*128,
+    })
+    draft = draft.model_copy(update=changes)
+    return draft.model_copy(update={"signature": p.private.sign(draft.signed_payload()).hex()})
+
+
+def test_ltx_recovery_payload_is_a_distinct_signature_domain():
+    from picotoopet_core.production.ltx_admission import LtxRecoveryWitnessV12
+    stamp = datetime(2026, 12, 3, 17, 0, 0, 123456, tzinfo=UTC)
+    proof = LtxRecoveryWitnessV12.model_validate({
+        "worker_key_id": "wk-" + "a"*40, "executor_id": "windows-production-wla",
+        "production_job_id": "fd1f082b-c265-4986-a4af-f797793e67a6", "plan_digest": "1"*64,
+        "vendor_intent_digest": "2"*64, "generation_id": "8251325d-0000-4000-8000-000000000001",
+        "start_frame_asset_id": "c80ea104-0000-4000-8000-000000000002",
+        "issued_at": stamp, "expires_at": stamp + timedelta(seconds=15), "nonce": "3"*64,
+        "worker_executable_sha256": "4"*64, "signature": "5"*128,
+    })
+    # 01. Frozen byte contract shared with the Windows encoder.
+    assert proof.signed_payload() == (
+        b"picotoopet.production.ltx.recovery_witness.v1\n"
+        b'{"algorithm":"ed25519","executor_id":"windows-production-wla",'
+        b'"expires_at":"2026-12-03T17:00:15.123456Z",'
+        b'"generation_id":"8251325d-0000-4000-8000-000000000001",'
+        b'"issued_at":"2026-12-03T17:00:00.123456Z","nonce":"' + b"3"*64 + b'",'
+        b'"plan_digest":"' + b"1"*64 + b'",'
+        b'"production_job_id":"fd1f082b-c265-4986-a4af-f797793e67a6",'
+        b'"schema_version":"production.ltx.recovery_witness.v1",'
+        b'"start_frame_asset_id":"c80ea104-0000-4000-8000-000000000002",'
+        b'"vendor_intent_digest":"' + b"2"*64 + b'",'
+        b'"worker_executable_sha256":"' + b"4"*64 + b'","worker_key_id":"wk-' + b"a"*40 + b'"}')
+    with pytest.raises(ValueError):
+        LtxRecoveryWitnessV12.model_validate(dict(proof.model_dump(mode="json"), generation_id="8251325D-0000-4000-8000-000000000001"))
+
+
+@pytest.mark.parametrize("bound", [True, False])
+def test_ltx_restart_recovery_rotates_lease_for_the_same_attempt(pilot, bound):
+    p = pilot
+    with TestClient(p.app) as client:
+        lease = _claim(client, p)
+        generation, asset = str(uuid4()), str(uuid4())
+        binding = dict(lease, generation_id=generation, start_frame_asset_id=asset)
+        if bound:
+            assert client.post(p.root + "/ltx-vendor/bind", json=binding).status_code == 200
+        body = {"worker_key_id": p.key, "executor_id": p.executor, "plan_digest": p.plan.digest()}
+        # 01. A live lease belongs to a running process: no takeover.
+        assert client.post(p.root + "/ltx-recovery-challenge", json=body).status_code == 409
+        _expire(p)
+        assert client.post(p.root + "/ltx-lease/recheck", json=lease).status_code == 409
+        # 02. The first-claim route stays closed to an already-claimed job.
+        assert client.post(p.root + "/ltx-worker-challenge", json=body).status_code == 409
+        challenge = issue_recovery(client, p)
+        before = facts(p)
+        route = p.root + "/ltx-recover"
+        for bad in (
+            recovery_witness(p, challenge, str(uuid4()) if bound else generation, asset if bound else str(uuid4()))
+            if bound else None,
+            recovery_witness(p, challenge, generation, asset, vendor_intent_digest="f"*64),
+            recovery_witness(p, challenge, generation, asset).model_copy(update={"signature": "2"*128}),
+        ):
+            if bad is None:
+                continue
+            assert client.post(route, json=bad.model_dump(mode="json")).status_code == 409
+            assert facts(p) == before
+        # A first-claim witness is not a recovery witness.
+        assert client.post(route, json=witness(p, challenge).model_dump(mode="json")).status_code == 422
+        proof = recovery_witness(p, challenge, generation, asset)
+        recovered = client.post(route, json=proof.model_dump(mode="json"))
+        assert recovered.status_code == 200, recovered.text
+        data = recovered.json()
+        assert data["schema_version"] == "production.ltx.recovery.v1"
+        assert data["production_attempt_id"] == lease["production_attempt_id"]
+        assert data["plan"] == p.plan.model_dump(mode="json")
+        assert data["generation_id"] == generation and data["start_frame_asset_id"] == asset
+        assert data["lease_token"] != lease["lease_token"]
+        assert p.db.scalar("SELECT COUNT(*) FROM production_attempts") == 1
+        assert p.db.scalar("SELECT COUNT(*) FROM production_tasks") == 1
+        assert p.db.scalar("SELECT status FROM production_jobs") == "Rendering"
+        # 03. Replay of the consumed nonce cannot rotate again.
+        assert client.post(route, json=proof.model_dump(mode="json")).status_code == 409
+        # 04. The old token is dead; the new one drives the normal settlement.
+        assert client.post(p.root + "/ltx-lease/heartbeat", json=lease).status_code == 409
+        renewed = dict(lease, lease_token=data["lease_token"])
+        assert client.post(p.root + "/ltx-lease/heartbeat", json=renewed).status_code == 200
+        rebind = dict(renewed, generation_id=generation, start_frame_asset_id=asset)
+        assert client.post(p.root + "/ltx-vendor/bind", json=rebind).status_code == 200
+        video = str(uuid4())
+        result = client.post(p.root + "/ltx-candidate/result", json=dict(
+            rebind, video_asset_id=video,
+            output_relpath=f"PicotooPet/ltx/{p.job.production_job_id}/{p.plan.production_task_id}/{generation}-video-{video}.mp4",
+            output_sha256="a"*64, output_bytes=489713, mime_type="video/mp4",
+            width=704, height=1280, frame_count=97, fps=24, duration_ms=4042,
+            lane="local", decode_verified=True))
+        assert result.status_code == 200, result.text
+        assert client.get(p.root + "/ltx-candidate/result").json() == result.json()
+        # 05. A settled job is not recoverable.
+        assert client.post(p.root + "/ltx-recovery-challenge", json=body).status_code == 409
+
+
+@pytest.mark.parametrize("case", ["untouched", "other_executor", "revoked_key", "approval", "settled_attempt"])
+def test_ltx_recovery_refuses_anything_but_an_expired_signed_reservation(pilot, case):
+    p = pilot
+    with TestClient(p.app) as client:
+        body = {"worker_key_id": p.key, "executor_id": p.executor, "plan_digest": p.plan.digest()}
+        if case != "untouched":
+            _claim(client, p)
+            _expire(p)
+        if case == "other_executor":
+            p.db.execute("UPDATE production_jobs SET lease_executor_id='someone-else'")
+        elif case == "revoked_key":
+            p.db.execute("UPDATE production_worker_keys SET revoked_at=?", (datetime.now(UTC).isoformat(),))
+        elif case == "approval":
+            p.registration.revoke(p.receipt.approval_id, request_digest=p.receipt.approval_request_digest,
+                                  reason="fixture revoke")
+        elif case == "settled_attempt":
+            p.db.execute("UPDATE production_attempts SET status='Succeeded'")
+        before = facts(p)
+        assert client.post(p.root + "/ltx-recovery-challenge", json=body).status_code == 409
+        assert facts(p) == before
+
+
+def test_owner_ltx_consent_outlives_its_decision_window_but_not_revocation(pilot, monkeypatch):
+    # Owner decision (2026-12-03): once the Owner approves an LTX shot batch,
+    # consent stays valid until explicitly revoked. The request TTL only
+    # bounds how long a PENDING request may be decided.
+    p = pilot
+    with TestClient(p.app) as client:
+        lease = _claim(client, p)
+        generation, asset = str(uuid4()), str(uuid4())
+        assert client.post(p.root + "/ltx-vendor/bind", json=dict(
+            lease, generation_id=generation, start_frame_asset_id=asset)).status_code == 200
+        _expire(p)
+        # The approval row (and its request digest) is immutable; only the
+        # consent check's clock moves two days past the decision window.
+        from picotoopet_core.production import reference_assets
+
+        class Later(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.now(tz) + timedelta(days=2)
+        monkeypatch.setattr(reference_assets, "datetime", Later)
+        row = p.db.fetchone("SELECT expires_at FROM approvals WHERE approval_id=?", (p.receipt.approval_id,))
+        assert datetime.fromisoformat(row["expires_at"]) <= Later.now(UTC)
+        body = {"plan_digest": p.plan.digest(), "vendor_intent_digest": vendor_intent_digest(p.plan)}
+        checked = client.post(p.root + "/ltx-reference/check", json=body)
+        assert checked.status_code == 200, checked.text
+        challenge = issue_recovery(client, p)
+        recovered = client.post(p.root + "/ltx-recover", json=recovery_witness(
+            p, challenge, generation, asset).model_dump(mode="json"))
+        assert recovered.status_code == 200, recovered.text
+        renewed = dict(lease, lease_token=recovered.json()["lease_token"])
+        assert client.post(p.root + "/ltx-lease/heartbeat", json=renewed).status_code == 200
+        p.registration.revoke(p.receipt.approval_id, request_digest=p.receipt.approval_request_digest,
+                              reason="fixture revoke")
+        assert client.post(p.root + "/ltx-lease/heartbeat", json=renewed).status_code == 409
+        assert client.post(p.root + "/ltx-reference/check", json=body).status_code == 409

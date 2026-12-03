@@ -14,6 +14,34 @@ internal static partial class WorkerWitnessEncoding
     //     may encode the renderer-specific, first-shot witness.
     internal static byte[] Payload(JsonElement witness) => Encode(witness, false);
     internal static byte[] LtxPayload(JsonElement witness) => Encode(witness, true);
+    private const string RecoveryFields = "schema_version algorithm worker_key_id executor_id production_job_id plan_digest vendor_intent_digest generation_id start_frame_asset_id issued_at expires_at nonce worker_executable_sha256 signature";
+
+    // 04. Restart re-admission of one already-submitted LTX generation.
+    //     Its own fields and signature domain; never a claim witness.
+    internal static byte[] LtxRecoveryPayload(JsonElement witness)
+    {
+        Shape(witness, RecoveryFields);
+        Equal(witness, "schema_version", "production.ltx.recovery_witness.v1");
+        Equal(witness, "algorithm", "ed25519");
+        Identifier(Text(witness, "executor_id", 120));
+        Identifier(Text(witness, "worker_key_id", 128), 16);
+        Text(witness, "production_job_id", 160);
+        foreach (var name in new[] { "plan_digest", "vendor_intent_digest", "nonce", "worker_executable_sha256" }) Hex(witness, name, 64);
+        Hex(witness, "signature", 128);
+        foreach (var name in new[] { "nonce", "signature", "worker_executable_sha256" })
+            if (witness.GetProperty(name).GetString()!.All(c => c == '0')) throw Invalid();
+        foreach (var name in new[] { "generation_id", "start_frame_asset_id" })
+        {
+            var text = Text(witness, name, 36);
+            if (!Guid.TryParseExact(text, "D", out var id) || id == Guid.Empty
+                || !string.Equals(id.ToString("D"), text, StringComparison.Ordinal)) throw Invalid();
+        }
+        var issued = Date(witness, "issued_at"); var expires = Date(witness, "expires_at");
+        if (expires <= issued || expires - issued > TimeSpan.FromSeconds(30)) throw Invalid();
+        var output = new StringBuilder("picotoopet.production.ltx.recovery_witness.v1\n");
+        Write(output, witness, true);
+        return new UTF8Encoding(false, true).GetBytes(output.ToString());
+    }
 
     private static byte[] Encode(JsonElement witness, bool ltx)
     {

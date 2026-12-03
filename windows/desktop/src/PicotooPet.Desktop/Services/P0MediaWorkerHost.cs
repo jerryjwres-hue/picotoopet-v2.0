@@ -120,7 +120,27 @@ public static class P0MediaWorkerHost
                         {
                             // ── Recover exactly one known job, never enumerate fresh GPU work. ──
                             var resumeJobId = pending.RecoverableJobId;
-                            if (!string.IsNullOrWhiteSpace(resumeJobId)
+                            // ── LTX restart recovery collects already-started media only. ──
+                            if (pending.RecoverableIsLtx && !string.IsNullOrWhiteSpace(resumeJobId))
+                            {
+                                if (!backoff.TryGetValue(resumeJobId, out var ltxResumeAfter)
+                                    || ltxResumeAfter <= DateTimeOffset.UtcNow)
+                                {
+                                    try
+                                    {
+                                        await LtxProductionExecutor.RecoverAsync(session, resumeJobId, journal,
+                                            cancellationToken).ConfigureAwait(false);
+                                        backoff.Remove(resumeJobId);
+                                        logger.Info("LTX_RECOVERY_SETTLED; VISUAL_REVIEW_REQUIRED");
+                                    }
+                                    catch (Exception error) when (!cancellationToken.IsCancellationRequested)
+                                    {
+                                        logger.Info(LtxPauseLine(error));
+                                        backoff[resumeJobId] = DateTimeOffset.UtcNow + FailureBackoff;
+                                    }
+                                }
+                            }
+                            else if (!string.IsNullOrWhiteSpace(resumeJobId)
                                 // ── 未指定放行的旧 job 只允许只读 journal 对账，不得新 POST。 ──
                                 && await P0ThreeShotAcceptanceGate.AllowsJobAsync(
                                     session, resumeJobId, cancellationToken).ConfigureAwait(false)
