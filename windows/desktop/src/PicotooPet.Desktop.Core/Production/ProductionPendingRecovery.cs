@@ -3,7 +3,7 @@ using PicotooPet.Desktop.Core.Contracts;
 namespace PicotooPet.Desktop.Core.Production;
 
 /// <summary>HasPending forbids fresh GPU work, including when waiting for a lease or draining terminal work.</summary>
-public sealed record ProductionPendingRecoveryResult(bool HasPending, string? RecoverableJobId);
+public sealed record ProductionPendingRecoveryResult(bool HasPending, string? RecoverableJobId, bool RecoverableIsLtx = false);
 
 /// <summary>Shared by the approved same-EXE host. No window, scheduling loop, credentials or second renderer.</summary>
 public sealed class ProductionPendingRecovery(ProductionSubmissionJournal journal, IComfyPromptReconciler reconciler,
@@ -15,8 +15,24 @@ public sealed class ProductionPendingRecovery(ProductionSubmissionJournal journa
         var pending = journal.Pending();
         if (pending.Count == 0) return new(false, null);
         // 01. Never send a Desktop generation ID to the Comfy reconciler.
-        //     A future LTX-specific recovery path must settle these records.
-        if (pending.Any(p => p.IsLtx)) return new(true, null);
+        //     Only one durable Submitted generation whose Core lease has
+        //     expired may be collected by the dedicated LTX recovery path.
+        if (pending.Any(p => p.IsLtx))
+        {
+            if (pending.Count != 1) return new(true, null);
+            var marker = pending[0];
+            if (marker.Phase != "Submitted" || !Guid.TryParseExact(marker.JobId, "D", out _)
+                || !Guid.TryParseExact(marker.PromptId, "D", out _)
+                || !Guid.TryParseExact(marker.VendorStartFrameAssetId, "D", out _))
+                return new(true, null);
+            var ltx = await getExactJob(marker.JobId, ct).ConfigureAwait(false);
+            if (ltx.ProductionJobId != marker.JobId) throw new ProductionWorkerException("MEDIA_SUBMISSION_IDENTITY_CONFLICT");
+            if (ltx.ProductionProfile != "production.ltx.desktop.local.v1" || ltx.Status != "Rendering"
+                || ltx.PlanDigest != marker.PlanDigest
+                || ltx.LeaseExpiresAt is not { } expires || expires > DateTimeOffset.UtcNow)
+                return new(true, null);
+            return new(true, marker.JobId, true);
+        }
         string? recover = null;
         foreach (var group in pending.GroupBy(p => p.JobId, StringComparer.Ordinal))
         {

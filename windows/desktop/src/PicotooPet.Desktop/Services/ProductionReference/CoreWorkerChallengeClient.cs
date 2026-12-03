@@ -264,6 +264,78 @@ internal sealed class CoreWorkerChallengeClient : IDisposable
         return claim;
     }
 
+    // 02a. Restart recovery for the SAME attempt. The lease token was lost
+    //      with the previous process; Core rotates it only for an expired,
+    //      signed, unsettled reservation naming this exact vendor generation.
+    internal async Task<LtxClaim> RecoverLtxLeaseAsync(ProductionReferenceAssetV11Record reference,
+        string planDigest, ProductionSubmission marker, string keyRoot, string executorId,
+        string expectedFingerprint, ProductionSubmissionJournal journal,
+        ProductionSubmissionJournal.GpuLease gpu, CancellationToken ct)
+    {
+        gpu.RequireOwnedBy(journal);
+        if (!IsHash(planDigest) || marker.PlanDigest != planDigest || !IsHash(marker.GraphDigest)
+            || !marker.IsLtx || marker.Phase != "Submitted"
+            || marker.JobId != reference.ProductionJobId || marker.TaskId != reference.ProductionTaskId
+            || !Guid.TryParseExact(marker.PromptId, "D", out var generation)
+            || !Guid.TryParseExact(marker.VendorStartFrameAssetId, "D", out var asset)
+            || generation == Guid.Empty || asset == Guid.Empty)
+            throw Invalid("LTX_RECOVERY_SCOPE_INVALID");
+        var key = ProtectedWorkerSigningKey.Open(keyRoot, executorId, expectedFingerprint);
+        using var executable = await MeasureProcessImageAsync(ct).ConfigureAwait(false);
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(TimeSpan.FromSeconds(30));
+        var token = budget.Token;
+        var route = "api/v1/production/jobs/" + Uri.EscapeDataString(reference.ProductionJobId);
+        using var challengeDocument = await PostAsync(route + "/ltx-recovery-challenge",
+            new { worker_key_id = key.Identity.KeyId, executor_id = executorId, plan_digest = planDigest },
+            HttpStatusCode.OK, token).ConfigureAwait(false);
+        var challenge = challengeDocument.RootElement;
+        ValidateChallenge(challenge, key.Identity, executorId, reference.ProductionJobId, planDigest,
+            schema: "production.ltx.recovery_challenge.v1");
+        await executable.RequireCurrentAsync(token).ConfigureAwait(false);
+        var witness = new JsonObject
+        {
+            ["schema_version"] = "production.ltx.recovery_witness.v1", ["algorithm"] = "ed25519",
+            ["worker_key_id"] = key.Identity.KeyId, ["executor_id"] = executorId,
+            ["production_job_id"] = reference.ProductionJobId, ["plan_digest"] = planDigest,
+            ["vendor_intent_digest"] = marker.GraphDigest,
+            ["generation_id"] = generation.ToString("D"), ["start_frame_asset_id"] = asset.ToString("D"),
+            ["issued_at"] = challenge.GetProperty("issued_at").GetString(),
+            ["expires_at"] = challenge.GetProperty("expires_at").GetString(),
+            ["nonce"] = challenge.GetProperty("nonce").GetString(),
+            ["worker_executable_sha256"] = executable.Sha256, ["signature"] = new string('a', 128),
+        };
+        witness["signature"] = await key.SignLtxRecoveryUnderLockAsync(JsonSerializer.SerializeToElement(witness),
+            marker, journal, gpu, DateTimeOffset.UtcNow, token).ConfigureAwait(false);
+        await executable.RequireCurrentAsync(token).ConfigureAwait(false);
+        _requireCurrentSession();
+        gpu.RequireOwnedBy(journal);
+        // 02b. A lost response consumed the nonce; the rotated lease expires
+        //      and a later restart recovers again. The journal is unchanged.
+        using var response = await PostAsync(route + "/ltx-recover", witness, HttpStatusCode.OK, token)
+            .ConfigureAwait(false);
+        var claim = ReadLtxRecovery(response.RootElement, reference, executorId, planDigest, marker.GraphDigest,
+            generation.ToString("D"), asset.ToString("D"));
+        gpu.RequireOwnedBy(journal);
+        return claim;
+    }
+
+    internal static LtxClaim ReadLtxRecovery(JsonElement body, ProductionReferenceAssetV11Record reference,
+        string executor, string planDigest, string intentDigest, string generation, string asset)
+    {
+        Shape(body, "schema_version production_job_id production_task_id production_attempt_id executor_id lease_token lease_expires_at plan_digest vendor_intent_digest generation_id start_frame_asset_id plan");
+        if (body.GetProperty("schema_version").GetString() != "production.ltx.recovery.v1"
+            || body.GetProperty("generation_id").GetString() != generation
+            || body.GetProperty("start_frame_asset_id").GetString() != asset)
+            throw Invalid("LTX_RECOVERY_RECEIPT_INVALID");
+        // Same lease, plan and reference checks as the original claim receipt.
+        var claim = JsonNode.Parse(body.GetRawText())!.AsObject();
+        claim["schema_version"] = "production.ltx.claim.v1";
+        claim.Remove("generation_id");
+        claim.Remove("start_frame_asset_id");
+        return ReadLtxClaim(JsonSerializer.SerializeToElement(claim), reference, executor, planDigest, intentDigest);
+    }
+
     internal static LtxClaim ReadLtxClaim(JsonElement body, ProductionReferenceAssetV11Record reference,
         string executor, string planDigest, string intentDigest)
     {
@@ -752,11 +824,11 @@ internal sealed class CoreWorkerChallengeClient : IDisposable
             return approved;
         }
     }
-    private static void ValidateChallenge(JsonElement value, WorkerPublicIdentity identity, string executor, string job, string digest, bool ltx = false)
+    private static void ValidateChallenge(JsonElement value, WorkerPublicIdentity identity, string executor, string job, string digest, bool ltx = false, string? schema = null)
     {
         Shape(value, "schema_version worker_key_id executor_id production_job_id plan_digest nonce issued_at expires_at");
         if (value.EnumerateObject().Any(p => p.Value.ValueKind != JsonValueKind.String)) throw Invalid("CORE_CHALLENGE_SHAPE_INVALID");
-        if (value.GetProperty("schema_version").GetString() != (ltx ? "production.ltx.worker_challenge.v1" : "production.worker_challenge.v1")
+        if (value.GetProperty("schema_version").GetString() != (schema ?? (ltx ? "production.ltx.worker_challenge.v1" : "production.worker_challenge.v1"))
             || value.GetProperty("worker_key_id").GetString() != identity.KeyId || value.GetProperty("executor_id").GetString() != executor
             || value.GetProperty("production_job_id").GetString() != job || value.GetProperty("plan_digest").GetString() != digest
             || Hash(Convert.FromHexString(identity.PublicKeyHex)) != identity.Fingerprint || identity.KeyId != "wk-" + identity.Fingerprint[..40])

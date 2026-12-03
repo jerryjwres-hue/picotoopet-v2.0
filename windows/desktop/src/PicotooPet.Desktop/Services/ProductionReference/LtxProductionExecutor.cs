@@ -90,8 +90,16 @@ internal static class LtxProductionExecutor
         permit.Dispose(); // 05. Existing HOLD may change after both POSTs, not cancel already-started media.
         var expected = new LtxDesktopGenerationExpectation(submitted.GenerationId,
             submitted.StartFrameAssetId, draft.Prompt, draft.Seed);
-        // 06. Bounded same-process polling; only the exact generation is
-        //     queried. Unknown/terminal errors leave the journal unresolved.
+        await AwaitAndCollectAsync(core, claim, vendor, expected, outputRoot, journal, gpu, ct).ConfigureAwait(false);
+    }
+
+    // 06. Bounded polling; only the exact generation is queried.
+    //     Unknown/terminal errors leave the journal unresolved.
+    private static async Task AwaitAndCollectAsync(CoreWorkerChallengeClient core,
+        CoreWorkerChallengeClient.LtxClaim claim, LtxDesktopLocalI2vPreflightClient vendor,
+        LtxDesktopGenerationExpectation expected, string outputRoot, ProductionSubmissionJournal journal,
+        ProductionSubmissionJournal.GpuLease gpu, CancellationToken ct)
+    {
         var deadline = DateTimeOffset.UtcNow.AddMinutes(30);
         while (DateTimeOffset.UtcNow < deadline)
         {
@@ -108,6 +116,39 @@ internal static class LtxProductionExecutor
             return;
         }
         throw new ProductionWorkerException("LTX_GENERATION_WAIT_UNRESOLVED");
+    }
+
+    // 07. Restart recovery: collect the ONE durable Submitted generation.
+    //     No HOLD permit, snapshot, upload or generation POST is involved;
+    //     HOLD never cancels media that was already started.
+    internal static async Task RecoverAsync(ControlCenterSession session, string jobId,
+        ProductionSubmissionJournal journal, CancellationToken ct)
+    {
+        using var gpu = journal.AcquireGpu();
+        var pending = journal.Pending();
+        if (pending.Count != 1 || !pending[0].IsLtx || pending[0].Phase != "Submitted" || pending[0].JobId != jobId)
+            throw new ProductionWorkerException("LTX_RECOVERY_JOURNAL_SCOPE_INVALID");
+        var marker = pending[0];
+        var job = await session.GetProductionJobAsync(jobId, ct).ConfigureAwait(false);
+        if (job.ProductionJobId != jobId || !IsRendering(job) || job.PlanDigest != marker.PlanDigest)
+            throw new ProductionWorkerException("LTX_RECOVERY_NOT_RENDERING");
+        var executor = ProductionExecutionService.NormalizeExecutorId("windows-production-" + Environment.MachineName);
+        var pairing = WorkerLocalPairing.Require(executor);
+        using var core = session.CreateWorkerChallengePreflightClient();
+        var plan = await core.GetLtxPlanAsync(jobId, ct).ConfigureAwait(false);
+        var reference = ValidatePlan(job, plan, allowRendering: true);
+        if (reference.ProductionTaskId != marker.TaskId)
+            throw new ProductionWorkerException("LTX_RECOVERY_JOURNAL_SCOPE_INVALID");
+        var token = new CredentialManagerTokenStore("PicotooPetV2/LtxDesktopRemoteToken").Read();
+        if (string.IsNullOrWhiteSpace(token))
+            throw new ProductionWorkerException("LTX_LOCAL_CONFIGURATION_REQUIRED");
+        await using var vendor = LtxDesktopLocalI2vPreflightClient.Create(token);
+        var outputRoot = ProductionLocalEnvironment.ResolveComfyOutputRoot();
+        var claim = await core.RecoverLtxLeaseAsync(reference, job.PlanDigest!, marker, WorkerLocalPairing.KeyRoot,
+            executor, pairing.Fingerprint, journal, gpu, ct).ConfigureAwait(false);
+        var expected = new LtxDesktopGenerationExpectation(marker.PromptId!, marker.VendorStartFrameAssetId!,
+            plan.GetProperty("prompt").GetString()!, plan.GetProperty("seed").GetInt32());
+        await AwaitAndCollectAsync(core, claim, vendor, expected, outputRoot, journal, gpu, ct).ConfigureAwait(false);
     }
 
     internal static ProductionReferenceAssetV11Record ValidatePlan(ProductionJobRecord job, JsonElement plan,
