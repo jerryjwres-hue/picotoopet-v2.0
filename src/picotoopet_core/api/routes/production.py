@@ -39,6 +39,7 @@ from picotoopet_core.production.ltx_admission import (
     LtxReferenceCheckV12, LtxReferenceReceiptV12, check_ltx_reference,
     LtxVendorBindingRequestV12, LtxVendorBindingReceiptV12, bind_ltx_vendor_generation,
     LtxCandidateCommitV12, LtxCandidateReceiptV12, commit_ltx_candidate, read_ltx_candidate,
+    LtxRecoveryWitnessV12, LtxRecoveryReceiptV12, issue_ltx_recovery_challenge, recover_ltx_lease,
 )
 from picotoopet_core.security.auth import require_auth
 
@@ -221,6 +222,42 @@ def claim_production_job_v12(
     #     This route cannot execute a renderer or call the Windows GPU.
     response.headers["Cache-Control"] = "no-store, private"
     return execute_production(lambda: claim_ltx_first_attempt(
+        request.app.state.services.production, production_job_id, payload,
+    ))
+
+
+class LtxRecoveryChallengeResponseV12(WorkerChallengeResponseV11):
+    schema_version: Literal["production.ltx.recovery_challenge.v1"] = "production.ltx.recovery_challenge.v1"
+
+
+@router.post("/production/jobs/{production_job_id}/ltx-recovery-challenge",
+             response_model=LtxRecoveryChallengeResponseV12)
+def issue_recovery_challenge_v12(
+    production_job_id: str, payload: WorkerChallengeRequestV11,
+    request: Request, response: Response,
+) -> LtxRecoveryChallengeResponseV12:
+    # 01. Only an expired, signed, unsettled reservation; never a new claim.
+    nonce, issued_at, expires_at = execute_production(lambda: issue_ltx_recovery_challenge(
+        request.app.state.services.production, production_job_id,
+        payload.worker_key_id, payload.executor_id, payload.plan_digest,
+    ))
+    response.headers["Cache-Control"] = "no-store, private"
+    return LtxRecoveryChallengeResponseV12(
+        worker_key_id=payload.worker_key_id, executor_id=payload.executor_id,
+        production_job_id=production_job_id, plan_digest=payload.plan_digest,
+        nonce=nonce, issued_at=issued_at, expires_at=expires_at,
+    )
+
+
+@router.post("/production/jobs/{production_job_id}/ltx-recover",
+             response_model=LtxRecoveryReceiptV12)
+def recover_production_ltx_lease_v12(
+    production_job_id: str, payload: LtxRecoveryWitnessV12,
+    request: Request, response: Response,
+) -> LtxRecoveryReceiptV12:
+    # 02. Rotates the lease of the SAME attempt after a Worker restart.
+    response.headers["Cache-Control"] = "no-store, private"
+    return execute_production(lambda: recover_ltx_lease(
         request.app.state.services.production, production_job_id, payload,
     ))
 
