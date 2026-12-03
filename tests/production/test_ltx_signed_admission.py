@@ -570,7 +570,7 @@ def test_ltx_recovery_refuses_anything_but_an_expired_signed_reservation(pilot, 
         assert facts(p) == before
 
 
-def test_owner_ltx_consent_outlives_its_decision_window_but_not_revocation(pilot):
+def test_owner_ltx_consent_outlives_its_decision_window_but_not_revocation(pilot, monkeypatch):
     # Owner decision (2026-12-03): once the Owner approves an LTX shot batch,
     # consent stays valid until explicitly revoked. The request TTL only
     # bounds how long a PENDING request may be decided.
@@ -581,10 +581,20 @@ def test_owner_ltx_consent_outlives_its_decision_window_but_not_revocation(pilot
         assert client.post(p.root + "/ltx-vendor/bind", json=dict(
             lease, generation_id=generation, start_frame_asset_id=asset)).status_code == 200
         _expire(p)
-        p.db.execute("UPDATE approvals SET expires_at=? WHERE approval_id=?",
-                     ((datetime.now(UTC) - timedelta(days=2)).isoformat(), p.receipt.approval_id))
+        # The approval row (and its request digest) is immutable; only the
+        # consent check's clock moves two days past the decision window.
+        from picotoopet_core.production import reference_assets
+
+        class Later(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.now(tz) + timedelta(days=2)
+        monkeypatch.setattr(reference_assets, "datetime", Later)
+        row = p.db.fetchone("SELECT expires_at FROM approvals WHERE approval_id=?", (p.receipt.approval_id,))
+        assert datetime.fromisoformat(row["expires_at"]) <= Later.now(UTC)
         body = {"plan_digest": p.plan.digest(), "vendor_intent_digest": vendor_intent_digest(p.plan)}
-        assert client.post(p.root + "/ltx-reference/check", json=body).status_code == 200
+        checked = client.post(p.root + "/ltx-reference/check", json=body)
+        assert checked.status_code == 200, checked.text
         challenge = issue_recovery(client, p)
         recovered = client.post(p.root + "/ltx-recover", json=recovery_witness(
             p, challenge, generation, asset).model_dump(mode="json"))
