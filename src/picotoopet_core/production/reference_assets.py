@@ -117,11 +117,16 @@ def verify_persisted_ltx_reference_approval(
     database: Database, reference: LtxReferenceAssetIdentityV1
 ) -> None:
     """Verify a live LTX-specific reference grant, not a lease or GPU permit."""
-    _verify_reference_scope(database, reference, "ltx.desktop.local.i2v.production.v1")
+    # Owner decision (2026-12-03): an APPROVED LTX shot batch stays valid
+    # until explicitly revoked; the request TTL bounds only the PENDING
+    # decision window. Revocation still stops claims, leases and settlement.
+    _verify_reference_scope(database, reference, "ltx.desktop.local.i2v.production.v1",
+                            approved_until_revoked=True)
 
 
 def _verify_reference_scope(
-    database: Database, reference: ReferenceAssetIdentityV1, expected_scope: str
+    database: Database, reference: ReferenceAssetIdentityV1, expected_scope: str,
+    *, approved_until_revoked: bool = False,
 ) -> None:
     # 02. Reuse all immutable approval checks, but enforce the caller's
     #     renderer purpose even for model_copy() / subclass input.
@@ -135,7 +140,8 @@ def _verify_reference_scope(
         or row["approval_type"] != _APPROVAL_TYPE
         or row["task_id"] is not None
         or row["status"] != "Approved"
-        or datetime.fromisoformat(row["expires_at"]) <= datetime.now(UTC)
+        or (not approved_until_revoked
+            and datetime.fromisoformat(row["expires_at"]) <= datetime.now(UTC))
         or not row["resolved_by"]
         or not row["resolved_at"]
         or not hmac.compare_digest(
