@@ -94,10 +94,10 @@ internal static class FluxDraftExecution
             && !File.Exists(Path.Combine(runs, $"v{number:D5}")), -1);
         if (variant < 0) throw new InvalidDataException("FLUX_DRAFT_VARIANT_LIMIT");
         var destination = Path.Combine(runs, $"v{variant:D5}");
-        // 03a. A FINISHED previous story's LTX permit returns to HOLD first; the
-        //      runner itself refuses to start unless the gate is HOLD.
-        await P0ThreeShotAcceptanceGate.ReturnFinishedLtxBatchToHoldBeforeOtherStoryAsync(
-            packageId, session.GetProductionJobAsync, ct).ConfigureAwait(false);
+        // 03a. A FINISHED LTX permit (this story or another) returns to HOLD
+        //      first; the runner itself refuses to start unless the gate is HOLD.
+        await P0ThreeShotAcceptanceGate.ReturnFinishedLtxBatchToHoldBeforeFluxAsync(
+            session.GetProductionJobAsync, ct).ConfigureAwait(false);
         var start = new ProcessStartInfo(install.Python)
         {
             UseShellExecute = false,

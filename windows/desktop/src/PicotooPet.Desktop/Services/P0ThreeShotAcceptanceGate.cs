@@ -311,11 +311,28 @@ internal static class P0ThreeShotAcceptanceGate
             active => active.SequenceEqual(next.Select(job => new Entry(job.ProductionJobId, job.PlanDigest ?? ""))),
             _ => false, readJob, ct);
 
-    // 11b. Before FLUX first frames for ANOTHER creative package (story). The
-    //      same story's permit is left untouched (its rerolls stay possible).
-    internal static Task ReturnFinishedLtxBatchToHoldBeforeOtherStoryAsync(string creativePackageId,
+    // 11b. Before ANY FLUX first frames (same story or another). The FLUX
+    //      runner only starts under HOLD, so a FINISHED batch must close here;
+    //      keeping a finished same-story permit blocked its own rerolls.
+    //      An unfinished batch is never closed: it stops with NOT_FINISHED.
+    internal static Task ReturnFinishedLtxBatchToHoldBeforeFluxAsync(
         Func<string, CancellationToken, Task<ProductionJobRecord>> readJob, CancellationToken ct) =>
-        CloseActiveIfFinishedAsync(_ => false, jobs => BelongsToStory(jobs, creativePackageId), readJob, ct);
+        ReturnFinishedLtxBatchToHoldBeforeFluxAtAsync(DefaultPath,
+            new ProductionSubmissionJournal(ProductionSubmissionJournal.DefaultRoot), readJob, ct);
+
+    internal static async Task ReturnFinishedLtxBatchToHoldBeforeFluxAtAsync(string path,
+        ProductionSubmissionJournal journal,
+        Func<string, CancellationToken, Task<ProductionJobRecord>> readJob, CancellationToken ct)
+    {
+        var active = ActiveEntries(ReadAt(path));
+        if (active is null) return;
+        var current = new List<ProductionJobRecord>();
+        foreach (var entry in active)
+            current.Add(await readJob(entry.JobId, ct).ConfigureAwait(false));
+        using var gpu = journal.AcquireGpu();
+        if (journal.Pending().Count != 0) throw new ProductionWorkerException("MEDIA_PENDING_RECONCILIATION");
+        ReturnLtxBatchToHoldAtPath(current, abandonUnfinished: false, path);
+    }
 
     // 11c. Owner "放弃未开始的视频批次": close the ACTIVE batch from its own
     //      facts. In-flight or leased shots are refused by the writer below.

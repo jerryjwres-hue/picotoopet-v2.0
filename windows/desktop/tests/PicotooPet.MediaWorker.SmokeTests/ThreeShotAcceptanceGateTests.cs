@@ -260,6 +260,24 @@ internal static class ThreeShotAcceptanceGateTests
         RecoveryTests.Assert(Mode() == "allow_ltx_batch", "a new batch may be armed after abandon");
         Console.WriteLine("LTX_ABANDON_UNSTARTED_BATCH=PASS");
 
+        // 09. FLUX first frames for the SAME story or another: a FINISHED batch
+        //     returns to HOLD (the FLUX runner refuses any other gate). Real
+        //     case 2026-12-03: rerolling S01 after S01-S03 settled was refused.
+        Expect("LTX_BATCH_NOT_FINISHED", () => P0ThreeShotAcceptanceGate.ReturnFinishedLtxBatchToHoldBeforeFluxAtAsync(
+                path, journal, (id, _) => Task.FromResult(c.Single(job => job.ProductionJobId == id)),
+                CancellationToken.None).GetAwaiter().GetResult(),
+            "an unfinished batch keeps its permit before FLUX");
+        RecoveryTests.Assert(Mode() == "allow_ltx_batch", "unfinished batch must stay armed");
+        P0ThreeShotAcceptanceGate.ReturnFinishedLtxBatchToHoldBeforeFluxAtAsync(path, journal,
+            (id, _) => Task.FromResult(Settled(c).Single(job => job.ProductionJobId == id)),
+            CancellationToken.None).GetAwaiter().GetResult();
+        RecoveryTests.Assert(Mode() == "hold", "finished same-story batch must return to HOLD before a FLUX reroll");
+        P0ThreeShotAcceptanceGate.ReturnFinishedLtxBatchToHoldBeforeFluxAtAsync(path, journal,
+            (_, _) => throw new InvalidOperationException("HOLD must not read jobs"),
+            CancellationToken.None).GetAwaiter().GetResult();
+        RecoveryTests.Assert(Mode() == "hold", "HOLD before FLUX is an idempotent no-op");
+        Console.WriteLine("LTX_FLUX_REROLL_AFTER_FINISHED_BATCH=PASS");
+
         // 07. FLUX paths come only from the SHA-pinned runner's own constants.
         var runnerSource = "COMFY = Path(r\"D:\\x\\ComfyUI\")\nPY = Path(r\"D:\\x\\python.exe\")\n";
         var (comfy, python) = FluxRunnerLocalPaths.ParseRunnerPaths(runnerSource);
