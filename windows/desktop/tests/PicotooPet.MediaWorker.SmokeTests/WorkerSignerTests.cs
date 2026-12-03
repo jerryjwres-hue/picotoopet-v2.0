@@ -155,6 +155,8 @@ internal static class WorkerSignerTests
         Throws(() => ProtectedWorkerSigningKey.Create(root, executor));
         LtxDispatchPlan();
         await LtxMeasuredAsync();
+        LtxRecoveryVector();
+        await LtxRecoveryAsync();
         Console.WriteLine("P0_WORKER_DPAPI_RESTART_TAMPER_REPLAY=PASS; GPU_POSTS=0; I2V=BLOCKED");
     }
 
@@ -294,6 +296,101 @@ internal static class WorkerSignerTests
         Assert(f.Journal.Read(marker.JobId, marker.TaskId)?.Phase == "Claimed", "LTX reservation persists");
         await DeniedAsync(Sign);
         Console.WriteLine("P0_LTX_DPAPI_MEASURED_SIGNATURE=PASS; GPU_POSTS=0");
+    }
+
+    // 03. Frozen byte contract shared with Core test
+    //     test_ltx_recovery_payload_is_a_distinct_signature_domain.
+    private static JsonObject RecoveryDraft() => new()
+    {
+        ["schema_version"] = "production.ltx.recovery_witness.v1", ["algorithm"] = "ed25519",
+        ["worker_key_id"] = "wk-" + new string('a', 40), ["executor_id"] = "windows-production-wla",
+        ["production_job_id"] = "fd1f082b-c265-4986-a4af-f797793e67a6", ["plan_digest"] = new string('1', 64),
+        ["vendor_intent_digest"] = new string('2', 64),
+        ["generation_id"] = "8251325d-0000-4000-8000-000000000001",
+        ["start_frame_asset_id"] = "c80ea104-0000-4000-8000-000000000002",
+        ["issued_at"] = "2026-12-03T17:00:00.123456Z", ["expires_at"] = "2026-12-03T17:00:15.123456Z",
+        ["nonce"] = new string('3', 64), ["worker_executable_sha256"] = new string('4', 64),
+        ["signature"] = new string('5', 128),
+    };
+
+    private static void LtxRecoveryVector()
+    {
+        var expected = "picotoopet.production.ltx.recovery_witness.v1\n"
+            + "{\"algorithm\":\"ed25519\",\"executor_id\":\"windows-production-wla\","
+            + "\"expires_at\":\"2026-12-03T17:00:15.123456Z\","
+            + "\"generation_id\":\"8251325d-0000-4000-8000-000000000001\","
+            + "\"issued_at\":\"2026-12-03T17:00:00.123456Z\",\"nonce\":\"" + new string('3', 64) + "\","
+            + "\"plan_digest\":\"" + new string('1', 64) + "\","
+            + "\"production_job_id\":\"fd1f082b-c265-4986-a4af-f797793e67a6\","
+            + "\"schema_version\":\"production.ltx.recovery_witness.v1\","
+            + "\"start_frame_asset_id\":\"c80ea104-0000-4000-8000-000000000002\","
+            + "\"vendor_intent_digest\":\"" + new string('2', 64) + "\","
+            + "\"worker_executable_sha256\":\"" + new string('4', 64) + "\",\"worker_key_id\":\"wk-" + new string('a', 40) + "\"}";
+        var draft = RecoveryDraft();
+        var bytes = WorkerWitnessEncoding.LtxRecoveryPayload(JsonSerializer.SerializeToElement(draft));
+        Assert(System.Text.Encoding.UTF8.GetString(bytes) == expected, "Core recovery canonical bytes");
+        // A claim witness and a recovery witness never share an encoder.
+        Throws(() => WorkerWitnessEncoding.LtxPayload(JsonSerializer.SerializeToElement(draft)));
+        foreach (var (name, value) in new[] {
+            ("generation_id", "8251325D-0000-4000-8000-000000000001"),
+            ("start_frame_asset_id", "00000000-0000-0000-0000-000000000000"),
+            ("schema_version", "production.ltx.worker_witness.v1"),
+            ("nonce", new string('0', 64)) })
+        {
+            var changed = RecoveryDraft();
+            changed[name] = value;
+            Throws(() => WorkerWitnessEncoding.LtxRecoveryPayload(JsonSerializer.SerializeToElement(changed)));
+        }
+        var extra = RecoveryDraft();
+        extra["journal_state"] = "BOUND_RECOVERY";
+        Throws(() => WorkerWitnessEncoding.LtxRecoveryPayload(JsonSerializer.SerializeToElement(extra)));
+        Console.WriteLine("P0_LTX_RECOVERY_CORE_BYTES=PASS");
+    }
+
+    private static async Task LtxRecoveryAsync()
+    {
+        using var f = new DurableReferenceSnapshotTests.Fixture();
+        const string executor = "windows-same-exe-worker";
+        var root = Path.Combine(f.Root, "ltx-recovery-key");
+        var id = ProtectedWorkerSigningKey.Create(root, executor);
+        var key = ProtectedWorkerSigningKey.Open(root, executor, id.Fingerprint);
+        var marker = new ProductionSubmission(Guid.NewGuid().ToString("D"), Guid.NewGuid().ToString("D"),
+            Hash("ltx-frozen-fixture"u8.ToArray()), Hash("ltx-intent-fixture"u8.ToArray()), "Submitted",
+            Guid.NewGuid().ToString("D"), Renderer: ProductionSubmission.LtxRenderer,
+            VendorStartFrameAssetId: Guid.NewGuid().ToString("D"));
+        using var gpu = f.Journal.AcquireGpu();
+        using var image = await CoreWorkerChallengeClient.MeasureProcessImageAsync(CancellationToken.None);
+        var now = DateTimeOffset.UtcNow;
+        var draft = RecoveryDraft();
+        draft["worker_key_id"] = id.KeyId; draft["executor_id"] = executor;
+        draft["production_job_id"] = marker.JobId; draft["plan_digest"] = marker.PlanDigest;
+        draft["vendor_intent_digest"] = marker.GraphDigest; draft["generation_id"] = marker.PromptId;
+        draft["start_frame_asset_id"] = marker.VendorStartFrameAssetId;
+        draft["issued_at"] = now.ToString("yyyy-MM-ddTHH:mm:ss.ffffff'Z'", System.Globalization.CultureInfo.InvariantCulture);
+        draft["expires_at"] = now.AddSeconds(25).ToString("yyyy-MM-ddTHH:mm:ss.ffffff'Z'", System.Globalization.CultureInfo.InvariantCulture);
+        draft["worker_executable_sha256"] = image.Sha256;
+        Task<string> Sign() => key.SignLtxRecoveryUnderLockAsync(JsonSerializer.SerializeToElement(draft),
+            marker, f.Journal, gpu, now, CancellationToken.None);
+        // 01. Only one durable Submitted vendor generation may be re-admitted.
+        await DeniedAsync(Sign);
+        f.Journal.Save(marker with { Phase = "Submitting", PromptId = null });
+        await DeniedAsync(Sign);
+        f.Journal.Save(marker);
+        draft["generation_id"] = Guid.NewGuid().ToString("D");
+        await DeniedAsync(Sign);
+        draft["generation_id"] = marker.PromptId;
+        var other = marker with { JobId = Guid.NewGuid().ToString("D") };
+        f.Journal.Save(other);
+        await DeniedAsync(Sign);
+        f.Journal.Save(other with { Phase = "Settled" });
+        Assert(!Directory.EnumerateFiles(root, "used-*").Any(), "failed recovery scope does not reserve nonce");
+        var signature = await Sign();
+        var payload = WorkerWitnessEncoding.LtxRecoveryPayload(JsonSerializer.SerializeToElement(draft));
+        Assert(Ed25519.Verify(Convert.FromHexString(signature), 0, Convert.FromHexString(id.PublicKeyHex),
+            0, payload, 0, payload.Length), "actual DPAPI LTX recovery signature");
+        await DeniedAsync(Sign); // nonce is one-use
+        Assert(f.Journal.Read(marker.JobId, marker.TaskId) == marker, "recovery signing never mutates the journal");
+        Console.WriteLine("P0_LTX_RECOVERY_DPAPI_SIGNATURE=PASS; GPU_POSTS=0");
     }
 
     private sealed class LtxFixtureConsent(DurableReferenceSnapshotTests.Fixture fixture) : ITrustedReferenceApprovalSource

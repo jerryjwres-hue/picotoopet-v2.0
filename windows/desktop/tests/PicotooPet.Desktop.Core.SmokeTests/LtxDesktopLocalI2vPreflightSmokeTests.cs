@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
+using PicotooPet.Desktop.Core.Contracts;
 using PicotooPet.Desktop.Core.Production;
 
 namespace PicotooPet.Desktop.Core.SmokeTests;
@@ -262,11 +263,43 @@ internal static class LtxDesktopLocalI2vPreflightSmokeTests
                 await ExpectStop(ProductionPendingRecovery.ReconcileTerminalAsync(
                     reopened, legacy, persisted), "MEDIA_LTX_RECOVERY_REQUIRED");
                 gpu.Dispose();
-                var recovery = new ProductionPendingRecovery(reopened, legacy,
-                    (_, _) => throw new InvalidOperationException("LEGACY_CORE_QUERY_FOR_LTX"));
+                var queried = 0;
+                ProductionJobRecord LtxJob(string status, DateTimeOffset? lease, string profile = "production.ltx.desktop.local.v1",
+                    string? digest = null) => new(job, "creative", new string('c', 64), "project", profile, digest ?? plan,
+                    status, "windows-production-wla", lease, null, null, "key", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null);
+                var expired = DateTimeOffset.UtcNow.AddSeconds(-1);
+                var recovery = new ProductionPendingRecovery(reopened, legacy, (id, _) =>
+                {
+                    queried++;
+                    SmokeAssert.Equal(job, id, "Only the exact pending LTX job may be queried");
+                    return Task.FromResult(LtxJob("Rendering", expired));
+                });
                 var blocked = await recovery.ReconcileAsync();
-                SmokeAssert.True(blocked.HasPending && blocked.RecoverableJobId is null,
-                    "Pending LTX record must block legacy scheduling");
+                SmokeAssert.True(blocked.HasPending, "Pending LTX record must block fresh scheduling");
+                if (mode == "success")
+                {
+                    // 10a. A durable Submitted generation with an expired Core
+                    //      lease is the one LTX record a restart may collect.
+                    SmokeAssert.True(blocked.RecoverableJobId == job && blocked.RecoverableIsLtx,
+                        "Submitted LTX generation must be recoverable after restart");
+                    foreach (var (live, label) in new[] {
+                        (LtxJob("Rendering", DateTimeOffset.UtcNow.AddMinutes(5)), "live lease"),
+                        (LtxJob("NeedsHuman", expired), "not rendering"),
+                        (LtxJob("Rendering", expired, "production.comfyui.v1"), "Wan profile"),
+                        (LtxJob("Rendering", expired, digest: new string('d', 64)), "other plan") })
+                    {
+                        var waiting = await new ProductionPendingRecovery(reopened, legacy,
+                            (_, _) => Task.FromResult(live)).ReconcileAsync();
+                        SmokeAssert.True(waiting.HasPending && waiting.RecoverableJobId is null
+                            && !waiting.RecoverableIsLtx, "LTX recovery must wait: " + label);
+                    }
+                }
+                else
+                {
+                    SmokeAssert.Equal(0, queried, "Uncertain LTX submission must not query Core");
+                    SmokeAssert.True(blocked.RecoverableJobId is null && !blocked.RecoverableIsLtx,
+                        "Uncertain LTX submission is never recoverable");
+                }
                 SmokeAssert.True(reopened.Read(job, task)!.Phase != "Settled",
                     "Legacy recovery settled LTX without vendor evidence");
             }
