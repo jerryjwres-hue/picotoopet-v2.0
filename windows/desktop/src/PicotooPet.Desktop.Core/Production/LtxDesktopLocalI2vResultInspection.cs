@@ -104,8 +104,10 @@ public sealed partial class LtxDesktopLocalI2vPreflightClient
             || ReadInt(p, "duration") != 4
             || ReadInt(p, "fps") != 24
             || ReadInt(p, "seed") != expected.Seed
-            || ReadText(p, "cameraMotion") != "none"
-            || ReadText(p, "negativePrompt") != ""
+            // 03a. LTX Desktop Remote omits default-valued fields: absent
+            //      (or null) means exactly "none" / ""; anything else stops.
+            || (p.ContainsKey("cameraMotion") && p["cameraMotion"] is not null && ReadText(p, "cameraMotion") != "none")
+            || (p.ContainsKey("negativePrompt") && p["negativePrompt"] is not null && ReadText(p, "negativePrompt") != "")
             || ReadText(p, "promptProvenance") != "typed")
         {
             throw new InvalidDataException("LTX_GENERATION_FROZEN_PARAMETERS_CONFLICT");

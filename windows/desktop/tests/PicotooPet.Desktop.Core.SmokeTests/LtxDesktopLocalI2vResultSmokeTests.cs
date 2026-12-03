@@ -89,6 +89,28 @@ internal static class LtxDesktopLocalI2vResultSmokeTests
         await CheckBadAsync("changed_model", "LTX_GENERATION_FROZEN_PARAMETERS_CONFLICT",
             root => ((JsonObject)root["spec"]!["params"]!)["model"] = "paid-cloud",
             client, handler, expect);
+        // 03a. Real LTX Desktop Remote (2026-12-01) omits default-valued
+        //      cameraMotion="none" and negativePrompt="" (null -> omitted).
+        //      Absent means the default; any present non-default still stops.
+        handler.Mutate = root =>
+        {
+            var p = (JsonObject)root["spec"]!["params"]!;
+            p.Remove("cameraMotion");
+            p.Remove("negativePrompt");
+        };
+        await client.InspectCompletedGenerationAsync(expect);
+        handler.Mutate = root => ((JsonObject)root["spec"]!["params"]!)["negativePrompt"] = null;
+        await client.InspectCompletedGenerationAsync(expect);
+        handler.Mutate = null;
+        await CheckBadAsync("changed_camera_motion", "LTX_GENERATION_FROZEN_PARAMETERS_CONFLICT",
+            root => ((JsonObject)root["spec"]!["params"]!)["cameraMotion"] = "dolly_in",
+            client, handler, expect);
+        await CheckBadAsync("changed_negative_prompt", "LTX_GENERATION_FROZEN_PARAMETERS_CONFLICT",
+            root => ((JsonObject)root["spec"]!["params"]!)["negativePrompt"] = "blurry",
+            client, handler, expect);
+        await CheckBadAsync("missing_prompt_provenance", "LTX_GENERATION_FROZEN_PARAMETERS_CONFLICT",
+            root => ((JsonObject)root["spec"]!["params"]!).Remove("promptProvenance"),
+            client, handler, expect);
 
         // 04. One exact video and a relative signed local asset URL only:
         //     arbitrary external URLs, ambiguous videos and missing media

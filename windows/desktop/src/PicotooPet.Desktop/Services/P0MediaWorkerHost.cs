@@ -29,6 +29,8 @@ public static class P0MediaWorkerHost
         var code = raw is { Length: >= 5 and <= 120 }
             && raw.All(character => character is (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '_')
             ? raw : "UNCLASSIFIED";
+        // 40+ character runs are masked by SafeFileLogger's token filter.
+        if (code.Length >= 40) code = code.Replace('_', '.');
         return $"LTX_PILOT_PAUSED; pending journal retained; exception_type={error.GetType().Name} code={code}";
     }
     private const string ExplicitStopEventName = @"Local\PicotooPetV2.P0MediaWorker.ExplicitExit";

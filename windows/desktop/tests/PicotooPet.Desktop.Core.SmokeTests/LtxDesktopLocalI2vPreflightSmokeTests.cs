@@ -170,6 +170,13 @@ internal static class LtxDesktopLocalI2vPreflightSmokeTests
                 PicotooPet.Desktop.Services.P0MediaWorkerHost.LtxPauseLine(
                     new HttpRequestException("http://127.0.0.1:41955/x Bearer abc")),
                 "Free-text exception messages must never be logged");
+            // 07a. Codes of 40+ characters were masked by the log's token
+            //      filter; they are written dot-separated instead.
+            SmokeAssert.Equal(
+                "LTX_PILOT_PAUSED; pending journal retained; exception_type=InvalidDataException code=LTX.GENERATION.FROZEN.PARAMETERS.CONFLICT",
+                PicotooPet.Desktop.Services.P0MediaWorkerHost.LtxPauseLine(
+                    new InvalidDataException("LTX_GENERATION_FROZEN_PARAMETERS_CONFLICT")),
+                "Long closed codes must survive the log token filter");
             Console.WriteLine("LTX_DESKTOP_LOCAL_4S_PREFLIGHT=PASS; GPU_POST=0");
 
             // 07. Exercise actual transport against a synthetic handler ONLY.
