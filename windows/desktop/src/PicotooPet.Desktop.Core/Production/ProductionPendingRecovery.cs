@@ -14,6 +14,8 @@ public sealed class ProductionPendingRecovery(ProductionSubmissionJournal journa
         using var gpu = journal.AcquireGpu();
         var pending = journal.Pending();
         if (pending.Count == 0) return new(false, null);
+        // Research never falls into Wan/LTX recovery or automatic resubmission.
+        if (pending.Any(p => p.IsKeyframeResearch)) return new(true, null);
         // 01. Never send a Desktop generation ID to the Comfy reconciler.
         //     Only one durable Submitted generation whose Core lease has
         //     expired may be collected by the dedicated LTX recovery path.
@@ -60,6 +62,7 @@ public sealed class ProductionPendingRecovery(ProductionSubmissionJournal journa
         ProductionSubmission item, CancellationToken ct = default)
     {
         if (item.Phase == "Settled") return;
+        if (item.IsKeyframeResearch) throw new ProductionWorkerException("MEDIA_RESEARCH_RECONCILIATION_REQUIRED");
         // 02. Direct terminal reconciliation must also fail closed.
         if (item.IsLtx) throw new ProductionWorkerException("MEDIA_LTX_RECOVERY_REQUIRED");
         if (item.Phase == "Prepared" && item.PromptId is null)

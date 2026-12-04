@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -143,7 +144,7 @@ def test_current_authority_required(env, reason):
     assert db.fetchone("SELECT count(*) FROM production_attempts")[0] == 0
 
 
-@pytest.mark.parametrize("reason", ["failure", "revoked", "expired_lease", "scope_changed"])
+@pytest.mark.parametrize("reason", ["failure", "revoked", "expired_lease", "scope_changed", "key_revoked"])
 def test_post_reservation_changes_stop_all_remaining_tasks(env, reason):
     _, db, service, *_ = env
     receipt = registered(env)
@@ -155,6 +156,7 @@ def test_post_reservation_changes_stop_all_remaining_tasks(env, reason):
     if reason == "expired_lease":
         db.execute("UPDATE production_jobs SET lease_expires_at=?", ((datetime.now(UTC)-timedelta(seconds=1)).isoformat(),))
     if reason == "scope_changed": db.execute("UPDATE production_jobs SET plan_digest=?", ("0"*64,))
+    if reason == "key_revoked": db.execute("UPDATE production_worker_keys SET revoked_at=?", (datetime.now(UTC).isoformat(),))
     with pytest.raises(ValueError): service.recheck(receipt["job_id"], proof.task_id, "test-worker", claim["lease_token"])
     with pytest.raises(ValueError): witness(env, receipt)
     assert db.fetchone("SELECT count(*) FROM production_attempts")[0] == 1
@@ -168,3 +170,57 @@ def test_extra_or_duplicate_tasks_and_changed_registration_are_denied(env):
     changed = request.model_dump()
     changed["tasks"][0]["positive_prompt_sha256"] = "0" * 64
     with pytest.raises(ValueError): service.register(module.KeyframeResearchRequest(**changed))
+
+
+def test_concurrent_claims_consume_one_nonce_and_one_attempt(env):
+    _, db, service, *_ = env
+    receipt = registered(env)
+    proof = witness(env, receipt)
+    def claim(_):
+        try:
+            service.claim(receipt["job_id"], proof)
+            return True
+        except ValueError:
+            return False
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(claim, range(2))) == [False, True]
+    assert db.fetchone("SELECT count(*) FROM production_attempts")[0] == 1
+
+
+def test_legacy_video_domain_cannot_authorize_image_research(env):
+    from picotoopet_core.security.worker_pairing import PairedWorkerTrust
+    _, db, service, _, _, private, key_id = env
+    receipt = registered(env)
+    with pytest.raises(ValueError):
+        PairedWorkerTrust(db).issue_challenge(key_id, receipt["job_id"], "test-worker", receipt["plan_digest"])
+    proof = witness(env, receipt)
+    wrong = proof.signed_payload().replace(b"picotoopet.research.keyframe.worker_witness.v1",
+                                          b"picotoopet.production.worker_witness.v1", 1)
+    with pytest.raises(ValueError):
+        service.claim(receipt["job_id"], proof.model_copy(update={"signature": private.sign(wrong).hex()}))
+
+
+def test_authenticated_existing_api_registers_only_pending_approval(env):
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from picotoopet_core.api.errors import install_error_handlers
+    from picotoopet_core.api.routes import keyframe_research
+    from picotoopet_core.security.auth import require_auth
+    _, db, _, approvals, request, *_ = env
+    app = FastAPI()
+    install_error_handlers(app)
+    app.include_router(keyframe_research.router, prefix="/api/v1")
+    app.state.services = SimpleNamespace(database=db, approvals=approvals)
+    # Actual dependency is present; its established auth policy is not replaced.
+    assert all(any(dep.call is require_auth for dep in route.dependant.dependencies)
+               for route in app.routes if hasattr(route, "dependant"))
+    app.dependency_overrides[require_auth] = lambda: None
+    with TestClient(app) as client:
+        receipt = client.post("/api/v1/production/keyframe-research", json=request.model_dump(mode="json"))
+        assert receipt.status_code == 201
+        assert receipt.json()["approval_status"] == "Pending"
+        job_id = receipt.json()["job_id"]
+        assert client.get(f"/api/v1/production/keyframe-research/{job_id}").status_code == 200
+        assert "lease_token" not in receipt.json()
+        assert client.post(f"/api/v1/production/keyframe-research/{job_id}/claim", json={}).status_code == 422

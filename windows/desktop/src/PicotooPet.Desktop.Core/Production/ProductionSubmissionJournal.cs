@@ -15,10 +15,13 @@ public sealed record ProductionSubmission(string JobId, string TaskId, string Pl
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? VendorStartFrameAssetId = null)
 {
     public const string LtxRenderer = "ltx.desktop.local.i2v.v1";
+    public const string KeyframeResearchRenderer = "qwen.keyframe.research.v1";
 
     // 02. Legacy records have no renderer field and continue to mean Wan.
     [JsonIgnore]
     public bool IsLtx => Renderer == LtxRenderer;
+    [JsonIgnore]
+    public bool IsKeyframeResearch => Renderer == KeyframeResearchRenderer;
 }
 
 public sealed class ProductionWorkerException(string code) : Exception(code)
@@ -144,7 +147,9 @@ public sealed class ProductionSubmissionJournal
     {
         // 03. LTX uses an explicitly tagged generation ID, never a Comfy
         //     prompt. Preserve asset identity once the upload is acknowledged.
-        if (s.Renderer is not (null or ProductionSubmission.LtxRenderer)
+        if (s.Renderer is not (null or ProductionSubmission.LtxRenderer or ProductionSubmission.KeyframeResearchRenderer)
+            || (s.IsKeyframeResearch && (s.Phase is not ("Prepared" or "Submitting" or "Submitted" or "Settled")
+                || s.FailureCode is not null || s.PreviousPromptId is not null || s.PreviousTaskUpdatedAtUtc is not null))
             || (!s.IsLtx && s.VendorStartFrameAssetId is not null)
             || (!s.IsLtx && s.Phase is ("Claiming" or "Claimed"))
             || (s.IsLtx && (s.Phase is not ("Claiming" or "Claimed" or "Submitting" or "Submitted" or "Settled")
