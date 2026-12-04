@@ -240,3 +240,14 @@ def test_authenticated_existing_api_registers_only_pending_approval(env):
         assert client.get(f"/api/v1/production/keyframe-research/{job_id}").status_code == 200
         assert "lease_token" not in receipt.json()
         assert client.post(f"/api/v1/production/keyframe-research/{job_id}/claim", json={}).status_code == 422
+
+
+def test_other_unfinished_gpu_job_blocks_research_before_nonce(env):
+    _, db, service, _, _, _, key_id = env
+    receipt = registered(env)
+    db.execute("INSERT INTO production_jobs(production_job_id,creative_package_id,creative_package_digest,"
+               "project_key,production_profile,status,idempotency_key,created_at,updated_at) "
+               "VALUES('other-gpu','other','abc','p','production.comfyui.v1','Rendering','other',?,?)",
+               (datetime.now(UTC).isoformat(), datetime.now(UTC).isoformat()))
+    with pytest.raises(ValueError, match="KEYFRAME_OTHER_GPU_TASK_UNFINISHED"):
+        service.challenge(receipt["job_id"], key_id, "test-worker", receipt["plan_digest"])

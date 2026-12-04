@@ -14,6 +14,7 @@ if (args.Contains("--operator-trusted-host-pilot-gate-only", StringComparer.Ordi
 
 if (args.Contains("--keyframe-research-only", StringComparer.Ordinal))
 {
+    await PicotooPet.MediaWorker.SmokeTests.KeyframeResearchEntryTests.RunAsync();
     await PicotooPet.MediaWorker.SmokeTests.KeyframeResearchGateTests.RunAsync();
     return;
 }
