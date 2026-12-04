@@ -18,10 +18,10 @@ do not replace the live gate or create a parallel authorization store.
 
 ## Tasks
 
-- [ ] Add failing Core admission tests and CPU-only native CI; observe RED.
-- [ ] Implement strict plan, approval request/revocation, signed sequential claim,
+- [x] Add failing Core admission tests and CPU-only native CI; observe RED.
+- [x] Implement strict plan, approval request/revocation, signed sequential claim,
   pre-POST recheck and completion in existing production facts; run Core negatives.
-- [ ] Add existing Windows Journal/GPU gate integration with fake-submit tests;
+- [x] Add existing Windows Journal/GPU gate integration with fake-submit tests;
   verify it never changes LTX permit and fails closed on uncertainty.
 - [ ] Add authenticated routes and regression coverage; review once, fix findings,
   and leave a Draft PR with CI evidence, no deployment or install permission.

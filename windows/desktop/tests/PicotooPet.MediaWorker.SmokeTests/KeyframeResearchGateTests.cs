@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Security.Cryptography;
 using System.Text;
+using System.IO.Compression;
 using PicotooPet.Desktop.Core.Production;
 using PicotooPet.Desktop.Services.ProductionReference;
 
@@ -96,7 +97,7 @@ internal static class KeyframeResearchGateTests
             var paths = new Dictionary<string, string> { ["model:qwen.safetensors"] = model };
             foreach (var (key, value) in new[] { ("workflow", graph), ("positive_prompt", "POS"), ("negative_prompt", "NEG") })
             { paths[key] = Path.Combine(root, key + ".txt"); File.WriteAllText(paths[key], value); }
-            var package = Path.Combine(root, "package.zip"); File.WriteAllText(package, "CPU-PACKAGE");
+            var package = Path.Combine(root, "package.zip");
             var task = JsonSerializer.SerializeToElement(new
             {
                 task_id = "A_27183", task_type = "gen.keyframe", seed = 27183,
@@ -104,15 +105,35 @@ internal static class KeyframeResearchGateTests
                 model_sha256 = new Dictionary<string, string> { ["qwen.safetensors"] = Hash("CPU-MODEL") },
                 assets = new[] { new { name = "C8B.png", sha256 = Hash("CPU-REF"), bytes = 7 } },
             });
-            using (var pins = await ProtectedWorkerSigningKey.PrepareKeyframeResearchFilesAsync(task, Hash("CPU-PACKAGE"), package, paths, input, CancellationToken.None))
+            using (var zip = ZipFile.Open(package, ZipArchiveMode.Create))
+            {
+                void Add(string name, string text)
+                { using var writer = new StreamWriter(zip.CreateEntry(name).Open(), new UTF8Encoding(false)); writer.Write(text); }
+                Add("tasks/A_27183.json", JsonSerializer.Serialize(new { task_id = "A_27183", seed = 27183,
+                    workflow_sha256 = Hash(graph), positive_prompt_sha256 = Hash("POS"), negative_prompt_sha256 = Hash("NEG"), asset_sha256 = Hash("CPU-REF") }));
+                Add("workflows/A_27183.json", graph); Add("assets/C8B.png", "CPU-REF");
+                Add("prompts/positive.txt", "POS"); Add("prompts/negative.txt", "NEG");
+                Add("MODEL_IDENTITIES.json", JsonSerializer.Serialize(new[] { new { path = "qwen.safetensors", sha256 = Hash("CPU-MODEL") } }));
+            }
+            var packageHash = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(package)));
+            using (var pins = await ProtectedWorkerSigningKey.PrepareKeyframeResearchFilesAsync(task, packageHash, package, paths, input, CancellationToken.None))
             {
                 pins.RequireLive();
                 RecoveryTests.Assert(File.ReadAllText(model) == "CPU-MODEL", "renderer retains read access to pinned weights");
                 await Denied(() => { File.WriteAllText(model, "changed"); return Task.CompletedTask; });
                 await Denied(() => { Directory.Move(Path.Combine(root, "models"), Path.Combine(root, "moved")); return Task.CompletedTask; });
             }
+            // Re-declaring external files cannot relabel the original approved ZIP.
+            var relabeled = JsonNode.Parse(task.GetRawText())!;
+            var alteredGraph = graph.Replace("POS", "CHANGED", StringComparison.Ordinal);
+            relabeled["positive_prompt_sha256"] = Hash("CHANGED");
+            relabeled["workflow_sha256"] = Hash(alteredGraph);
+            File.WriteAllText(paths["positive_prompt"], "CHANGED"); File.WriteAllText(paths["workflow"], alteredGraph);
+            await Denied(async () => { using var pins = await ProtectedWorkerSigningKey.PrepareKeyframeResearchFilesAsync(
+                JsonSerializer.SerializeToElement(relabeled), packageHash, package, paths, input, CancellationToken.None); });
+            File.WriteAllText(paths["positive_prompt"], "POS"); File.WriteAllText(paths["workflow"], graph);
             File.WriteAllText(model, "changed");
-            await Denied(async () => { using var pins = await ProtectedWorkerSigningKey.PrepareKeyframeResearchFilesAsync(task, Hash("CPU-PACKAGE"), package, paths, input, CancellationToken.None); });
+            await Denied(async () => { using var pins = await ProtectedWorkerSigningKey.PrepareKeyframeResearchFilesAsync(task, packageHash, package, paths, input, CancellationToken.None); });
         }
         finally { Directory.Delete(root, true); }
     }

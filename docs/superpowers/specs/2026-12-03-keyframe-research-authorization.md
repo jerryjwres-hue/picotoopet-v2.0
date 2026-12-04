@@ -27,6 +27,11 @@ hashes, model hashes, source asset hashes/lengths, and research-only output name
 The original C8B package and prior content decision are preserved; execution
 approval is represented in the existing approval center, never auto-approved by
 a submitted boolean. Expiry/revocation apply before every task and pre-POST check.
+The Worker also opens the pinned original ZIP without extraction, checks the
+existing task manifests, workflow bytes, prompt entries, model identity records
+and asset entries against the proposed task. A declared package digest cannot
+relabel unrelated external workflows/prompts. Namespace/file handles remain
+retained through submission; the actual LoadImage alias is pinned as well.
 
 Each fresh, domain-separated signed claim consumes one task exactly once in the
 same IMMEDIATE transaction as its nonce. Exactly one attempt per task; at most

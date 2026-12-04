@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
+using System.IO.Compression;
 using Org.BouncyCastle.Math.EC.Rfc8032;
 using PicotooPet.Desktop.Core.Contracts;
 using PicotooPet.Desktop.Core.Production;
@@ -196,7 +197,8 @@ internal sealed class ProtectedWorkerSigningKey
                     throw InvalidScope();
                 return file;
             }
-            await CheckFile(packagePath, packageSha256).ConfigureAwait(false);
+            var package = await CheckFile(packagePath, packageSha256).ConfigureAwait(false);
+            VerifyFrozenResearchBundle(package, frozenTask);
             var names = new HashSet<string>(["workflow", "positive_prompt", "negative_prompt"], StringComparer.Ordinal);
             foreach (var model in frozenTask.GetProperty("model_sha256").EnumerateObject()) names.Add("model:" + model.Name);
             if (!names.SetEquals(inputPaths.Keys)) throw InvalidScope();
@@ -271,6 +273,43 @@ internal sealed class ProtectedWorkerSigningKey
         using var executable = await CoreWorkerChallengeClient.MeasureProcessImageAsync(ct).ConfigureAwait(false);
         Match(witness, "worker_executable_sha256", executable.Sha256);
         return await SignPinnedAsync(witness, payload, executable, journal, gpu, ct).ConfigureAwait(false);
+    }
+
+    private static void VerifyFrozenResearchBundle(FileStream file, JsonElement frozenTask)
+    {
+        file.Position = 0;
+        using var zip = new ZipArchive(file, ZipArchiveMode.Read, leaveOpen: true);
+        if (zip.Entries.Count is < 1 or > 64 || zip.Entries.Sum(e => e.Length) > 64 * 1024 * 1024
+            || zip.Entries.Select(e => e.FullName).Distinct(StringComparer.OrdinalIgnoreCase).Count() != zip.Entries.Count
+            || zip.Entries.Any(e => e.Length > 32 * 1024 * 1024 || e.FullName.StartsWith('/')
+                || e.FullName.Contains(':', StringComparison.Ordinal) || e.FullName.Contains('\\', StringComparison.Ordinal)
+                || e.FullName.Split('/').Any(p => p is "." or ".."))) throw InvalidScope();
+        ZipArchiveEntry Entry(string name) => zip.GetEntry(name) ?? throw InvalidScope();
+        string HashEntry(ZipArchiveEntry entry)
+        { using var stream = entry.Open(); return Convert.ToHexStringLower(SHA256.HashData(stream)); }
+        using var taskStream = Entry("tasks/" + frozenTask.GetProperty("task_id").GetString() + ".json").Open();
+        using var taskDocument = JsonDocument.Parse(taskStream);
+        var original = taskDocument.RootElement;
+        if (original.GetProperty("task_id").GetString() != frozenTask.GetProperty("task_id").GetString()
+            || original.GetProperty("seed").GetInt64() != frozenTask.GetProperty("seed").GetInt64()) throw InvalidScope();
+        foreach (var field in new[] { "workflow_sha256", "positive_prompt_sha256", "negative_prompt_sha256" })
+            if (original.GetProperty(field).GetString() != frozenTask.GetProperty(field).GetString()) throw InvalidScope();
+        if (HashEntry(Entry("workflows/" + frozenTask.GetProperty("task_id").GetString() + ".json"))
+            != frozenTask.GetProperty("workflow_sha256").GetString()) throw InvalidScope();
+        foreach (var asset in frozenTask.GetProperty("assets").EnumerateArray())
+        {
+            var entry = Entry("assets/" + asset.GetProperty("name").GetString());
+            if (entry.Length != asset.GetProperty("bytes").GetInt64() || HashEntry(entry) != asset.GetProperty("sha256").GetString()
+                || original.GetProperty("asset_sha256").GetString() != asset.GetProperty("sha256").GetString()) throw InvalidScope();
+        }
+        var promptHashes = zip.Entries.Where(e => e.FullName.StartsWith("prompts/", StringComparison.Ordinal)).Select(HashEntry).ToHashSet(StringComparer.Ordinal);
+        if (!promptHashes.Contains(frozenTask.GetProperty("positive_prompt_sha256").GetString()!)
+            || !promptHashes.Contains(frozenTask.GetProperty("negative_prompt_sha256").GetString()!)) throw InvalidScope();
+        using var modelStream = Entry("MODEL_IDENTITIES.json").Open();
+        using var modelDocument = JsonDocument.Parse(modelStream);
+        foreach (var model in frozenTask.GetProperty("model_sha256").EnumerateObject())
+            if (!modelDocument.RootElement.EnumerateArray().Any(item => Path.GetFileName(item.GetProperty("path").GetString()) == model.Name
+                && item.GetProperty("sha256").GetString() == model.Value.GetString())) throw InvalidScope();
     }
 
     internal sealed class ResearchFilePins : IDisposable
