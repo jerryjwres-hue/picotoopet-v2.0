@@ -4,6 +4,7 @@ using PicotooPet.Desktop.Core.Production;
 
 namespace PicotooPet.Desktop.Services.ProductionReference;
 
+/// <summary>现有同 EXE Worker 的显式研究入口；只执行冻结图，复用共享锁与 Core 授权，不改写 HOLD。</summary>
 internal static class KeyframeResearchExecutor
 {
     internal static async Task ExecuteAsync(CoreWorkerChallengeClient core, FrozenKeyframeResearchPackage package,
