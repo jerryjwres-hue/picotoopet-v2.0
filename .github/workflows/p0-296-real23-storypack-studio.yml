@@ -46,7 +46,7 @@ jobs:
       - name: Install canonical Core and CPU-only tests
         shell: bash
         run: |
-          python -m pip install -e . pytest==9.1.1 pytest-asyncio==1.4.0 ruff==0.16.1
+          python -m pip install -e . pytest==9.1.1 pytest-asyncio==1.4.0 ruff==0.16.1 opentelemetry-api==1.45.3
 
       - name: Verify StoryPack, dynamic motion, scoped Goal and Ed25519 denial
         shell: bash

@@ -1,0 +1,157 @@
+using System.Reflection;
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Security.Cryptography;
+using System.Text;
+using System.IO.Compression;
+using PicotooPet.Desktop.Core.Production;
+using PicotooPet.Desktop.Services.ProductionReference;
+
+namespace PicotooPet.MediaWorker.SmokeTests;
+
+internal static class KeyframeResearchGateTests
+{
+    private static readonly string Plan = new('a', 64), TaskDigest = new('b', 64), Graph = new('c', 64), Package = new('d', 64);
+    public static async Task RunAsync()
+    {
+        await EncodingAndInputPinsAsync();
+        var type = typeof(ProductionSubmissionJournal).Assembly.GetType("PicotooPet.Desktop.Core.Production.KeyframeResearchSubmissionGate");
+        RecoveryTests.Assert(type is not null, "Missing keyframe research shared GPU and Journal gate");
+        var method = type!.GetMethod("SubmitOnceAsync", BindingFlags.Public | BindingFlags.Static)!;
+        foreach (var mode in new[] { "hold", "allow_ltx_batch" })
+        {
+            var root = Path.Combine(Path.GetTempPath(), "keyframe-auth-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                var gatePath = Path.Combine(root, "three-shot-acceptance.json");
+                var gate = "{\"schema_version\":\"1.0\",\"mode\":\"" + mode + "\"}";
+                File.WriteAllText(gatePath, gate);
+                var journal = new ProductionSubmissionJournal(root);
+                var calls = 0;
+                Func<CancellationToken, Task<JsonElement>> check = _ => Task.FromResult(Permit());
+                Func<CancellationToken, Task<string>> post = _ =>
+                {
+                    calls++;
+                    var excluded = false;
+                    try { using var other = new ProductionSubmissionJournal(root).AcquireGpu(); }
+                    catch (ProductionWorkerException) { excluded = true; }
+                    RecoveryTests.Assert(excluded, "other renderers must share GPU exclusion");
+                    return Task.FromResult("cpu-only-prompt");
+                };
+                Func<string, CancellationToken, Task> commit = (_, _) => Task.CompletedTask;
+                async Task Run(string task = "A_27183", Func<CancellationToken, Task<JsonElement>>? authority = null,
+                    Func<CancellationToken, Task<string>>? submit = null,
+                    Func<string, CancellationToken, Task>? finish = null) =>
+                    await (Task)method.Invoke(null, [journal, "research-job", task, Plan, TaskDigest, Graph, Package,
+                        authority ?? check, submit ?? post, finish ?? commit, CancellationToken.None])!;
+                await Run();
+                RecoveryTests.Assert(calls == 1, "exactly one POST callback");
+                await Denied(() => Run());
+                RecoveryTests.Assert(calls == 1, "settled task cannot POST again");
+                await Denied(() => Run("B_27183", _ => Task.FromResult(Permit(task: "wrong-task"))));
+                await Denied(() => Run("B_27183", _ => Task.FromResult(Permit(task: "B_27183", expired: true))));
+                RecoveryTests.Assert(calls == 1, "bad or expired authority cannot POST");
+                await Denied(() => Run("B_27183", _ => Task.FromResult(Permit(task: "B_27183")),
+                    _ => throw new IOException("unknown POST outcome")));
+                RecoveryTests.Assert(journal.Pending().Count == 1, "unknown POST leaves durable uncertainty");
+                await Denied(() => Run("A_59321"));
+                RecoveryTests.Assert(calls == 1, "uncertainty blocks following tasks");
+                RecoveryTests.Assert(File.ReadAllText(gatePath) == gate, "existing HOLD/LTX permit must stay byte-identical");
+            }
+            finally { Directory.Delete(root, true); }
+        }
+        Console.WriteLine("KEYFRAME_RESEARCH_CPU_GATE=PASS");
+    }
+
+    private static async Task EncodingAndInputPinsAsync()
+    {
+        var vector = JsonNode.Parse(File.ReadAllText("windows/desktop/tests/PicotooPet.MediaWorker.SmokeTests/WorkerWitnessV11Vectors/vectors.json"))!;
+        var witness = vector["cases"]![0]!["witness"]!.DeepClone();
+        witness["schema_version"] = "research.keyframe.worker_witness.v1";
+        witness["task_id"] = "A_27183"; witness["task_digest"] = TaskDigest; witness["package_sha256"] = Package;
+        var body = JsonSerializer.SerializeToElement(witness);
+        var encoded = WorkerWitnessEncoding.KeyframePayload(body);
+        RecoveryTests.Assert(Encoding.UTF8.GetString(encoded).StartsWith("picotoopet.research.keyframe.worker_witness.v1\n", StringComparison.Ordinal), "separate signature domain");
+        await Denied(() => { WorkerWitnessEncoding.Payload(body); return Task.CompletedTask; });
+        await Denied(() => { WorkerWitnessEncoding.LtxPayload(body); return Task.CompletedTask; });
+
+        var root = Path.Combine(Path.GetTempPath(), "research-file-pins-" + Guid.NewGuid().ToString("N"));
+        var input = Path.Combine(root, "input"); var models = Path.Combine(root, "models", "diffusion_models");
+        Directory.CreateDirectory(input); Directory.CreateDirectory(models);
+        try
+        {
+            string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+            var model = Path.Combine(models, "qwen.safetensors"); File.WriteAllText(model, "CPU-MODEL");
+            File.WriteAllText(Path.Combine(input, "C8B.png"), "CPU-REF");
+            var graph = JsonSerializer.Serialize(new Dictionary<string, object>
+            {
+                ["1"] = new { class_type = "UNETLoader", inputs = new { unet_name = "qwen.safetensors" } },
+                ["4"] = new { class_type = "TextEncodeQwenImageEditPlus", inputs = new { prompt = "POS" } },
+                ["5"] = new { class_type = "TextEncodeQwenImageEditPlus", inputs = new { prompt = "NEG" } },
+                ["100"] = new { class_type = "LoadImage", inputs = new { image = "C8B.png" } },
+                ["25"] = new { class_type = "KSampler", inputs = new { seed = 27183, steps = 4, cfg = 1.0, denoise = 1.0, sampler_name = "euler", scheduler = "simple" } },
+                ["27"] = new { class_type = "SaveImage", inputs = new { filename_prefix = "PicotooPet_Research/CPU/A_27183" } },
+            });
+            var paths = new Dictionary<string, string> { ["model:qwen.safetensors"] = model };
+            foreach (var (key, value) in new[] { ("workflow", graph), ("positive_prompt", "POS"), ("negative_prompt", "NEG") })
+            { paths[key] = Path.Combine(root, key + ".txt"); File.WriteAllText(paths[key], value); }
+            var package = Path.Combine(root, "package.zip");
+            var task = JsonSerializer.SerializeToElement(new
+            {
+                task_id = "A_27183", task_type = "gen.keyframe", seed = 27183,
+                workflow_sha256 = Hash(graph), positive_prompt_sha256 = Hash("POS"), negative_prompt_sha256 = Hash("NEG"),
+                model_sha256 = new Dictionary<string, string> { ["qwen.safetensors"] = Hash("CPU-MODEL") },
+                assets = new[] { new { name = "C8B.png", sha256 = Hash("CPU-REF"), bytes = 7 } },
+            });
+            using (var zip = ZipFile.Open(package, ZipArchiveMode.Create))
+            {
+                void Add(string name, string text)
+                { using var writer = new StreamWriter(zip.CreateEntry(name).Open(), new UTF8Encoding(false)); writer.Write(text); }
+                Add("tasks/A_27183.json", JsonSerializer.Serialize(new { task_id = "A_27183", seed = 27183,
+                    workflow_sha256 = Hash(graph), positive_prompt_sha256 = Hash("POS"), negative_prompt_sha256 = Hash("NEG"), asset_sha256 = Hash("CPU-REF"),
+                    positive_prompt_file = "prompts/positive.txt", controls = new { negative_prompt_file = "prompts/negative.txt" } }));
+                Add("workflows/A_27183.json", graph); Add("assets/C8B.png", "CPU-REF");
+                Add("prompts/positive.txt", "POS"); Add("prompts/negative.txt", "NEG");
+                Add("MODEL_IDENTITIES.json", JsonSerializer.Serialize(new[] { new { path = "qwen.safetensors", sha256 = Hash("CPU-MODEL") } }));
+            }
+            var packageHash = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(package)));
+            using (var pins = await ProtectedWorkerSigningKey.PrepareKeyframeResearchFilesAsync(task, packageHash, package, paths, input, CancellationToken.None))
+            {
+                pins.RequireLive();
+                RecoveryTests.Assert(File.ReadAllText(model) == "CPU-MODEL", "renderer retains read access to pinned weights");
+                await Denied(() => { File.WriteAllText(model, "changed"); return Task.CompletedTask; });
+                await Denied(() => { Directory.Move(Path.Combine(root, "models"), Path.Combine(root, "moved")); return Task.CompletedTask; });
+            }
+            // Re-declaring external files cannot relabel the original approved ZIP.
+            var relabeled = JsonNode.Parse(task.GetRawText())!;
+            var alteredGraph = graph.Replace("POS", "CHANGED", StringComparison.Ordinal);
+            relabeled["positive_prompt_sha256"] = Hash("CHANGED");
+            relabeled["workflow_sha256"] = Hash(alteredGraph);
+            File.WriteAllText(paths["positive_prompt"], "CHANGED"); File.WriteAllText(paths["workflow"], alteredGraph);
+            await Denied(async () => { using var pins = await ProtectedWorkerSigningKey.PrepareKeyframeResearchFilesAsync(
+                JsonSerializer.SerializeToElement(relabeled), packageHash, package, paths, input, CancellationToken.None); });
+            File.WriteAllText(paths["positive_prompt"], "POS"); File.WriteAllText(paths["workflow"], graph);
+            File.WriteAllText(model, "changed");
+            await Denied(async () => { using var pins = await ProtectedWorkerSigningKey.PrepareKeyframeResearchFilesAsync(task, packageHash, package, paths, input, CancellationToken.None); });
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private static JsonElement Permit(string task = "A_27183", bool expired = false) => JsonSerializer.SerializeToElement(new
+    {
+        job_id = "research-job", task_id = task, plan_digest = Plan, task_digest = TaskDigest,
+        lease_expires_at = DateTimeOffset.UtcNow.AddMinutes(expired ? -1 : 1),
+        output_relative_path = $"research/keyframes/{Package}/{task}.png",
+    });
+
+    private static async Task Denied(Func<Task> operation)
+    {
+        var failed = false;
+        try { await operation(); }
+        catch (Exception e) when (e is ProductionWorkerException or IOException or InvalidDataException
+            or UnauthorizedAccessException or InvalidOperationException) { failed = true; }
+        RecoveryTests.Assert(failed, "unsafe research submission must fail closed");
+    }
+}

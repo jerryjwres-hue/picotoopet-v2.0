@@ -14,6 +14,7 @@ internal static partial class WorkerWitnessEncoding
     //     may encode the renderer-specific, first-shot witness.
     internal static byte[] Payload(JsonElement witness) => Encode(witness, false);
     internal static byte[] LtxPayload(JsonElement witness) => Encode(witness, true);
+    internal static byte[] KeyframePayload(JsonElement witness) => Encode(witness, false, true);
     private const string RecoveryFields = "schema_version algorithm worker_key_id executor_id production_job_id plan_digest vendor_intent_digest generation_id start_frame_asset_id issued_at expires_at nonce worker_executable_sha256 signature";
 
     // 04. Restart re-admission of one already-submitted LTX generation.
@@ -43,10 +44,16 @@ internal static partial class WorkerWitnessEncoding
         return new UTF8Encoding(false, true).GetBytes(output.ToString());
     }
 
-    private static byte[] Encode(JsonElement witness, bool ltx)
+    private static byte[] Encode(JsonElement witness, bool ltx, bool keyframe = false)
     {
-        Shape(witness, Fields);
-        Equal(witness, "schema_version", ltx ? "production.ltx.worker_witness.v1" : "production.worker_witness.v1");
+        Shape(witness, keyframe ? Fields + " task_id task_digest package_sha256" : Fields);
+        Equal(witness, "schema_version", keyframe ? "research.keyframe.worker_witness.v1"
+            : ltx ? "production.ltx.worker_witness.v1" : "production.worker_witness.v1");
+        if (keyframe)
+        {
+            Identifier(Text(witness, "task_id", 120));
+            Hex(witness, "task_digest", 64); Hex(witness, "package_sha256", 64);
+        }
         Equal(witness, "algorithm", "ed25519");
         Identifier(Text(witness, "executor_id", 120));
         Identifier(Text(witness, "worker_key_id", 128), 16);
@@ -63,7 +70,7 @@ internal static partial class WorkerWitnessEncoding
         var references = witness.GetProperty("references");
         if (references.ValueKind != JsonValueKind.Array || references.GetArrayLength() is < 1 or > 12) throw Invalid();
         // 02. The current LTX Core contract admits exactly one reference.
-        if (ltx && references.GetArrayLength() != 1) throw Invalid();
+        if ((ltx || keyframe) && references.GetArrayLength() != 1) throw Invalid();
         HashSet<string> tasks = new(StringComparer.Ordinal), shots = new(StringComparer.Ordinal);
         foreach (var reference in references.EnumerateArray())
         {
@@ -81,7 +88,7 @@ internal static partial class WorkerWitnessEncoding
             }
         }
         // 03. Canonical JSON is shared; the signature domain is never shared.
-        var output = new StringBuilder(ltx
+        var output = new StringBuilder(keyframe ? "picotoopet.research.keyframe.worker_witness.v1\n" : ltx
             ? "picotoopet.production.ltx.worker_witness.v1\n"
             : "picotoopet.production.worker_witness.v1\n");
         Write(output, witness, true);

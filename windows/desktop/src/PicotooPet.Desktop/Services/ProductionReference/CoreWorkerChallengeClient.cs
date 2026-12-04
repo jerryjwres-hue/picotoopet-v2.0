@@ -28,7 +28,7 @@ namespace PicotooPet.Desktop.Services.ProductionReference;
 /// B admission reuses the prepared shipping snapshots and held GPU lease. Core's
 /// explicitly enrolled operator-trusted policy is the admission authority.
 /// </summary>
-internal sealed class CoreWorkerChallengeClient : IDisposable
+internal sealed partial class CoreWorkerChallengeClient : IDisposable
 {
     private const string ExpectedDenial = "PRODUCTION_V11_WINDOWS_ATTESTATION_UNVERIFIED";
     private readonly ControlCenterSession _session;

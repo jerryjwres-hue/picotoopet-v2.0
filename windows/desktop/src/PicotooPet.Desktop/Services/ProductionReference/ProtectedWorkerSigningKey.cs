@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
+using System.IO.Compression;
 using Org.BouncyCastle.Math.EC.Rfc8032;
 using PicotooPet.Desktop.Core.Contracts;
 using PicotooPet.Desktop.Core.Production;
@@ -176,6 +177,188 @@ internal sealed class ProtectedWorkerSigningKey
         if (observed.GetProperty("source_bytes").GetInt64() != m.SourceBytes
             || observed.GetProperty("snapshot_bytes").GetInt64() != m.SnapshotBytes) throw InvalidScope();
         return await SignPinnedAsync(witness, payload, executable, journal, gpu, ct).ConfigureAwait(false);
+    }
+
+    // Explicit image-research domain. Reuse this key, nonce ledger, snapshot
+    // ACLs, measured same-EXE identity and actual shared GPU-lock ownership.
+    // Hash/pin large model files BEFORE requesting the 30-second Core nonce.
+    internal static async Task<ResearchFilePins> PrepareKeyframeResearchFilesAsync(JsonElement frozenTask,
+        string packageSha256, string packagePath, IReadOnlyDictionary<string, string> inputPaths,
+        string comfyInputRoot, CancellationToken ct)
+    {
+        var pins = new ResearchFilePins(packageSha256, ProductionSubmissionJournal.GraphDigest(
+            System.Text.Json.Nodes.JsonNode.Parse(frozenTask.GetRawText())!.AsObject()));
+        try
+        {
+            async Task<FileStream> CheckFile(string path, string hash)
+            {
+                var file = pins.Open(path);
+                if (Convert.ToHexStringLower(await SHA256.HashDataAsync(file, ct).ConfigureAwait(false)) != hash)
+                    throw InvalidScope();
+                return file;
+            }
+            var package = await CheckFile(packagePath, packageSha256).ConfigureAwait(false);
+            var originalPrompts = VerifyFrozenResearchBundle(package, frozenTask);
+            var names = new HashSet<string>(["workflow", "positive_prompt", "negative_prompt"], StringComparer.Ordinal);
+            foreach (var model in frozenTask.GetProperty("model_sha256").EnumerateObject()) names.Add("model:" + model.Name);
+            if (!names.SetEquals(inputPaths.Keys)) throw InvalidScope();
+            await CheckFile(inputPaths["workflow"], frozenTask.GetProperty("workflow_sha256").GetString()!).ConfigureAwait(false);
+            foreach (var (name, original) in originalPrompts)
+            {
+                var file = await CheckFile(inputPaths[name], original.RawSha256).ConfigureAwait(false);
+                file.Position = 0;
+                var bytes = new byte[checked((int)file.Length)];
+                await file.ReadExactlyAsync(bytes, ct).ConfigureAwait(false);
+                var measured = KeyframeResearchPromptHash.Measure(bytes);
+                if (measured.TextSha256 != frozenTask.GetProperty(name + "_sha256").GetString()) throw InvalidScope();
+            }
+            foreach (var model in frozenTask.GetProperty("model_sha256").EnumerateObject())
+                await CheckFile(inputPaths["model:" + model.Name], model.Value.GetString()!).ConfigureAwait(false);
+            // The actual frozen LoadImage alias must also name pinned approved bytes;
+            // a separate good snapshot cannot authorize a different mutable input.
+            var workflowFile = pins.Open(inputPaths["workflow"]);
+            using var graphDocument = await JsonDocument.ParseAsync(workflowFile, cancellationToken: ct).ConfigureAwait(false);
+            pins.VerifiedWorkflow = graphDocument.RootElement.Clone();
+            KeyframeResearchGraphBindings.Validate(pins.VerifiedWorkflow, frozenTask, comfyInputRoot, inputPaths);
+            var images = pins.VerifiedWorkflow.EnumerateObject().Select(p => p.Value)
+                .Where(node => node.GetProperty("class_type").GetString() == "LoadImage").ToArray();
+            if (images.Length != 1) throw InvalidScope();
+            var alias = images[0].GetProperty("inputs").GetProperty("image").GetString()!;
+            if (!Path.IsPathFullyQualified(comfyInputRoot) || Path.IsPathRooted(alias)
+                || alias.Contains(':', StringComparison.Ordinal)
+                || alias.Replace('\\', '/').Split('/').Any(p => p is "" or "." or "..")) throw InvalidScope();
+            var aliasPath = Path.GetFullPath(Path.Combine(comfyInputRoot, alias));
+            ProductionLocalEnvironment.AssertNoLinkEscape(comfyInputRoot, aliasPath);
+            var asset = frozenTask.GetProperty("assets")[0];
+            var aliasFile = await CheckFile(aliasPath, asset.GetProperty("sha256").GetString()!).ConfigureAwait(false);
+            if (aliasFile.Length != asset.GetProperty("bytes").GetInt64()) throw InvalidScope();
+            return pins;
+        }
+        catch { pins.Dispose(); throw; }
+    }
+
+    internal async Task<string> SignKeyframeResearchUnderLockAsync(JsonElement witness,
+        JsonElement frozenTask, ResearchFilePins pins,
+        DurableReferenceSnapshot snapshot, ProductionSubmissionJournal journal,
+        ProductionSubmissionJournal.GpuLease gpu, DateTimeOffset now, CancellationToken ct)
+    {
+        gpu.RequireOwnedBy(journal);
+        var payload = WorkerWitnessEncoding.KeyframePayload(witness);
+        WorkerWitnessEncoding.RequireFresh(witness, now);
+        if (journal.Pending().Count != 0 || witness.GetProperty("journal_generation").GetInt64() != 0)
+            throw new ProductionWorkerException("MEDIA_PENDING_RECONCILIATION");
+        var job = witness.GetProperty("production_job_id").GetString()!;
+        var task = witness.GetProperty("task_id").GetString()!;
+        if (journal.Read(job, task) is not null || frozenTask.GetProperty("task_id").GetString() != task
+            || frozenTask.GetProperty("task_type").GetString() != "gen.keyframe") throw InvalidScope();
+        Match(witness, "executor_id", _executor); Match(witness, "worker_key_id", Identity.KeyId);
+        Match(witness, "journal_digest", Hash("[]"u8.ToArray()));
+        Match(witness, "task_digest", ProductionSubmissionJournal.GraphDigest(
+            System.Text.Json.Nodes.JsonNode.Parse(frozenTask.GetRawText())!.AsObject()));
+        pins.RequireLive();
+        Match(witness, "package_sha256", pins.PackageSha256);
+        Match(witness, "task_digest", pins.TaskDigest);
+        using var snapshotPin = snapshot.RetainForWitness();
+        await snapshot.RecheckForWitnessAsync(ct).ConfigureAwait(false);
+        var m = snapshot.Measurement;
+        var asset = frozenTask.GetProperty("assets")[0];
+        var observed = witness.GetProperty("references")[0];
+        if (m.JobId != job || m.ShotId != task || m.PlanDigest != witness.GetProperty("plan_digest").GetString()
+            || m.GraphDigest != frozenTask.GetProperty("workflow_sha256").GetString()
+            || m.SourceSha256 != asset.GetProperty("sha256").GetString()
+            || m.SourceBytes != asset.GetProperty("bytes").GetInt64()
+            || m.SnapshotSha256 != m.SourceSha256 || m.SnapshotBytes != m.SourceBytes) throw InvalidScope();
+        Match(observed, "production_task_id", m.TaskId); Match(observed, "shot_id", task);
+        Match(observed, "asset_id", asset.GetProperty("name").GetString()!);
+        Match(observed, "approval_id", m.ApprovalId);
+        Match(observed, "source_relative_path", "assets/" + asset.GetProperty("name").GetString());
+        Match(observed, "source_sha256", m.SourceSha256); Match(observed, "snapshot_sha256", m.SnapshotSha256);
+        Match(observed, "snapshot_receipt_sha256", m.ReceiptSha256);
+        Match(observed, "snapshot_relative_path", m.SnapshotRelativePath); Match(observed, "graph_digest", m.GraphDigest);
+        if (observed.GetProperty("source_bytes").GetInt64() != m.SourceBytes
+            || observed.GetProperty("snapshot_bytes").GetInt64() != m.SnapshotBytes
+            || !m.SnapshotRelativePath.StartsWith("PicotooPet/research/", StringComparison.Ordinal)) throw InvalidScope();
+        using var executable = await CoreWorkerChallengeClient.MeasureProcessImageAsync(ct).ConfigureAwait(false);
+        Match(witness, "worker_executable_sha256", executable.Sha256);
+        return await SignPinnedAsync(witness, payload, executable, journal, gpu, ct).ConfigureAwait(false);
+    }
+
+    private static Dictionary<string, KeyframeResearchPromptHash> VerifyFrozenResearchBundle(FileStream file, JsonElement frozenTask)
+    {
+        file.Position = 0;
+        using var zip = new ZipArchive(file, ZipArchiveMode.Read, leaveOpen: true);
+        if (zip.Entries.Count is < 1 or > 64 || zip.Entries.Sum(e => e.Length) > 64 * 1024 * 1024
+            || zip.Entries.Select(e => e.FullName).Distinct(StringComparer.OrdinalIgnoreCase).Count() != zip.Entries.Count
+            || zip.Entries.Any(e => e.Length > 32 * 1024 * 1024 || e.FullName.StartsWith('/')
+                || e.FullName.Contains(':', StringComparison.Ordinal) || e.FullName.Contains('\\', StringComparison.Ordinal)
+                || e.FullName.Split('/').Any(p => p is "." or ".."))) throw InvalidScope();
+        ZipArchiveEntry Entry(string name) => zip.GetEntry(name) ?? throw InvalidScope();
+        string HashEntry(ZipArchiveEntry entry)
+        { using var stream = entry.Open(); return Convert.ToHexStringLower(SHA256.HashData(stream)); }
+        using var taskStream = Entry("tasks/" + frozenTask.GetProperty("task_id").GetString() + ".json").Open();
+        using var taskDocument = JsonDocument.Parse(taskStream);
+        var original = taskDocument.RootElement;
+        if (original.GetProperty("task_id").GetString() != frozenTask.GetProperty("task_id").GetString()
+            || original.GetProperty("seed").GetInt64() != frozenTask.GetProperty("seed").GetInt64()) throw InvalidScope();
+        foreach (var field in new[] { "workflow_sha256", "positive_prompt_sha256", "negative_prompt_sha256" })
+            if (original.GetProperty(field).GetString() != frozenTask.GetProperty(field).GetString()) throw InvalidScope();
+        if (HashEntry(Entry("workflows/" + frozenTask.GetProperty("task_id").GetString() + ".json"))
+            != frozenTask.GetProperty("workflow_sha256").GetString()) throw InvalidScope();
+        foreach (var asset in frozenTask.GetProperty("assets").EnumerateArray())
+        {
+            var entry = Entry("assets/" + asset.GetProperty("name").GetString());
+            if (entry.Length != asset.GetProperty("bytes").GetInt64() || HashEntry(entry) != asset.GetProperty("sha256").GetString()
+                || original.GetProperty("asset_sha256").GetString() != asset.GetProperty("sha256").GetString()) throw InvalidScope();
+        }
+        using var graphStream = Entry("workflows/" + frozenTask.GetProperty("task_id").GetString() + ".json").Open();
+        using var graphDocument = JsonDocument.Parse(graphStream);
+        var prompts = new Dictionary<string, KeyframeResearchPromptHash>(StringComparer.Ordinal);
+        foreach (var (role, path) in new[] {
+            ("positive_prompt", original.GetProperty("positive_prompt_file").GetString()!),
+            ("negative_prompt", original.GetProperty("controls").GetProperty("negative_prompt_file").GetString()!) })
+        {
+            using var stream = Entry("prompts/" + FrozenKeyframeResearchPackage.Basename(path)).Open();
+            using var contents = new MemoryStream();
+            stream.CopyTo(contents);
+            var measured = KeyframeResearchPromptHash.Measure(contents.ToArray());
+            measured.RequireGraph(graphDocument.RootElement, frozenTask.GetProperty(role + "_sha256").GetString()!);
+            prompts.Add(role, measured);
+        }
+        using var modelStream = Entry("MODEL_IDENTITIES.json").Open();
+        using var modelDocument = JsonDocument.Parse(modelStream);
+        foreach (var model in frozenTask.GetProperty("model_sha256").EnumerateObject())
+            if (!modelDocument.RootElement.EnumerateArray().Any(item => Path.GetFileName(item.GetProperty("path").GetString()) == model.Name
+                && item.GetProperty("sha256").GetString() == model.Value.GetString())) throw InvalidScope();
+        return prompts;
+    }
+
+    internal sealed class ResearchFilePins : IDisposable
+    {
+        private readonly List<FileStream> _files = [];
+        private readonly List<WorkerKeyNamespace> _parents = [];
+        private bool _disposed;
+        internal string PackageSha256 { get; }
+        internal string TaskDigest { get; }
+        internal JsonElement VerifiedWorkflow { get; set; }
+        internal ResearchFilePins(string packageSha256, string taskDigest)
+        { PackageSha256 = packageSha256; TaskDigest = taskDigest; }
+        internal void RequireLive()
+        { if (_disposed || _files.Count == 0 || _files.Any(f => f.SafeFileHandle.IsClosed)) throw InvalidScope(); }
+        internal FileStream Open(string path)
+        {
+            if (!Path.IsPathFullyQualified(path)) throw InvalidScope();
+            var parents = new WorkerKeyNamespace(Path.GetDirectoryName(path)!);
+            _parents.Add(parents);
+            var file = WorkerKeyNamespace.ReadSharedPinned(path);
+            _files.Add(file);
+            return file;
+        }
+        public void Dispose()
+        {
+            _disposed = true;
+            foreach (var file in _files) file.Dispose();
+            for (var i = _parents.Count - 1; i >= 0; i--) _parents[i].Dispose();
+        }
     }
 
     // 01a. Restart recovery: sign only for the single durable Submitted LTX

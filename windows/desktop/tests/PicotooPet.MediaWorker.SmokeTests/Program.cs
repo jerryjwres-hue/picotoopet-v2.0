@@ -12,6 +12,20 @@ if (args.Contains("--operator-trusted-host-pilot-gate-only", StringComparer.Ordi
     return;
 }
 
+if (args.Contains("--keyframe-research-only", StringComparer.Ordinal))
+{
+    await PicotooPet.MediaWorker.SmokeTests.KeyframeResearchEntryTests.RunAsync();
+    await PicotooPet.MediaWorker.SmokeTests.KeyframePromptCrlfTests.RunAsync();
+    await PicotooPet.MediaWorker.SmokeTests.KeyframeResearchGateTests.RunAsync();
+    return;
+}
+
+if (args.Length == 2 && args[0] == "--keyframe-http-entry")
+{
+    await PicotooPet.MediaWorker.SmokeTests.KeyframeResearchHttpEntryTests.RunAsync(args[1]);
+    return;
+}
+
 if (args.Contains("--operator-trusted-host-pilot-only", StringComparer.Ordinal))
 {
     await PicotooPet.MediaWorker.SmokeTests.OperatorTrustedHostPilotTests.RunAsync();

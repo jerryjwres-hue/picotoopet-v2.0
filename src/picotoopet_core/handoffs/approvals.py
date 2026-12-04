@@ -54,6 +54,8 @@ class HandoffApprovalService(ApprovalService):
             # StoryPack existing-asset Owner approvals (P0-1).
             "asset_kind",
             "byte_provenance",
+            "experiment_id",
+            "task_ids",
         }
     )
 

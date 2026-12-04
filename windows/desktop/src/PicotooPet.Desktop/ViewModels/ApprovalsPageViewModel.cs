@@ -36,6 +36,7 @@ public sealed class ApprovalRowViewModel
         "cloud_upload" => "云端上传",
         "protected_write" => "受保护写入",
         "release" => "发布操作",
+        "production.keyframe_research.v1" => "研究首帧 · 一次性 GPU 执行授权（最多四项）",
         _ => $"未识别类型 · {Record.ApprovalType}",
     };
     public string ScopeSummary => Record.ScopeSummary;
