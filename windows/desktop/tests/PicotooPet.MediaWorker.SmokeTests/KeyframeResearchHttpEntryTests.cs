@@ -117,7 +117,7 @@ internal static class KeyframeResearchHttpEntryTests
         finally { tokenStore.Delete(); }
     }
 
-    private static void MakePackage(string root)
+    internal static void MakePackage(string root, bool crlf = true)
     {
         var input = Path.Combine(root, "comfy", "input"); Directory.CreateDirectory(input);
         Directory.CreateDirectory(Path.Combine(root, "comfy", "output"));
@@ -129,17 +129,20 @@ internal static class KeyframeResearchHttpEntryTests
         void Text(string name, string value) => Add(name, Encoding.UTF8.GetBytes(value));
         string Hash(string value) => FrozenKeyframeResearchPackage.Hash(Encoding.UTF8.GetBytes(value));
         Add("assets/C8B.png", png);
-        Text("prompts/negative.txt", "NEG"); Text("prompts/A.txt", "POS-A"); Text("prompts/B.txt", "POS-B");
+        string Prompt(string arm) => "POS-" + arm + "\n  retain spaces\nretain\ttab\nUTF8 café\nfinal line ";
+        string FilePrompt(string text) => crlf ? text.Replace("\n", "\r\n", StringComparison.Ordinal) : text;
+        Text("prompts/negative.txt", FilePrompt("NEG\nretain negative "));
+        Text("prompts/A.txt", FilePrompt(Prompt("A"))); Text("prompts/B.txt", FilePrompt(Prompt("B")));
         Text("MODEL_IDENTITIES.json", JsonSerializer.Serialize(new[] { new { path = "qwen.safetensors", sha256 = Hash("CPU-MODEL") } }));
         Text("APPROVAL_REQUEST.json", "{\"content_approval\":\"synthetic fixture only\"}");
         foreach (var id in FrozenKeyframeResearchPackage.TaskIds)
         {
-            var positive = "POS-" + id[0];
+            var positive = Prompt(id[..1]);
             var seed = int.Parse(id.Split('_')[1], System.Globalization.CultureInfo.InvariantCulture);
             var graph = JsonSerializer.Serialize(new Dictionary<string, object> {
                 ["1"] = new { class_type = "UNETLoader", inputs = new { unet_name = "qwen.safetensors" } },
                 ["4"] = new { class_type = "TextEncodeQwenImageEditPlus", inputs = new { prompt = positive } },
-                ["5"] = new { class_type = "TextEncodeQwenImageEditPlus", inputs = new { prompt = "NEG" } },
+                ["5"] = new { class_type = "TextEncodeQwenImageEditPlus", inputs = new { prompt = "NEG\nretain negative " } },
                 ["100"] = new { class_type = "LoadImage", inputs = new { image = "C8B.png" } },
                 ["25"] = new { class_type = "KSampler", inputs = new { seed, steps = 4, cfg = 1.0, denoise = 1.0, sampler_name = "euler", scheduler = "simple" } },
                 ["27"] = new { class_type = "SaveImage", inputs = new { filename_prefix = "PicotooPet_Research/CPU/" + id } },
@@ -147,7 +150,7 @@ internal static class KeyframeResearchHttpEntryTests
             Text("workflows/" + id + ".json", graph);
             Text("tasks/" + id + ".json", JsonSerializer.Serialize(new {
                 task_id = id, seed, workflow_sha256 = Hash(graph), positive_prompt_file = "prompts/" + id[0] + ".txt",
-                positive_prompt_sha256 = Hash(positive), negative_prompt_sha256 = Hash("NEG"), asset_path = "assets/C8B.png",
+                positive_prompt_sha256 = Hash(positive), negative_prompt_sha256 = Hash("NEG\nretain negative "), asset_path = "assets/C8B.png",
                 asset_sha256 = FrozenKeyframeResearchPackage.Hash(png), controls = new { negative_prompt_file = "prompts/negative.txt" } }));
         }
     }
