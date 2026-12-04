@@ -124,6 +124,16 @@ public sealed class TaskCenterPageViewModel : PageViewModel
         private set => SetProperty(ref _workerStatusText, value);
     }
 
+    public Task<System.Text.Json.JsonElement> ImportKeyframeResearchAsync(string path, CancellationToken ct) =>
+        (_session ?? throw new InvalidOperationException("KEYFRAME_SESSION_REQUIRED")).ImportKeyframeResearchPackageAsync(
+            path, Services.ProductionReference.FrozenKeyframeResearchPackage.C8BSha256, ct);
+    public Task<System.Text.Json.JsonElement> ExecuteKeyframeResearchAsync(CancellationToken ct) =>
+        (_session ?? throw new InvalidOperationException("KEYFRAME_SESSION_REQUIRED")).ExecuteImportedKeyframeResearchAsync(ct);
+    public Task<System.Text.Json.JsonElement> ReadKeyframeResearchAsync(CancellationToken ct) =>
+        (_session ?? throw new InvalidOperationException("KEYFRAME_SESSION_REQUIRED")).ReadImportedKeyframeResearchAsync(ct);
+    public Task<System.Text.Json.JsonElement> RevokeKeyframeResearchAsync(CancellationToken ct) =>
+        (_session ?? throw new InvalidOperationException("KEYFRAME_SESSION_REQUIRED")).RevokeImportedKeyframeResearchAsync(ct);
+
     public string WorkerReasonText
     {
         get => _workerReasonText;

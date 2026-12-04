@@ -196,6 +196,10 @@ class KeyframeResearchService:
             return self._receipt(db, job_id)
 
     def _next(self, db, job_id):
+        if db.execute("SELECT 1 FROM production_jobs WHERE production_job_id<>? "
+                      "AND (status='Rendering' OR lease_token_digest IS NOT NULL) LIMIT 1",
+                      (job_id,)).fetchone():
+            raise ValueError("KEYFRAME_OTHER_GPU_TASK_UNFINISHED")
         facts = self._load(db, job_id)
         row, _, request, _, tasks = facts
         if row["lease_token_digest"] is not None or any(t["status"] not in {"Pending", "Succeeded"} for t in tasks):

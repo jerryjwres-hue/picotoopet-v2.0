@@ -14,6 +14,44 @@ public partial class TaskCenterPage : System.Windows.Controls.UserControl
         InitializeComponent();
     }
 
+    private async Task ResearchActionAsync(Func<Task<System.Text.Json.JsonElement>> action)
+    {
+        ResearchActions.IsEnabled = false;
+        try
+        {
+            var receipt = await action();
+            var tasks = receipt.GetProperty("tasks").EnumerateArray();
+            ResearchStatus.Text = $"Core：{receipt.GetProperty("status").GetString()}；执行审批：{receipt.GetProperty("approval_status").GetString()}；审批 ID：{receipt.GetProperty("approval_id").GetString()}\n"
+                + string.Join("；", tasks.Select(t => $"{t.GetProperty("task_id").GetString()}={t.GetProperty("status").GetString()}"))
+                + "\n输出：%LOCALAPPDATA%/PicotooPetV2/MediaWorker/v1/research/keyframes/实验包SHA256/；完成仅表示候选文件通过技术核验，仍需视觉审核。";
+        }
+        catch (Exception)
+        {
+            ResearchStatus.Text = "研究操作已停止。请刷新 Core 审批/任务状态；需要有效配对、已批准且未过期的执行授权、空闲共享 GPU 和原有模型。提交结果不明时禁止重试；HOLD 和 LTX permit 未被修改。";
+        }
+        finally { ResearchActions.IsEnabled = true; }
+    }
+
+    private async void ImportResearch_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is not TaskCenterPageViewModel vm) return;
+        var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "冻结实验包 (*.zip)|*.zip", Multiselect = false };
+        if (dialog.ShowDialog(Window.GetWindow(this)) == true)
+            await ResearchActionAsync(() => vm.ImportKeyframeResearchAsync(dialog.FileName, CancellationToken.None));
+    }
+    private async void RefreshResearch_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is TaskCenterPageViewModel vm) await ResearchActionAsync(() => vm.ReadKeyframeResearchAsync(CancellationToken.None));
+    }
+    private async void RevokeResearch_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is TaskCenterPageViewModel vm) await ResearchActionAsync(() => vm.RevokeKeyframeResearchAsync(CancellationToken.None));
+    }
+    private async void ExecuteResearch_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is TaskCenterPageViewModel vm) await ResearchActionAsync(() => vm.ExecuteKeyframeResearchAsync(CancellationToken.None));
+    }
+
     private void TaskList_DoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (sender is not System.Windows.Controls.ListView listView

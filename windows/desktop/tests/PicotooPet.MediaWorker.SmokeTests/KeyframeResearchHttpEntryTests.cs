@@ -1,0 +1,131 @@
+using System.IO;
+using System.IO.Compression;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using PicotooPet.Desktop.Core.Logging;
+using PicotooPet.Desktop.Core.Production;
+using PicotooPet.Desktop.Core.Security;
+using PicotooPet.Desktop.Core.State;
+using PicotooPet.Desktop.Services;
+using PicotooPet.Desktop.Services.ProductionReference;
+
+namespace PicotooPet.MediaWorker.SmokeTests;
+
+internal static class KeyframeResearchHttpEntryTests
+{
+    internal static async Task RunAsync(string mode)
+    {
+        var root = Environment.GetEnvironmentVariable("KEYFRAME_CI_ROOT")!;
+        if (Environment.GetEnvironmentVariable("CI") != "true" || Environment.GetEnvironmentVariable("KEYFRAME_EPHEMERAL_CI") != "1"
+            || !Path.IsPathFullyQualified(root) || !Path.GetFileName(root).StartsWith("keyframe-ci-", StringComparison.Ordinal))
+            throw new InvalidOperationException("EPHEMERAL_CI_REQUIRED");
+        var executor = ProductionExecutionService.NormalizeExecutorId("windows-production-" + Environment.MachineName);
+        if (mode == "seed")
+        {
+            var identity = WorkerLocalPairing.Initialize(executor);
+            WorkerLocalPairing.Bind(executor, identity.Fingerprint);
+            File.WriteAllBytes(Path.Combine(root, "identity-public.json"), JsonSerializer.SerializeToUtf8Bytes(new {
+                key_id = identity.KeyId, executor_id = executor, public_key_hex = identity.PublicKeyHex, fingerprint = identity.Fingerprint }));
+            MakePackage(root);
+            var config = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ComfyUI");
+            Directory.CreateDirectory(config);
+            File.WriteAllBytes(Path.Combine(config, "config.json"), JsonSerializer.SerializeToUtf8Bytes(new { basePath = Path.Combine(root, "comfy") }));
+            return;
+        }
+        var token = Environment.GetEnvironmentVariable("KEYFRAME_CI_BEARER")!;
+        var tokenStore = new CredentialManagerTokenStore("PicotooPet.CI.Keyframe/" + Guid.NewGuid().ToString("N"));
+        tokenStore.Save(token);
+        await using var session = new ControlCenterSession(tokenStore, new DesktopSettingsStore(Path.Combine(root, "settings.json")),
+            new SafeFileLogger(Path.Combine(root, "session.log")), new ConnectionStateStore(), new CapabilityStateStore(), new TaskStateStore());
+        typeof(ControlCenterSession).GetField("_macBaseUrl", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(session, "http://127.0.0.1:18771/");
+        try
+        {
+            var package = Path.Combine(root, "synthetic.zip");
+            var sha = FrozenKeyframeResearchPackage.Hash(File.ReadAllBytes(package));
+            var receipt = await session.ImportKeyframeResearchPackageAsync(package, sha, CancellationToken.None);
+            Check(receipt.GetProperty("approval_status").GetString() == "Pending", "import cannot auto approve");
+            await Denied(() => session.ExecuteImportedKeyframeResearchAsync(CancellationToken.None));
+            Check(!File.Exists(Path.Combine(root, "simulated-post-count.txt")), "pending cannot render");
+            using var http = new HttpClient { BaseAddress = new Uri("http://127.0.0.1:18771/") };
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            using var request = new HttpRequestMessage(HttpMethod.Post, "api/v1/approvals/" + receipt.GetProperty("approval_id").GetString() + "/decision");
+            request.Headers.Add("Idempotency-Key", "cpu-fixture-explicit-owner");
+            request.Content = JsonContent.Create(new { decision = "approve", request_digest = receipt.GetProperty("request_digest").GetString(), reason = "Synthetic CPU-only test; no GPU" });
+            using var approved = await http.SendAsync(request);
+            Check(approved.IsSuccessStatusCode, "real approval center endpoint");
+            File.WriteAllText(Path.Combine(root, "occupied"), "other GPU task");
+            await Denied(() => session.ExecuteImportedKeyframeResearchAsync(CancellationToken.None));
+            File.Delete(Path.Combine(root, "occupied"));
+            Check(!File.Exists(Path.Combine(root, "simulated-post-count.txt")), "occupied queue cannot POST");
+            var journal = new ProductionSubmissionJournal(ProductionSubmissionJournal.DefaultRoot);
+            using (var held = journal.AcquireGpu()) await Denied(() => session.ExecuteImportedKeyframeResearchAsync(CancellationToken.None));
+            var permit = Path.Combine(ProductionSubmissionJournal.DefaultRoot, "three-shot-acceptance.json");
+            var armed = permit + ".armed";
+            File.WriteAllText(permit, "{\"mode\":\"allow_ltx_batch\",\"unrelated_batch\":true}");
+            File.WriteAllText(armed, "HOLD");
+            var before = File.ReadAllBytes(permit); var beforeArmed = File.ReadAllBytes(armed);
+            var result = await session.ExecuteImportedKeyframeResearchAsync(CancellationToken.None);
+            Check(result.GetProperty("tasks").EnumerateArray().All(t => t.GetProperty("status").GetString() == "Succeeded"), "four real Core completions");
+            Check(File.ReadAllBytes(permit).SequenceEqual(before) && File.ReadAllBytes(armed).SequenceEqual(beforeArmed), "LTX permit/HOLD unchanged");
+            var outputs = Path.Combine(ProductionSubmissionJournal.DefaultRoot, "research", "keyframes", sha);
+            foreach (var task in FrozenKeyframeResearchPackage.TaskIds)
+            {
+                var png = Path.Combine(outputs, task + ".png");
+                using var record = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(outputs, task + ".json")));
+                Check(record.RootElement.GetProperty("task_id").GetString() == task
+                    && record.RootElement.GetProperty("png_sha256").GetString() == FrozenKeyframeResearchPackage.Hash(File.ReadAllBytes(png)), "original PNG identity/hash/task mapping");
+            }
+            await session.ImportKeyframeResearchPackageAsync(package, sha, CancellationToken.None);
+            await session.ExecuteImportedKeyframeResearchAsync(CancellationToken.None);
+            Check(File.ReadAllText(Path.Combine(root, "simulated-post-count.txt")) == "4", "reimport never resets attempts");
+            Console.WriteLine("KEYFRAME_PUBLIC_SESSION_ENTRY=PASS;REAL_CORE_SIGNER_APPROVAL=PASS;ORIGINAL_PNG_COLLECTION=4;REAL_GPU_POST=0");
+        }
+        finally { tokenStore.Delete(); }
+    }
+
+    private static void MakePackage(string root)
+    {
+        var input = Path.Combine(root, "comfy", "input"); Directory.CreateDirectory(input);
+        Directory.CreateDirectory(Path.Combine(root, "comfy", "output"));
+        var models = Path.Combine(root, "comfy", "models", "diffusion_models"); Directory.CreateDirectory(models);
+        File.WriteAllText(Path.Combine(models, "qwen.safetensors"), "CPU-MODEL");
+        var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+        using var zip = ZipFile.Open(Path.Combine(root, "synthetic.zip"), ZipArchiveMode.Create);
+        void Add(string name, byte[] bytes) { using var stream = zip.CreateEntry(name).Open(); stream.Write(bytes); }
+        void Text(string name, string value) => Add(name, Encoding.UTF8.GetBytes(value));
+        string Hash(string value) => FrozenKeyframeResearchPackage.Hash(Encoding.UTF8.GetBytes(value));
+        Add("assets/C8B.png", png);
+        Text("prompts/negative.txt", "NEG"); Text("prompts/A.txt", "POS-A"); Text("prompts/B.txt", "POS-B");
+        Text("MODEL_IDENTITIES.json", JsonSerializer.Serialize(new[] { new { path = "qwen.safetensors", sha256 = Hash("CPU-MODEL") } }));
+        Text("APPROVAL_REQUEST.json", "{\"content_approval\":\"synthetic fixture only\"}");
+        foreach (var id in FrozenKeyframeResearchPackage.TaskIds)
+        {
+            var positive = "POS-" + id[0];
+            var seed = int.Parse(id.Split('_')[1], System.Globalization.CultureInfo.InvariantCulture);
+            var graph = JsonSerializer.Serialize(new Dictionary<string, object> {
+                ["1"] = new { class_type = "UNETLoader", inputs = new { unet_name = "qwen.safetensors" } },
+                ["4"] = new { class_type = "TextEncodeQwenImageEditPlus", inputs = new { prompt = positive } },
+                ["5"] = new { class_type = "TextEncodeQwenImageEditPlus", inputs = new { prompt = "NEG" } },
+                ["100"] = new { class_type = "LoadImage", inputs = new { image = "C8B.png" } },
+                ["25"] = new { class_type = "KSampler", inputs = new { seed, steps = 4, cfg = 1.0, denoise = 1.0, sampler_name = "euler", scheduler = "simple" } },
+                ["27"] = new { class_type = "SaveImage", inputs = new { filename_prefix = "PicotooPet_Research/CPU/" + id } },
+            });
+            Text("workflows/" + id + ".json", graph);
+            Text("tasks/" + id + ".json", JsonSerializer.Serialize(new {
+                task_id = id, seed, workflow_sha256 = Hash(graph), positive_prompt_file = "prompts/" + id[0] + ".txt",
+                positive_prompt_sha256 = Hash(positive), negative_prompt_sha256 = Hash("NEG"), asset_path = "assets/C8B.png",
+                asset_sha256 = FrozenKeyframeResearchPackage.Hash(png), controls = new { negative_prompt_file = "prompts/negative.txt" } }));
+        }
+    }
+    private static void Check(bool value, string message) => RecoveryTests.Assert(value, message);
+    private static async Task Denied(Func<Task<JsonElement>> action)
+    {
+        try { await action(); } catch (Exception error) when (error is not OutOfMemoryException) { return; }
+        throw new InvalidOperationException("Expected closed research path");
+    }
+}

@@ -30,6 +30,10 @@ jobs:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
     steps:
       - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e . pillow uvicorn
       - uses: actions/setup-dotnet@v6
         with:
           global-json-file: windows/desktop/global.json
@@ -41,5 +45,40 @@ jobs:
         run: |
           dotnet run --no-build --project windows/desktop/tests/PicotooPet.MediaWorker.SmokeTests -c Release -- --independent-three-shot-gate-only
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Public Task Center session to real Core approval/signature and CPU PNG renderer
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP ('keyframe-ci-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $env:KEYFRAME_CI_ROOT = $root
+          $env:KEYFRAME_EPHEMERAL_CI = '1'
+          $env:KEYFRAME_CI_BEARER = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
+          $exe = Join-Path $pwd 'windows/desktop/tests/PicotooPet.MediaWorker.SmokeTests/bin/Release/net10.0-windows10.0.19041.0/PicotooPet.MediaWorker.SmokeTests.exe'
+          & $exe --keyframe-http-entry seed
+          if ($LASTEXITCODE -ne 0) { throw 'KEYFRAME_SEED_FAILED' }
+          $core = $null
+          $comfy = $null
+          try {
+            $core = Start-Process python -ArgumentList @('tests/integration/keyframe_research_http_fixture.py','core','--root',$root) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $root 'core.stderr')
+            $comfy = Start-Process python -ArgumentList @('tests/integration/keyframe_research_http_fixture.py','comfy','--root',$root) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $root 'comfy.stderr')
+            foreach ($port in @(18771,8188)) {
+              $ready = $false
+              for ($i=0; $i -lt 60; $i++) {
+                $socket = [System.Net.Sockets.TcpClient]::new()
+                try { $socket.Connect('127.0.0.1',$port); $ready=$true; break } catch { Start-Sleep -Milliseconds 500 } finally { $socket.Dispose() }
+              }
+              if (-not $ready) { throw 'KEYFRAME_FIXTURE_START_FAILED' }
+            }
+            & $exe --keyframe-http-entry run
+            if ($LASTEXITCODE -ne 0) { throw 'KEYFRAME_PUBLIC_ENTRY_E2E_FAILED' }
+            python tests/integration/keyframe_research_http_fixture.py assert --root $root
+            if ($LASTEXITCODE -ne 0) { throw 'KEYFRAME_CORE_FACTS_FAILED' }
+          } finally {
+            if ($core -and -not $core.HasExited) { Stop-Process -Id $core.Id -Force }
+            if ($comfy -and -not $comfy.HasExited) { Stop-Process -Id $comfy.Id -Force }
+            foreach ($log in @('core.stderr','comfy.stderr')) { if (Test-Path (Join-Path $root $log)) { Get-Content (Join-Path $root $log) } }
+          }
           dotnet run --no-build --project windows/desktop/tests/PicotooPet.MediaWorker.SmokeTests -c Release -- --worker-signing-vectors-only
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

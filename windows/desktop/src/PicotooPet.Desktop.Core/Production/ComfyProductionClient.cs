@@ -57,6 +57,9 @@ public sealed class ComfyProductionClient : IAsyncDisposable
     public Task<JsonObject> GetObjectInfoAsync(CancellationToken cancellationToken = default) =>
         SendJsonAsync(HttpMethod.Get, "object_info", null, cancellationToken);
 
+    public Task<JsonObject> GetQueueAsync(CancellationToken cancellationToken = default) =>
+        SendJsonAsync(HttpMethod.Get, "queue", null, cancellationToken);
+
     /// <summary>向固定 loopback ComfyUI 提交已经过 validator 的 API graph。</summary>
     public async Task<string> SubmitPromptAsync(
         JsonObject prompt,

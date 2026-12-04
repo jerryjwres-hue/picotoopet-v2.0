@@ -8,6 +8,20 @@ namespace PicotooPet.Desktop.Services.ProductionReference;
 
 internal sealed partial class CoreWorkerChallengeClient
 {
+    internal async Task<JsonElement> GetKeyframeResearchAsync(string job, CancellationToken ct)
+    {
+        using var result = await RequestAsync(HttpMethod.Get, KeyframeRoute(job), null, HttpStatusCode.OK, ct).ConfigureAwait(false);
+        return result.RootElement.Clone();
+    }
+
+    internal async Task<JsonElement> RevokeKeyframeResearchAsync(JsonElement receipt, CancellationToken ct)
+    {
+        using var result = await PostAsync(KeyframeRoute(receipt.GetProperty("job_id").GetString()!) + "/revoke",
+            new { request_digest = receipt.GetProperty("request_digest").GetString(), reason = "Owner revoked from existing Task Center" },
+            HttpStatusCode.OK, ct).ConfigureAwait(false);
+        return result.RootElement.Clone();
+    }
+
     internal async Task<JsonElement> RegisterKeyframeResearchAsync(JsonElement request, CancellationToken ct)
     {
         using var result = await PostAsync("api/v1/production/keyframe-research", request, HttpStatusCode.Created, ct).ConfigureAwait(false);
