@@ -38,7 +38,8 @@ def main():
         @app.get("/queue")
         def queue():
             nonlocal queue_count
-            queue_count += 1
+            if (root / "revoke-on-queue.json").exists():
+                queue_count += 1
             if queue_count == 2 and (root / "revoke-on-queue.json").exists():
                 import urllib.request
                 receipt = json.loads((root / "revoke-on-queue.json").read_text(encoding="utf-8"))
