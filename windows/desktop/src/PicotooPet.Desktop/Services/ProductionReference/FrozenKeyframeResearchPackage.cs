@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
+using PicotooPet.Desktop.Core.Production;
 
 namespace PicotooPet.Desktop.Services.ProductionReference;
 
@@ -45,6 +46,7 @@ internal sealed record FrozenKeyframeResearchPackage(string Root, string Sha256,
         var modelHashes = models.RootElement.EnumerateArray().ToDictionary(m => Basename(m.GetProperty("path").GetString()!),
             m => m.GetProperty("sha256").GetString()!, StringComparer.Ordinal);
         var tasks = new List<object>();
+        var promptHashes = new List<object>();
         foreach (var id in TaskIds)
         {
             using var original = JsonDocument.Parse(Entry("tasks/" + id + ".json"));
@@ -55,8 +57,16 @@ internal sealed record FrozenKeyframeResearchPackage(string Root, string Sha256,
             if (task.GetProperty("task_id").GetString() != id || task.GetProperty("seed").GetInt64() != long.Parse(id.Split('_')[1], System.Globalization.CultureInfo.InvariantCulture))
                 throw new InvalidDataException("KEYFRAME_TASK_ID_MISMATCH");
             foreach (var (entry, field) in new[] { ("workflows/" + id + ".json", "workflow_sha256"),
-                (positive, "positive_prompt_sha256"), (negative, "negative_prompt_sha256"), ("assets/" + assetName, "asset_sha256") })
+                ("assets/" + assetName, "asset_sha256") })
                 if (Hash(Entry(entry)) != task.GetProperty(field).GetString()) throw new InvalidDataException("KEYFRAME_INPUT_HASH_MISMATCH");
+            using var graph = JsonDocument.Parse(Entry("workflows/" + id + ".json"));
+            foreach (var (entry, role) in new[] { (positive, "positive_prompt"), (negative, "negative_prompt") })
+            {
+                var measured = KeyframeResearchPromptHash.Measure(Entry(entry));
+                measured.RequireGraph(graph.RootElement, task.GetProperty(role + "_sha256").GetString()!);
+                promptHashes.Add(new { task_id = id, role, path = entry,
+                    raw_sha256 = measured.RawSha256, text_sha256 = measured.TextSha256 });
+            }
             tasks.Add(new { task_id = id, task_type = "gen.keyframe", seed = task.GetProperty("seed").GetInt64(),
                 workflow_sha256 = task.GetProperty("workflow_sha256").GetString(),
                 positive_prompt_sha256 = task.GetProperty("positive_prompt_sha256").GetString(),
@@ -79,6 +89,8 @@ internal sealed record FrozenKeyframeResearchPackage(string Root, string Sha256,
             using var parents = new WorkerKeyNamespace(Path.GetDirectoryName(destination)!);
             WriteNewOrMatch(destination, contents);
         }
+        WriteNewOrMatch(Path.Combine(root, "PROMPT_HASHES.json"), JsonSerializer.SerializeToUtf8Bytes(new {
+            package_sha256 = expectedSha256, normalization = "strict-utf8;CRLF-to-LF-only", prompts = promptHashes }));
         return new(root, expectedSha256, JsonSerializer.SerializeToElement(new {
             experiment_id = experimentId, package_sha256 = expectedSha256, tasks, expires_seconds = 3600 }));
     }

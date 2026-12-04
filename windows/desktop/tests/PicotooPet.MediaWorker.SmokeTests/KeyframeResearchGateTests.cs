@@ -110,7 +110,8 @@ internal static class KeyframeResearchGateTests
                 void Add(string name, string text)
                 { using var writer = new StreamWriter(zip.CreateEntry(name).Open(), new UTF8Encoding(false)); writer.Write(text); }
                 Add("tasks/A_27183.json", JsonSerializer.Serialize(new { task_id = "A_27183", seed = 27183,
-                    workflow_sha256 = Hash(graph), positive_prompt_sha256 = Hash("POS"), negative_prompt_sha256 = Hash("NEG"), asset_sha256 = Hash("CPU-REF") }));
+                    workflow_sha256 = Hash(graph), positive_prompt_sha256 = Hash("POS"), negative_prompt_sha256 = Hash("NEG"), asset_sha256 = Hash("CPU-REF"),
+                    positive_prompt_file = "prompts/positive.txt", controls = new { negative_prompt_file = "prompts/negative.txt" } }));
                 Add("workflows/A_27183.json", graph); Add("assets/C8B.png", "CPU-REF");
                 Add("prompts/positive.txt", "POS"); Add("prompts/negative.txt", "NEG");
                 Add("MODEL_IDENTITIES.json", JsonSerializer.Serialize(new[] { new { path = "qwen.safetensors", sha256 = Hash("CPU-MODEL") } }));

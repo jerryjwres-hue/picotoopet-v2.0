@@ -1,4 +1,5 @@
 using System.IO;
+using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using PicotooPet.Desktop.Services.ProductionReference;
@@ -54,6 +55,30 @@ internal static class KeyframePromptCrlfTests
                 using var receipt = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(package.Root, "PROMPT_HASHES.json")));
                 RecoveryTests.Assert(receipt.RootElement.GetProperty("package_sha256").GetString() == sha,
                     "raw and normalized hash receipt bound to original ZIP");
+                var measured = receipt.RootElement.GetProperty("prompts")[0];
+                RecoveryTests.Assert(measured.GetProperty("raw_sha256").GetString() == FrozenKeyframeResearchPackage.Hash(original)
+                    && measured.GetProperty("text_sha256").GetString() == task.GetProperty("positive_prompt_sha256").GetString(),
+                    "receipt records exact raw bytes and frozen text hash");
+                // A different archive hash is not sufficient to authorize changed prompt
+                // content against the same frozen task/graph declaration.
+                foreach (var mutation in new[] { text + " ", text.Replace("\t", " ", StringComparison.Ordinal),
+                    text.Replace("retain", "CHANGE", StringComparison.Ordinal), text.Replace("\n", "\r", StringComparison.Ordinal) })
+                {
+                    var altered = Path.Combine(root, "altered.zip");
+                    File.Copy(zip, altered, true);
+                    using (var archive = ZipFile.Open(altered, ZipArchiveMode.Update))
+                    {
+                        archive.GetEntry("prompts/A.txt")!.Delete();
+                        using var writer = new StreamWriter(archive.CreateEntry("prompts/A.txt").Open(), new UTF8Encoding(false));
+                        writer.Write(mutation);
+                    }
+                    var changedSha = FrozenKeyframeResearchPackage.Hash(File.ReadAllBytes(altered));
+                    await Denied(() => FrozenKeyframeResearchPackage.ImportAsync(altered, Path.Combine(root, "cache"), changedSha,
+                        FrozenKeyframeResearchPackage.C8BExperiment, CancellationToken.None));
+                }
+                File.WriteAllText(Path.Combine(package.Root, "PROMPT_HASHES.json"), "{}");
+                await Denied(() => FrozenKeyframeResearchPackage.ImportAsync(zip, Path.Combine(root, "cache"), sha,
+                    FrozenKeyframeResearchPackage.C8BExperiment, CancellationToken.None));
             }
             finally { Directory.Delete(root, true); }
         }

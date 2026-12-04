@@ -1,6 +1,4 @@
 using System.IO;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 namespace PicotooPet.Desktop.Core.Production;
@@ -55,7 +53,7 @@ public static class KeyframeResearchGraphBindings
             }
         }
         var expected = task.GetProperty("model_sha256").EnumerateObject().Select(m => m.Name).ToHashSet(StringComparer.Ordinal);
-        string Hash(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+        string Hash(string value) => KeyframeResearchPromptHash.Measure(value).TextSha256;
         if (!models.SetEquals(expected) || samplers != 1 || outputs != 1 || prompts.Count != 2
             || !prompts.Any(p => Hash(p) == task.GetProperty("positive_prompt_sha256").GetString())
             || !prompts.Any(p => Hash(p) == task.GetProperty("negative_prompt_sha256").GetString())) throw Invalid();

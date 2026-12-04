@@ -17,7 +17,8 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - run: python -m pip install -e . pytest pytest-asyncio pytest-cov PyYAML jsonschema pillow
+      # Preserve #641's working telemetry API; 1.46 breaks FastAPI's logger call.
+      - run: python -m pip install -e . pytest pytest-asyncio pytest-cov PyYAML jsonschema pillow opentelemetry-api==1.45.3
       - name: Full repository Python suite on disposable CPU-only runner
         run: python -m pytest -q
   core-admission:
@@ -28,7 +29,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - run: python -m pip install -e . pytest
+      - run: python -m pip install -e . pytest opentelemetry-api==1.45.3
       - name: Real SQLite and Ed25519; no GPU, Comfy or user data
         run: python -m pytest tests/production/test_keyframe_research.py -q
       - name: Existing signed video admission and attempt regressions
@@ -44,7 +45,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - run: python -m pip install -e . pillow uvicorn
+      - run: python -m pip install -e . pillow uvicorn opentelemetry-api==1.45.3
       - uses: actions/setup-dotnet@v6
         with:
           global-json-file: windows/desktop/global.json
