@@ -50,7 +50,8 @@ class KeyframeResearchTask(BaseModel):
     workflow_sha256: Sha
     positive_prompt_sha256: Sha
     negative_prompt_sha256: Sha
-    assets: tuple[FrozenResearchAsset, ...] = Field(min_length=1, max_length=3)
+    # This pilot intentionally has one approved C8B identity reference, no scene/prop.
+    assets: tuple[FrozenResearchAsset, ...] = Field(min_length=1, max_length=1)
     model_sha256: dict[Name, Sha] = Field(min_length=1, max_length=8)
 
     @model_validator(mode="after")

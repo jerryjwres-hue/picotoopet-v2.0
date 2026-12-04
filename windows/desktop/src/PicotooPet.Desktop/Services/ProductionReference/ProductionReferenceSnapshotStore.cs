@@ -103,7 +103,8 @@ internal sealed class ProductionReferenceSnapshotStore
         var extension = Path.GetExtension(reference.InputRelativePath);
         if (extension is not (".png" or ".jpg" or ".jpeg" or ".webp"))
             throw new ProductionWorkerException("I2V_REFERENCE_FORMAT_INVALID");
-        return $"PicotooPet/references/{reference.Sha256}/worker-{ProductionSubmissionJournal.Hash(planDigest + "\n" + reference.ProductionTaskId)}{extension}";
+        var category = reference.RightsScope == "research.keyframe.v1" ? "research/references" : "references";
+        return $"PicotooPet/{category}/{reference.Sha256}/worker-{ProductionSubmissionJournal.Hash(planDigest + "\n" + reference.ProductionTaskId)}{extension}";
     }
 
     public void RequireInputRoot(string? inputRoot)
@@ -139,6 +140,18 @@ internal sealed class ProductionReferenceSnapshotStore
             || !IsDigest(planDigest) || !IsDigest(vendorIntentDigest))
             throw new ProductionWorkerException("LTX_SNAPSHOT_IDENTITY_INVALID");
         return PrepareReferenceAsync(reference, planDigest, vendorIntentDigest, approvals, journal, ct);
+    }
+
+    internal Task<DurableReferenceSnapshot> PrepareKeyframeResearchAsync(ProductionReferenceAssetV11Record reference,
+        string planDigest, string workflowSha256, ITrustedReferenceApprovalSource approvals,
+        ProductionSubmissionJournal journal, ProductionSubmissionJournal.GpuLease gpu, CancellationToken ct)
+    {
+        gpu.RequireOwnedBy(journal);
+        if (reference.SchemaVersion != "reference_asset.v1" || reference.RightsScope != "research.keyframe.v1"
+            || !reference.InputRelativePath.StartsWith("assets/", StringComparison.Ordinal)
+            || !IsDigest(planDigest) || !IsDigest(workflowSha256))
+            throw new ProductionWorkerException("KEYFRAME_SNAPSHOT_IDENTITY_INVALID");
+        return PrepareReferenceAsync(reference, planDigest, workflowSha256, approvals, journal, ct);
     }
 
     private static bool IsDigest(string digest) =>
