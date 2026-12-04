@@ -36,10 +36,14 @@ jobs:
         run: python -m pytest tests/production/test_ltx_signed_admission.py tests/production/test_operator_trusted_host_pilot.py tests/production/test_v11_paired_worker_nonce.py tests/production/test_production_attempt_reservation.py -q
   windows-gate:
     runs-on: windows-2025
+    strategy:
+      matrix:
+        prompt-newlines: [CRLF, LF]
     timeout-minutes: 20
     env:
       CI: 'true'
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      KEYFRAME_CI_PROMPT_NEWLINES: ${{ matrix.prompt-newlines }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6

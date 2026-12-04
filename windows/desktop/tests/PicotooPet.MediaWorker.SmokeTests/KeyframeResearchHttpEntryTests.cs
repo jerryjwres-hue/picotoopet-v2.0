@@ -32,7 +32,7 @@ internal static class KeyframeResearchHttpEntryTests
             if (mode == "seed") WorkerLocalPairing.Bind(executor, identity.Fingerprint);
             File.WriteAllBytes(Path.Combine(root, "identity-public.json"), JsonSerializer.SerializeToUtf8Bytes(new {
                 key_id = identity.KeyId, executor_id = executor, public_key_hex = identity.PublicKeyHex, fingerprint = identity.Fingerprint }));
-            MakePackage(root);
+            MakePackage(root, Environment.GetEnvironmentVariable("KEYFRAME_CI_PROMPT_NEWLINES") != "LF");
             var config = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ComfyUI");
             Directory.CreateDirectory(config);
             File.WriteAllBytes(Path.Combine(config, "config.json"), JsonSerializer.SerializeToUtf8Bytes(new { basePath = Path.Combine(root, "comfy") }));

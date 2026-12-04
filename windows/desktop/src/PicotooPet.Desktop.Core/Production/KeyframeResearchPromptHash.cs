@@ -1,3 +1,4 @@
+using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -28,4 +29,3 @@ public sealed record KeyframeResearchPromptHash(string RawSha256, string TextSha
             throw new InvalidDataException("KEYFRAME_PROMPT_BINDING_MISMATCH");
     }
 }
-using System.IO;
