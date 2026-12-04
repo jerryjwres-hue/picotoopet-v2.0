@@ -73,7 +73,8 @@ internal sealed partial class CoreWorkerChallengeClient
         string fingerprint, DurableReferenceSnapshot snapshot, ProtectedWorkerSigningKey.ResearchFilePins files,
         ProductionSubmissionJournal journal, ProductionSubmissionJournal.GpuLease gpu,
         Func<JsonElement, CancellationToken, Task<string>> submit,
-        Func<string, CancellationToken, Task<string>> collectOriginalPngSha256, CancellationToken ct)
+        Func<string, CancellationToken, Task<string>> collectOriginalPngSha256, CancellationToken ct,
+        Func<CancellationToken, Task>? beforePrepost = null)
     {
         gpu.RequireOwnedBy(journal);
         files.RequireLive();
@@ -114,6 +115,9 @@ internal sealed partial class CoreWorkerChallengeClient
         journal.Save(marker with { Phase = "Claimed" });
         async Task<JsonElement> Recheck(CancellationToken token)
         {
+            // Finish potentially slow local readiness IO BEFORE the final live
+            // authorization check. Nothing may await /queue after this receipt.
+            if (beforePrepost is not null) await beforePrepost(token).ConfigureAwait(false);
             files.RequireLive();
             await snapshot.RecheckForWitnessAsync(token).ConfigureAwait(false);
             using var result = await PostAsync(KeyframeRoute(job) + "/prepost",

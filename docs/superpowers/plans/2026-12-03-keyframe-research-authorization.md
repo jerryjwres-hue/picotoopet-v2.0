@@ -23,7 +23,7 @@ do not replace the live gate or create a parallel authorization store.
   pre-POST recheck and completion in existing production facts; run Core negatives.
 - [x] Add existing Windows Journal/GPU gate integration with fake-submit tests;
   verify it never changes LTX permit and fails closed on uncertainty.
-- [ ] Add authenticated routes and regression coverage; review once, fix findings,
+- [x] Add authenticated routes and regression coverage; review once, fix findings,
   and leave a Draft PR with CI evidence, no deployment or install permission.
 
 ## Review focus

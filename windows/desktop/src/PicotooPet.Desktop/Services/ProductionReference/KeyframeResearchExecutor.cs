@@ -73,11 +73,8 @@ internal static class KeyframeResearchExecutor
             using var snapshot = await core.PrepareKeyframeResearchSnapshotAsync(scope, input, journal, gpu, ct).ConfigureAwait(false);
             using var pins = await ProtectedWorkerSigningKey.PrepareKeyframeResearchFilesAsync(frozen, package.Sha256,
                 package.ZipPath, paths, input, ct).ConfigureAwait(false);
-            async Task<string> Submit(JsonElement verified, CancellationToken token)
-            {
-                await RequireIdle(token).ConfigureAwait(false);
-                return await comfy.SubmitPromptAsync(JsonNode.Parse(verified.GetRawText())!.AsObject(), token).ConfigureAwait(false);
-            }
+            Task<string> Submit(JsonElement verified, CancellationToken token) =>
+                comfy.SubmitPromptAsync(JsonNode.Parse(verified.GetRawText())!.AsObject(), token);
             async Task<string> Collect(string prompt, CancellationToken token)
             {
                 var deadline = DateTimeOffset.UtcNow.AddMinutes(20);
@@ -92,7 +89,7 @@ internal static class KeyframeResearchExecutor
                 throw new TimeoutException("KEYFRAME_RENDER_OUTCOME_UNCERTAIN");
             }
             await core.ExecuteKeyframeResearchTaskAsync(scope, keyRoot, executor, fingerprint, snapshot, pins,
-                journal, gpu, Submit, Collect, ct).ConfigureAwait(false);
+                journal, gpu, Submit, Collect, ct, RequireIdle).ConfigureAwait(false);
         }
     }
 }
