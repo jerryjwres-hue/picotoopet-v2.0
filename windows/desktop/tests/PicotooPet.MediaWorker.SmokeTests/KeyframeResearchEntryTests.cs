@@ -24,6 +24,19 @@ internal static class KeyframeResearchEntryTests
                     "Task Center must expose actual import/status/execute/revoke controls");
                 RecoveryTests.Assert(page.FindName("ResearchStatus") is System.Windows.Controls.TextBlock,
                     "Task Center must show Core receipt and research result location");
+                var revoke = actions!.Children.OfType<System.Windows.Controls.Button>()
+                    .Single(button => (string)button.Content == "撤销执行授权");
+                var availableDuringAction = false;
+                Func<Task<System.Text.Json.JsonElement>> action = () =>
+                {
+                    availableDuringAction = revoke.IsEnabled;
+                    return Task.FromResult(System.Text.Json.JsonSerializer.SerializeToElement(new {
+                        status = "NeedsHuman", approval_status = "Approved", approval_id = "synthetic-ui-only", tasks = Array.Empty<object>() }));
+                };
+                var operation = (Task)page.GetType().GetMethod("ResearchActionAsync",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(page, [action])!;
+                operation.GetAwaiter().GetResult();
+                RecoveryTests.Assert(availableDuringAction, "revocation must remain reachable during execution");
             }
             catch (Exception error) { failure = error; }
         });
