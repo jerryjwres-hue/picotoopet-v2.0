@@ -76,6 +76,27 @@ internal static class KeyframePromptCrlfTests
                     await Denied(() => FrozenKeyframeResearchPackage.ImportAsync(altered, Path.Combine(root, "cache"), changedSha,
                         FrozenKeyframeResearchPackage.C8BExperiment, CancellationToken.None));
                 }
+                foreach (var invalidBytes in new[] { new byte[] { 0xc3, 0x28 }, Encoding.Unicode.GetBytes(text),
+                    Encoding.UTF8.GetPreamble().Concat(original).ToArray() })
+                {
+                    var altered = Path.Combine(root, "invalid-encoding.zip");
+                    File.Copy(zip, altered, true);
+                    using (var archive = ZipFile.Open(altered, ZipArchiveMode.Update))
+                    {
+                        archive.GetEntry("prompts/A.txt")!.Delete();
+                        using var stream = archive.CreateEntry("prompts/A.txt").Open();
+                        stream.Write(invalidBytes);
+                    }
+                    var changedSha = FrozenKeyframeResearchPackage.Hash(File.ReadAllBytes(altered));
+                    await Denied(() => FrozenKeyframeResearchPackage.ImportAsync(altered, Path.Combine(root, "cache"), changedSha,
+                        FrozenKeyframeResearchPackage.C8BExperiment, CancellationToken.None));
+                }
+                try
+                {
+                    PicotooPet.Desktop.Core.Production.KeyframeResearchPromptHash.Measure("\uD800");
+                    throw new InvalidOperationException("Unpaired surrogate was accepted");
+                }
+                catch (EncoderFallbackException) { }
                 File.WriteAllText(Path.Combine(package.Root, "PROMPT_HASHES.json"), "{}");
                 await Denied(() => FrozenKeyframeResearchPackage.ImportAsync(zip, Path.Combine(root, "cache"), sha,
                     FrozenKeyframeResearchPackage.C8BExperiment, CancellationToken.None));
