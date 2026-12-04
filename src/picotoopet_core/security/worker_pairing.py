@@ -220,11 +220,13 @@ class PairedWorkerTrust:
                 raise ValueError("PRODUCTION_V11_CHALLENGE_SCOPE_INVALID") from error
             # 01. The default remains Wan v1.1. Only the dedicated LTX
             #     service explicitly requests v1.2; no HTTP-supplied selector.
-            if (plan_schema_version not in ("1.1", "1.2")
+            if (plan_schema_version not in ("1.1", "1.2", "research.keyframe.plan.v1")
                 or not isinstance(raw_plan, dict)
                 or raw_plan.get("schema_version") != plan_schema_version
                 or (plan_schema_version == "1.2" and raw_plan.get("production_profile")
-                    != "production.ltx.desktop.local.v1")):
+                    != "production.ltx.desktop.local.v1")
+                or (plan_schema_version == "research.keyframe.plan.v1"
+                    and raw_plan.get("production_profile") != "research.keyframe.v1")):
                 raise ValueError("PRODUCTION_V11_CHALLENGE_SCOPE_INVALID")
             canonical = json.dumps(
                 raw_plan, sort_keys=True, separators=(",", ":"), ensure_ascii=False

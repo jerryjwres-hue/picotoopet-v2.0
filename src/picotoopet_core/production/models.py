@@ -19,6 +19,7 @@ class ProductionProfile(StrEnum):
     COMFYUI_V1 = "production.comfyui.v1"
     # LTX frozen jobs are held until their own signed execution path exists.
     LTX_DESKTOP_LOCAL_V1 = "production.ltx.desktop.local.v1"
+    KEYFRAME_RESEARCH_V1 = "research.keyframe.v1"
 
 
 class ProductionJobStatus(StrEnum):
