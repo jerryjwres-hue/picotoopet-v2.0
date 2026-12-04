@@ -149,7 +149,8 @@ internal static class KeyframeResearchGateTests
     {
         var failed = false;
         try { await operation(); }
-        catch (Exception e) when (e is ProductionWorkerException or IOException or InvalidOperationException) { failed = true; }
+        catch (Exception e) when (e is ProductionWorkerException or IOException or InvalidDataException
+            or UnauthorizedAccessException or InvalidOperationException) { failed = true; }
         RecoveryTests.Assert(failed, "unsafe research submission must fail closed");
     }
 }
