@@ -20,6 +20,8 @@ jobs:
       - run: python -m pip install -e . pytest
       - name: Real SQLite and Ed25519; no GPU, Comfy or user data
         run: python -m pytest tests/production/test_keyframe_research.py -q
+      - name: Existing signed video admission and attempt regressions
+        run: python -m pytest tests/production/test_ltx_signed_admission.py tests/production/test_operator_trusted_host_pilot.py tests/production/test_v11_paired_worker_nonce.py tests/production/test_production_attempt_reservation.py -q
   windows-gate:
     runs-on: windows-2025
     timeout-minutes: 20
@@ -34,3 +36,10 @@ jobs:
       - run: dotnet build windows/desktop/tests/PicotooPet.MediaWorker.SmokeTests -c Release --warnaserror
       - name: Shared GPU lock and Journal; fake callbacks only, no renderer
         run: dotnet run --no-build --project windows/desktop/tests/PicotooPet.MediaWorker.SmokeTests -c Release -- --keyframe-research-only
+      - name: Existing independent gate and signature-domain regressions
+        shell: pwsh
+        run: |
+          dotnet run --no-build --project windows/desktop/tests/PicotooPet.MediaWorker.SmokeTests -c Release -- --independent-three-shot-gate-only
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --no-build --project windows/desktop/tests/PicotooPet.MediaWorker.SmokeTests -c Release -- --worker-signing-vectors-only
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
