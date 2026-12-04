@@ -1,0 +1,170 @@
+"""CPU-only admission tests; no renderer, network provider or real user assets."""
+import hashlib
+import importlib.util
+import json
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from picotoopet_core.approvals.service import ApprovalService
+from picotoopet_core.db.database import Database
+from picotoopet_core.handoffs.approvals import HandoffApprovalService
+from picotoopet_core.queue.repository import QueueRepository
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+@pytest.fixture
+def env(tmp_path):
+    name = "picotoopet_core.production.keyframe_research"
+    assert importlib.util.find_spec(name) is not None, "Missing bounded keyframe research admission"
+    module = __import__(name, fromlist=["KeyframeResearchService"])
+    db = Database(tmp_path / "core.sqlite3")
+    db.open()
+    db.apply_migrations()
+    approval = HandoffApprovalService(db, QueueRepository(db))
+    private = Ed25519PrivateKey.generate()
+    public = private.public_key().public_bytes_raw().hex()
+    key_id = "wk-" + hashlib.sha256(bytes.fromhex(public)).hexdigest()[:40]
+    db.execute(
+        "INSERT INTO production_worker_keys(key_id,executor_id,public_key_hex,key_fingerprint,"
+        "registered_by,operator_receipt_sha256,enrolled_at,trust_model) VALUES(?,?,?,?,?,?,?,?)",
+        (key_id, "test-worker", public, hashlib.sha256(bytes.fromhex(public)).hexdigest(),
+         "CPU-fixture", "a" * 64, datetime.now(UTC).isoformat(), "OPERATOR_TRUSTED_PRIVATE_HOST_V1"),
+    )
+    request = module.KeyframeResearchRequest(
+        experiment_id="synthetic-style-pilot", package_sha256="b" * 64,
+        tasks=[{"task_id": f"{arm}_{seed}", "seed": seed, "workflow_sha256": digest([arm, seed]),
+                "positive_prompt_sha256": digest(arm), "negative_prompt_sha256": digest("negative"),
+                "assets": [{"name": "C8B.png", "sha256": "c" * 64, "bytes": 123}],
+                "model_sha256": {"qwen.safetensors": "d" * 64}}
+               for seed in (27183, 59321) for arm in ("A", "B")],
+    )
+    service = module.KeyframeResearchService(db, approval)
+    yield module, db, service, approval, request, private, key_id
+    db.close()
+
+
+def registered(env, approve=True):
+    _, db, service, approvals, request, *_ = env
+    receipt = service.register(request)
+    if approve:
+        approvals.decide_for_control_center(
+            approval_id=receipt["approval_id"], decision="approve",
+            request_digest=receipt["request_digest"], idempotency_key="CPU-owner-decision",
+            resolved_by="owner", reason="CPU-only exact task scope",
+        )
+    return receipt
+
+
+def witness(env, receipt, *, mutation=None):
+    module, _, service, _, _, private, key_id = env
+    challenge = service.challenge(receipt["job_id"], key_id, "test-worker", receipt["plan_digest"])
+    task = challenge["task"]
+    ref = task["assets"][0]
+    raw = dict(
+        worker_key_id=key_id, executor_id="test-worker", production_job_id=receipt["job_id"],
+        plan_digest=receipt["plan_digest"], issued_at=challenge["issued_at"],
+        expires_at=challenge["expires_at"], nonce=challenge["nonce"],
+        worker_executable_sha256="e" * 64, journal_digest="f" * 64,
+        journal_generation=0, journal_state="NO_PRIOR_POST", signature="1" * 128,
+        task_id=task["task_id"], task_digest=challenge["task_digest"],
+        package_sha256=receipt["package_sha256"],
+        references=[dict(production_task_id=challenge["production_task_id"], shot_id=task["task_id"],
+            asset_id=ref["name"], approval_id=receipt["approval_id"],
+            approval_request_digest=receipt["request_digest"], source_sha256=ref["sha256"],
+            source_bytes=ref["bytes"], source_relative_path="assets/C8B.png",
+            snapshot_sha256=ref["sha256"], snapshot_bytes=ref["bytes"],
+            snapshot_receipt_sha256="9" * 64, graph_digest=task["workflow_sha256"],
+            snapshot_relative_path="PicotooPet/research/C8B.png")],
+    )
+    if mutation:
+        mutation(raw)
+    item = module.KeyframeResearchWitness(**raw)
+    return item.model_copy(update={"signature": private.sign(item.signed_payload()).hex()})
+
+
+def test_four_claims_only_and_no_production_asset_registration(env):
+    _, db, service, *_ = env
+    receipt = registered(env)
+    for _ in range(4):
+        proof = witness(env, receipt)
+        claim = service.claim(receipt["job_id"], proof)
+        assert claim["output_relative_path"].startswith("research/keyframes/")
+        assert service.recheck(receipt["job_id"], proof.task_id, "test-worker", claim["lease_token"])
+        service.finish(receipt["job_id"], proof.task_id, "test-worker", claim["lease_token"],
+                       success=True, output_sha256="8" * 64)
+    with pytest.raises(ValueError):
+        witness(env, receipt)
+    assert db.fetchone("SELECT count(*) FROM production_attempts")[0] == 4
+    assert db.fetchone("SELECT count(*) FROM production_packages")[0] == 0
+    assert service.register(env[4])["job_id"] == receipt["job_id"]
+
+
+@pytest.mark.parametrize("fault", ["package", "task", "workflow", "asset", "signature", "uncertain"])
+def test_tampered_signed_scope_is_denied_without_consumption(env, fault):
+    _, db, service, *_ = env
+    receipt = registered(env)
+    def change(raw):
+        if fault == "package": raw["package_sha256"] = "0" * 64
+        if fault == "task": raw["task_id"] = "B_59321"
+        if fault == "workflow": raw["references"][0]["graph_digest"] = "0" * 64
+        if fault == "asset": raw["references"][0]["snapshot_sha256"] = "0" * 64
+        if fault == "uncertain": raw["journal_state"] = "UNCERTAIN"
+    proof = witness(env, receipt, mutation=change)
+    if fault == "signature": proof = proof.model_copy(update={"signature": "2" * 128})
+    with pytest.raises(ValueError): service.claim(receipt["job_id"], proof)
+    assert db.fetchone("SELECT count(*) FROM production_attempts")[0] == 0
+    assert db.fetchone("SELECT count(*) FROM production_worker_challenges WHERE consumed_at IS NOT NULL")[0] == 0
+
+
+def test_replay_and_inflight_claim_cannot_add_attempts(env):
+    _, db, service, *_ = env
+    receipt = registered(env)
+    proof = witness(env, receipt)
+    service.claim(receipt["job_id"], proof)
+    with pytest.raises(ValueError): service.claim(receipt["job_id"], proof)
+    with pytest.raises(ValueError): witness(env, receipt)
+    assert db.fetchone("SELECT count(*) FROM production_attempts")[0] == 1
+
+
+@pytest.mark.parametrize("reason", ["missing_approval", "expired", "revoked", "key_revoked"])
+def test_current_authority_required(env, reason):
+    _, db, service, *_ = env
+    receipt = registered(env, approve=reason != "missing_approval")
+    if reason == "expired":
+        db.execute("UPDATE approvals SET expires_at=?", ((datetime.now(UTC)-timedelta(seconds=1)).isoformat(),))
+    if reason == "revoked": service.revoke(receipt["job_id"], receipt["request_digest"], "Owner revoked")
+    if reason == "key_revoked": db.execute("UPDATE production_worker_keys SET revoked_at=?", (datetime.now(UTC).isoformat(),))
+    with pytest.raises(ValueError): witness(env, receipt)
+    assert db.fetchone("SELECT count(*) FROM production_attempts")[0] == 0
+
+
+@pytest.mark.parametrize("reason", ["failure", "revoked", "expired_lease", "scope_changed"])
+def test_post_reservation_changes_stop_all_remaining_tasks(env, reason):
+    _, db, service, *_ = env
+    receipt = registered(env)
+    proof = witness(env, receipt)
+    claim = service.claim(receipt["job_id"], proof)
+    if reason == "failure":
+        service.finish(receipt["job_id"], proof.task_id, "test-worker", claim["lease_token"], success=False)
+    if reason == "revoked": service.revoke(receipt["job_id"], receipt["request_digest"], "Owner revoked")
+    if reason == "expired_lease":
+        db.execute("UPDATE production_jobs SET lease_expires_at=?", ((datetime.now(UTC)-timedelta(seconds=1)).isoformat(),))
+    if reason == "scope_changed": db.execute("UPDATE production_jobs SET plan_digest=?", ("0"*64,))
+    with pytest.raises(ValueError): service.recheck(receipt["job_id"], proof.task_id, "test-worker", claim["lease_token"])
+    with pytest.raises(ValueError): witness(env, receipt)
+    assert db.fetchone("SELECT count(*) FROM production_attempts")[0] == 1
+
+
+def test_extra_or_duplicate_tasks_and_changed_registration_are_denied(env):
+    module, _, service, _, request, *_ = env
+    registered(env)
+    for tasks in (list(request.tasks)+[request.tasks[0]], [request.tasks[0]]*4):
+        with pytest.raises(ValueError): module.KeyframeResearchRequest(**{**request.model_dump(), "tasks": tasks})
+    changed = request.model_dump()
+    changed["tasks"][0]["positive_prompt_sha256"] = "0" * 64
+    with pytest.raises(ValueError): service.register(module.KeyframeResearchRequest(**changed))

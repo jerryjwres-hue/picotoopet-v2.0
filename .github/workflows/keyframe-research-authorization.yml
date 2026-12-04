@@ -1,0 +1,22 @@
+name: Keyframe Research Authorization CPU Only
+on:
+  push:
+    branches: [feat/keyframe-research-gpu-authorization]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: keyframe-research-auth-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  core-admission:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e . pytest
+      - name: Real SQLite and Ed25519; no GPU, Comfy or user data
+        run: python -m pytest tests/production/test_keyframe_research.py -q
