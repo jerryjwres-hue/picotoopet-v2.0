@@ -17,11 +17,27 @@ public static class KeyframeResearchSubmissionGate
         Func<CancellationToken, Task<string>> submit, Func<string, CancellationToken, Task> commit,
         CancellationToken ct = default)
     {
+        using var gpu = journal.AcquireGpu();
+        await SubmitOnceUnderLockAsync(journal, gpu, jobId, taskId, planDigest, taskDigest,
+            workflowSha256, packageSha256, () => { }, recheck, submit, commit, ct).ConfigureAwait(false);
+    }
+
+    public static async Task SubmitOnceUnderLockAsync(ProductionSubmissionJournal journal,
+        ProductionSubmissionJournal.GpuLease gpu, string jobId, string taskId, string planDigest,
+        string taskDigest, string workflowSha256, string packageSha256, Action requirePinnedInputs,
+        Func<CancellationToken, Task<JsonElement>> recheck, Func<CancellationToken, Task<string>> submit,
+        Func<string, CancellationToken, Task> commit, CancellationToken ct = default)
+    {
+        gpu.RequireOwnedBy(journal);
         if (string.IsNullOrWhiteSpace(jobId) || jobId.Length > 160 || !Name(taskId)
             || !Sha(planDigest) || !Sha(taskDigest) || !Sha(workflowSha256) || !Sha(packageSha256))
             throw new ProductionWorkerException("KEYFRAME_SUBMISSION_SCOPE_INVALID");
-        using var gpu = journal.AcquireGpu();
-        if (journal.Pending().Count != 0 || journal.Read(jobId, taskId) is not null)
+        var prior = journal.Read(jobId, taskId);
+        var pending = journal.Pending();
+        var claimed = prior is { IsKeyframeResearch: true, Phase: "Claimed", PromptId: null }
+            && prior.PlanDigest == planDigest && prior.GraphDigest == workflowSha256;
+        if ((!claimed && (pending.Count != 0 || prior is not null))
+            || (claimed && (pending.Count != 1 || pending[0] != prior)))
             throw new ProductionWorkerException("KEYFRAME_PRIOR_ATTEMPT_UNCERTAIN");
         void Validate(JsonElement receipt)
         {
@@ -37,12 +53,14 @@ public static class KeyframeResearchSubmissionGate
                     DateTimeStyles.None, out var expires) || expires.Offset != TimeSpan.Zero || expires <= DateTimeOffset.UtcNow)
                 throw Invalid();
         }
+        requirePinnedInputs();
         Validate(await recheck(ct).ConfigureAwait(false));
         var intent = new ProductionSubmission(jobId, taskId, planDigest, workflowSha256,
             "Prepared", null, Renderer: ProductionSubmission.KeyframeResearchRenderer);
         journal.Save(intent);
         // Revocation/expiry after reservation is checked again, immediately before POST.
         Validate(await recheck(ct).ConfigureAwait(false));
+        requirePinnedInputs();
         ct.ThrowIfCancellationRequested();
         gpu.RequireOwnedBy(journal);
         journal.Save(intent with { Phase = "Submitting" });

@@ -94,6 +94,7 @@ def test_four_claims_only_and_no_production_asset_registration(env):
     for _ in range(4):
         proof = witness(env, receipt)
         claim = service.claim(receipt["job_id"], proof)
+        assert datetime.fromisoformat(claim["lease_expires_at"]) > datetime.now(UTC) + timedelta(seconds=60)
         assert claim["output_relative_path"].startswith("research/keyframes/")
         assert service.recheck(receipt["job_id"], proof.task_id, "test-worker", claim["lease_token"])
         service.finish(receipt["job_id"], proof.task_id, "test-worker", claim["lease_token"],
@@ -103,6 +104,17 @@ def test_four_claims_only_and_no_production_asset_registration(env):
     assert db.fetchone("SELECT count(*) FROM production_attempts")[0] == 4
     assert db.fetchone("SELECT count(*) FROM production_packages")[0] == 0
     assert service.register(env[4])["job_id"] == receipt["job_id"]
+
+
+def test_reference_scope_is_live_and_not_itself_an_execution_grant(env):
+    _, db, service, *_ = env
+    receipt = registered(env)
+    scope = service.reference_check(receipt["job_id"], "A_27183", receipt["plan_digest"])
+    assert scope["task"]["task_id"] == "A_27183"
+    assert "lease_token" not in scope
+    assert db.fetchone("SELECT count(*) FROM production_attempts")[0] == 0
+    service.revoke(receipt["job_id"], receipt["request_digest"], "Owner revoked")
+    with pytest.raises(ValueError): service.reference_check(receipt["job_id"], "A_27183", receipt["plan_digest"])
 
 
 @pytest.mark.parametrize("fault", ["package", "task", "workflow", "asset", "signature", "uncertain"])

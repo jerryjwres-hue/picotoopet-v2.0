@@ -148,10 +148,10 @@ public sealed class ProductionSubmissionJournal
         // 03. LTX uses an explicitly tagged generation ID, never a Comfy
         //     prompt. Preserve asset identity once the upload is acknowledged.
         if (s.Renderer is not (null or ProductionSubmission.LtxRenderer or ProductionSubmission.KeyframeResearchRenderer)
-            || (s.IsKeyframeResearch && (s.Phase is not ("Prepared" or "Submitting" or "Submitted" or "Settled")
+            || (s.IsKeyframeResearch && (s.Phase is not ("Claiming" or "Claimed" or "Prepared" or "Submitting" or "Submitted" or "Settled")
                 || s.FailureCode is not null || s.PreviousPromptId is not null || s.PreviousTaskUpdatedAtUtc is not null))
             || (!s.IsLtx && s.VendorStartFrameAssetId is not null)
-            || (!s.IsLtx && s.Phase is ("Claiming" or "Claimed"))
+            || (!s.IsLtx && !s.IsKeyframeResearch && s.Phase is ("Claiming" or "Claimed"))
             || (s.IsLtx && (s.Phase is not ("Claiming" or "Claimed" or "Submitting" or "Submitted" or "Settled")
                 || (s.Phase is ("Claiming" or "Claimed") && (s.PromptId is not null || s.VendorStartFrameAssetId is not null))
                 || s.FailureCode is not null || s.PreviousPromptId is not null

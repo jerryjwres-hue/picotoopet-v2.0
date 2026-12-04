@@ -255,7 +255,8 @@ class KeyframeResearchService:
                 raise ValueError("KEYFRAME_EXECUTOR_BUSY")
             PairedWorkerTrust(self.database).verify_locked(db, witness, redeem=True)
             now = datetime.now(UTC)
-            expires = min(now + timedelta(seconds=60), datetime.fromisoformat(approval["expires_at"]))
+            # Keep the entire explicit approval window; never renew its authority.
+            expires = datetime.fromisoformat(approval["expires_at"])
             token = secrets.token_urlsafe(32)
             db.execute("UPDATE production_jobs SET status='Rendering',lease_executor_id=?,"
                        "lease_token_digest=?,lease_expires_at=?,updated_at=? WHERE production_job_id=?",
@@ -275,6 +276,25 @@ class KeyframeResearchService:
                     "plan_digest": row["plan_digest"], "lease_token": token,
                     "lease_expires_at": expires.isoformat(), "output_relative_path":
                     f"research/keyframes/{request.package_sha256}/{spec.task_id}.png"}
+
+    def reference_check(self, job_id, task_id, plan_digest):
+        """Live scope for the same-EXE authenticated snapshot approval adapter."""
+        with self.database.transaction() as db:
+            row, plan, request, approval, tasks = self._load(db, job_id)
+            if row["plan_digest"] != plan_digest:
+                raise ValueError("KEYFRAME_PLAN_DIGEST_MISMATCH")
+            pair = next(((t, s) for t, s in zip(tasks, request.tasks, strict=True)
+                         if s.task_id == task_id), None)
+            if pair is None or pair[0]["status"] not in {"Pending", "Running"}:
+                raise ValueError("KEYFRAME_TASK_NOT_EXECUTABLE")
+            task, spec = pair
+            return {"job_id": job_id, "task_id": task_id, "plan_digest": plan_digest,
+                    "package_sha256": request.package_sha256,
+                    "production_task_id": task["production_task_id"],
+                    "approval_id": approval["approval_id"],
+                    "approval_request_digest": plan["approval_request_digest"],
+                    "task": spec.model_dump(mode="json"),
+                    "task_digest": _digest(spec.model_dump(mode="json"))}
 
     def _lease(self, db, job_id, task_id, executor_id, token):
         row, plan, request, _, tasks = self._load(db, job_id)

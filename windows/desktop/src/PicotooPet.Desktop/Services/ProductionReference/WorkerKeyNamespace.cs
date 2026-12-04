@@ -19,12 +19,13 @@ internal sealed class WorkerKeyNamespace : IDisposable
         catch { Dispose(); throw; }
     }
     internal static FileStream ReadKey(string path) => new(Open(path, false), FileAccess.Read);
-    private static SafeFileHandle Open(string path, bool directory)
+    internal static FileStream ReadSharedPinned(string path) => new(Open(path, false, true), FileAccess.Read);
+    private static SafeFileHandle Open(string path, bool directory, bool allowRead = false)
     {
         var full = Path.GetFullPath(path.Replace('/', '\\'));
         if (!full.StartsWith(@"\\?\", StringComparison.Ordinal)) full = @"\\?\" + full;
         var handle = CreateFileW(full, directory ? 0x80u : 0x80000000u,
-            directory ? 3u : 0u, IntPtr.Zero, 3, 0x00200000u | (directory ? 0x02000000u : 0u), IntPtr.Zero);
+            directory ? 3u : allowRead ? 1u : 0u, IntPtr.Zero, 3, 0x00200000u | (directory ? 0x02000000u : 0u), IntPtr.Zero);
         if (handle.IsInvalid) { var error = Marshal.GetLastWin32Error(); handle.Dispose(); throw new IOException("WORKER_KEY_PIN_FAILED", new Win32Exception(error)); }
         if (!GetFileInformationByHandleEx(handle, 9, out var attributes, 8)
             || (attributes.FileAttributes & 0x400) != 0 || ((attributes.FileAttributes & 0x10) != 0) != directory)

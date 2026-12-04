@@ -1,7 +1,11 @@
 using System.Reflection;
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Security.Cryptography;
+using System.Text;
 using PicotooPet.Desktop.Core.Production;
+using PicotooPet.Desktop.Services.ProductionReference;
 
 namespace PicotooPet.MediaWorker.SmokeTests;
 
@@ -10,6 +14,7 @@ internal static class KeyframeResearchGateTests
     private static readonly string Plan = new('a', 64), TaskDigest = new('b', 64), Graph = new('c', 64), Package = new('d', 64);
     public static async Task RunAsync()
     {
+        await EncodingAndInputPinsAsync();
         var type = typeof(ProductionSubmissionJournal).Assembly.GetType("PicotooPet.Desktop.Core.Production.KeyframeResearchSubmissionGate");
         RecoveryTests.Assert(type is not null, "Missing keyframe research shared GPU and Journal gate");
         var method = type!.GetMethod("SubmitOnceAsync", BindingFlags.Public | BindingFlags.Static)!;
@@ -57,6 +62,59 @@ internal static class KeyframeResearchGateTests
             finally { Directory.Delete(root, true); }
         }
         Console.WriteLine("KEYFRAME_RESEARCH_CPU_GATE=PASS");
+    }
+
+    private static async Task EncodingAndInputPinsAsync()
+    {
+        var vector = JsonNode.Parse(File.ReadAllText("windows/desktop/tests/PicotooPet.MediaWorker.SmokeTests/WorkerWitnessV11Vectors/vectors.json"))!;
+        var witness = vector["cases"]![0]!["witness"]!.DeepClone();
+        witness["schema_version"] = "research.keyframe.worker_witness.v1";
+        witness["task_id"] = "A_27183"; witness["task_digest"] = TaskDigest; witness["package_sha256"] = Package;
+        var body = JsonSerializer.SerializeToElement(witness);
+        var encoded = WorkerWitnessEncoding.KeyframePayload(body);
+        RecoveryTests.Assert(Encoding.UTF8.GetString(encoded).StartsWith("picotoopet.research.keyframe.worker_witness.v1\n", StringComparison.Ordinal), "separate signature domain");
+        await Denied(() => { WorkerWitnessEncoding.Payload(body); return Task.CompletedTask; });
+        await Denied(() => { WorkerWitnessEncoding.LtxPayload(body); return Task.CompletedTask; });
+
+        var root = Path.Combine(Path.GetTempPath(), "research-file-pins-" + Guid.NewGuid().ToString("N"));
+        var input = Path.Combine(root, "input"); var models = Path.Combine(root, "models", "diffusion_models");
+        Directory.CreateDirectory(input); Directory.CreateDirectory(models);
+        try
+        {
+            string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+            var model = Path.Combine(models, "qwen.safetensors"); File.WriteAllText(model, "CPU-MODEL");
+            File.WriteAllText(Path.Combine(input, "C8B.png"), "CPU-REF");
+            var graph = JsonSerializer.Serialize(new Dictionary<string, object>
+            {
+                ["1"] = new { class_type = "UNETLoader", inputs = new { unet_name = "qwen.safetensors" } },
+                ["4"] = new { class_type = "TextEncodeQwenImageEditPlus", inputs = new { prompt = "POS" } },
+                ["5"] = new { class_type = "TextEncodeQwenImageEditPlus", inputs = new { prompt = "NEG" } },
+                ["100"] = new { class_type = "LoadImage", inputs = new { image = "C8B.png" } },
+                ["25"] = new { class_type = "KSampler", inputs = new { seed = 27183, steps = 4, cfg = 1.0, denoise = 1.0, sampler_name = "euler", scheduler = "simple" } },
+                ["27"] = new { class_type = "SaveImage", inputs = new { filename_prefix = "PicotooPet_Research/CPU/A_27183" } },
+            });
+            var paths = new Dictionary<string, string> { ["model:qwen.safetensors"] = model };
+            foreach (var (key, value) in new[] { ("workflow", graph), ("positive_prompt", "POS"), ("negative_prompt", "NEG") })
+            { paths[key] = Path.Combine(root, key + ".txt"); File.WriteAllText(paths[key], value); }
+            var package = Path.Combine(root, "package.zip"); File.WriteAllText(package, "CPU-PACKAGE");
+            var task = JsonSerializer.SerializeToElement(new
+            {
+                task_id = "A_27183", task_type = "gen.keyframe", seed = 27183,
+                workflow_sha256 = Hash(graph), positive_prompt_sha256 = Hash("POS"), negative_prompt_sha256 = Hash("NEG"),
+                model_sha256 = new Dictionary<string, string> { ["qwen.safetensors"] = Hash("CPU-MODEL") },
+                assets = new[] { new { name = "C8B.png", sha256 = Hash("CPU-REF"), bytes = 7 } },
+            });
+            using (var pins = await ProtectedWorkerSigningKey.PrepareKeyframeResearchFilesAsync(task, Hash("CPU-PACKAGE"), package, paths, input, CancellationToken.None))
+            {
+                pins.RequireLive();
+                RecoveryTests.Assert(File.ReadAllText(model) == "CPU-MODEL", "renderer retains read access to pinned weights");
+                await Denied(() => { File.WriteAllText(model, "changed"); return Task.CompletedTask; });
+                await Denied(() => { Directory.Move(Path.Combine(root, "models"), Path.Combine(root, "moved")); return Task.CompletedTask; });
+            }
+            File.WriteAllText(model, "changed");
+            await Denied(async () => { using var pins = await ProtectedWorkerSigningKey.PrepareKeyframeResearchFilesAsync(task, Hash("CPU-PACKAGE"), package, paths, input, CancellationToken.None); });
+        }
+        finally { Directory.Delete(root, true); }
     }
 
     private static JsonElement Permit(string task = "A_27183", bool expired = false) => JsonSerializer.SerializeToElement(new

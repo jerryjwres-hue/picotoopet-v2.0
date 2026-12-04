@@ -51,6 +51,18 @@ class Lease(BaseModel):
     lease_token: str = Field(min_length=1, max_length=200)
 
 
+class ReferenceCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    task_id: str = Field(min_length=1, max_length=120)
+    plan_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@router.post("/production/keyframe-research/{job_id}/reference-check")
+def reference_check(job_id: str, payload: ReferenceCheck, request: Request):
+    return execute_production(lambda: _service(request).reference_check(
+        job_id, payload.task_id, payload.plan_digest))
+
+
 @router.post("/production/keyframe-research/{job_id}/prepost")
 def prepost(job_id: str, payload: Lease, request: Request):
     return execute_production(lambda: _service(request).recheck(
