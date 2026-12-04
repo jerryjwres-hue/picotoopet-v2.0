@@ -182,6 +182,10 @@ def test_extra_or_duplicate_tasks_and_changed_registration_are_denied(env):
     changed = request.model_dump()
     changed["tasks"][0]["positive_prompt_sha256"] = "0" * 64
     with pytest.raises(ValueError): service.register(module.KeyframeResearchRequest(**changed))
+    # Re-zipping/renaming the same experiment must not restore its four attempts.
+    changed = request.model_dump()
+    changed["package_sha256"] = "7" * 64
+    with pytest.raises(ValueError): service.register(module.KeyframeResearchRequest(**changed))
 
 
 def test_concurrent_claims_consume_one_nonce_and_one_attempt(env):

@@ -104,8 +104,9 @@ class KeyframeResearchService:
         now = datetime.now(UTC)
         with self.database.transaction() as db:
             existing = db.execute("SELECT production_job_id,plan_json FROM production_jobs "
-                                  "WHERE idempotency_key=?",
-                                  ("keyframe-research:" + request.package_sha256,)).fetchone()
+                                  "WHERE idempotency_key=? OR (production_profile=? AND creative_package_id=?)",
+                                  ("keyframe-research:" + request.package_sha256, PROFILE,
+                                   "research-experiment:" + request.experiment_id)).fetchone()
             if existing:
                 if json.loads(existing["plan_json"])["request"] != request.model_dump(mode="json"):
                     raise ValueError("KEYFRAME_PACKAGE_SCOPE_ALREADY_FROZEN")

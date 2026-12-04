@@ -281,7 +281,7 @@ internal sealed class ProtectedWorkerSigningKey
         internal string PackageSha256 { get; }
         internal string TaskDigest { get; }
         internal JsonElement VerifiedWorkflow { get; set; }
-        private ResearchFilePins(string packageSha256, string taskDigest)
+        internal ResearchFilePins(string packageSha256, string taskDigest)
         { PackageSha256 = packageSha256; TaskDigest = taskDigest; }
         internal void RequireLive()
         { if (_disposed || _files.Count == 0 || _files.Any(f => f.SafeFileHandle.IsClosed)) throw InvalidScope(); }
