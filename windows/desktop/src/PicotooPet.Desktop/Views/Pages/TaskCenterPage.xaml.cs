@@ -14,9 +14,12 @@ public partial class TaskCenterPage : System.Windows.Controls.UserControl
         InitializeComponent();
     }
 
+    private int _researchActionsRunning;
     private async Task ResearchActionAsync(Func<Task<System.Text.Json.JsonElement>> action)
     {
-        ResearchActions.IsEnabled = false;
+        _researchActionsRunning++;
+        ResearchImport.IsEnabled = false;
+        ResearchExecute.IsEnabled = false;
         try
         {
             var receipt = await action();
@@ -29,7 +32,12 @@ public partial class TaskCenterPage : System.Windows.Controls.UserControl
         {
             ResearchStatus.Text = "研究操作已停止。请刷新 Core 审批/任务状态；需要有效配对、已批准且未过期的执行授权、空闲共享 GPU 和原有模型。提交结果不明时禁止重试；HOLD 和 LTX permit 未被修改。";
         }
-        finally { ResearchActions.IsEnabled = true; }
+        finally
+        {
+            _researchActionsRunning--;
+            ResearchImport.IsEnabled = _researchActionsRunning == 0;
+            ResearchExecute.IsEnabled = _researchActionsRunning == 0;
+        }
     }
 
     private async void ImportResearch_Click(object sender, RoutedEventArgs e)

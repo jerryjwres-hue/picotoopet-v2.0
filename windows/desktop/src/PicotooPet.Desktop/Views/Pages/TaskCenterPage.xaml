@@ -45,9 +45,9 @@
         <StackPanel Margin="8">
           <TextBlock Text="导入已冻结实验包后，在现有审批中心批准执行授权；本入口保留原内容审批，不重新准备实验。研究结果不登记为正式资产。" TextWrapping="Wrap" />
           <WrapPanel x:Name="ResearchActions" Margin="0,8,0,8">
-            <Button Content="导入冻结 C8B ZIP" Click="ImportResearch_Click" Padding="10,5" Margin="0,0,8,0" />
+            <Button x:Name="ResearchImport" Content="导入冻结 C8B ZIP" Click="ImportResearch_Click" Padding="10,5" Margin="0,0,8,0" />
             <Button Content="刷新研究状态" Click="RefreshResearch_Click" Padding="10,5" Margin="0,0,8,0" />
-            <Button Content="执行已授权四项" Click="ExecuteResearch_Click" Padding="10,5" Margin="0,0,8,0" />
+            <Button x:Name="ResearchExecute" Content="执行已授权四项" Click="ExecuteResearch_Click" Padding="10,5" Margin="0,0,8,0" />
             <Button Content="撤销执行授权" Click="RevokeResearch_Click" Padding="10,5" />
           </WrapPanel>
           <TextBlock x:Name="ResearchStatus" Text="未导入。重启后可重新选择原 ZIP，Core 不会重置执行次数。" TextWrapping="Wrap" />
