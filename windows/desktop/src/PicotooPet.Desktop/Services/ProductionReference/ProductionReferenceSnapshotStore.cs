@@ -151,6 +151,12 @@ internal sealed class ProductionReferenceSnapshotStore
             || !reference.InputRelativePath.StartsWith("assets/", StringComparison.Ordinal)
             || !IsDigest(planDigest) || !IsDigest(workflowSha256))
             throw new ProductionWorkerException("KEYFRAME_SNAPSHOT_IDENTITY_INVALID");
+        // Research has its own managed namespace; the original video installer
+        // cannot have pre-created these per-plan directories.
+        var destination = ResolveManagedPath(_inputRoot, RelativePathFor(reference, planDigest), false);
+        ProductionLocalEnvironment.AssertNoLinkEscape(_inputRoot, destination);
+        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+        ProductionLocalEnvironment.AssertNoLinkEscape(_inputRoot, destination);
         return PrepareReferenceAsync(reference, planDigest, workflowSha256, approvals, journal, ct);
     }
 

@@ -21,7 +21,7 @@ from picotoopet_core.queue.repository import QueueRepository
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["core", "comfy", "assert"])
+    parser.add_argument("mode", choices=["core", "comfy", "assert", "assert-revoked"])
     parser.add_argument("--root", type=Path, required=True)
     args = parser.parse_args()
     root = args.root.resolve()
@@ -33,9 +33,21 @@ def main():
         from PIL.PngImagePlugin import PngInfo
         app = FastAPI()
         completed = {}
+        queue_count = 0
 
         @app.get("/queue")
         def queue():
+            nonlocal queue_count
+            queue_count += 1
+            if queue_count == 2 and (root / "revoke-on-queue.json").exists():
+                import urllib.request
+                receipt = json.loads((root / "revoke-on-queue.json").read_text(encoding="utf-8"))
+                body = json.dumps({"request_digest": receipt["request_digest"], "reason": "CPU regression: revoke during delayed queue"}).encode()
+                request = urllib.request.Request("http://127.0.0.1:18771/api/v1/production/keyframe-research/" + receipt["job_id"] + "/revoke",
+                    data=body, headers={"Authorization": "Bearer " + os.environ["KEYFRAME_CI_BEARER"], "Content-Type": "application/json"})
+                with urllib.request.urlopen(request, timeout=10) as response:
+                    assert response.status == 200
+                (root / "revocation-triggered.txt").write_text("yes")
             return {"queue_running": [[1, "other-task"]] if (root / "occupied").exists() else [], "queue_pending": []}
 
         @app.post("/prompt")
@@ -64,6 +76,12 @@ def main():
     db = Database(root / "core.sqlite3")
     db.open()
     db.apply_migrations()
+    if args.mode == "assert-revoked":
+        assert db.scalar("SELECT COUNT(*) FROM production_jobs WHERE status='Cancelled'") == 1
+        assert (root / "revocation-triggered.txt").exists()
+        assert not (root / "simulated-post-count.txt").exists()
+        print("KEYFRAME_REVOKED_DURING_QUEUE=DENIED;SIMULATED_COMFY_POSTS=0;REAL_GPU_POST=0")
+        return
     if args.mode == "assert":
         assert db.scalar("SELECT COUNT(*) FROM production_attempts") == 4
         assert db.scalar("SELECT COUNT(*) FROM production_tasks WHERE status='Succeeded' AND attempt_count=1") == 4

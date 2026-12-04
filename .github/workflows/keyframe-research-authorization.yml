@@ -75,6 +75,27 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'KEYFRAME_PUBLIC_ENTRY_E2E_FAILED' }
             python tests/integration/keyframe_research_http_fixture.py assert --root $root
             if ($LASTEXITCODE -ne 0) { throw 'KEYFRAME_CORE_FACTS_FAILED' }
+            Stop-Process -Id $core.Id -Force
+            Stop-Process -Id $comfy.Id -Force
+            $root = $root + '-revocation'
+            New-Item -ItemType Directory -Path $root | Out-Null
+            $env:KEYFRAME_CI_ROOT = $root
+            & $exe --keyframe-http-entry seed-revoke
+            if ($LASTEXITCODE -ne 0) { throw 'KEYFRAME_REVOKE_SEED_FAILED' }
+            $core = Start-Process python -ArgumentList @('tests/integration/keyframe_research_http_fixture.py','core','--root',$root) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $root 'core.stderr')
+            $comfy = Start-Process python -ArgumentList @('tests/integration/keyframe_research_http_fixture.py','comfy','--root',$root) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $root 'comfy.stderr')
+            foreach ($port in @(18771,8188)) {
+              $ready = $false
+              for ($i=0; $i -lt 60; $i++) {
+                $socket = [System.Net.Sockets.TcpClient]::new()
+                try { $socket.Connect('127.0.0.1',$port); $ready=$true; break } catch { Start-Sleep -Milliseconds 500 } finally { $socket.Dispose() }
+              }
+              if (-not $ready) { throw 'KEYFRAME_REVOKE_FIXTURE_START_FAILED' }
+            }
+            & $exe --keyframe-http-entry run-revoke
+            if ($LASTEXITCODE -ne 0) { throw 'KEYFRAME_REVOKE_QUEUE_REGRESSION_FAILED' }
+            python tests/integration/keyframe_research_http_fixture.py assert-revoked --root $root
+            if ($LASTEXITCODE -ne 0) { throw 'KEYFRAME_REVOKE_FACTS_FAILED' }
           } finally {
             if ($core -and -not $core.HasExited) { Stop-Process -Id $core.Id -Force }
             if ($comfy -and -not $comfy.HasExited) { Stop-Process -Id $comfy.Id -Force }

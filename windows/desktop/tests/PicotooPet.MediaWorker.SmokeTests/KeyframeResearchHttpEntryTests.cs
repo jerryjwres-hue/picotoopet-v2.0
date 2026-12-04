@@ -25,10 +25,11 @@ internal static class KeyframeResearchHttpEntryTests
             || !Path.IsPathFullyQualified(root) || !Path.GetFileName(root).StartsWith("keyframe-ci-", StringComparison.Ordinal))
             throw new InvalidOperationException("EPHEMERAL_CI_REQUIRED");
         var executor = ProductionExecutionService.NormalizeExecutorId("windows-production-" + Environment.MachineName);
-        if (mode == "seed")
+        if (mode is "seed" or "seed-revoke")
         {
-            var identity = WorkerLocalPairing.Initialize(executor);
-            WorkerLocalPairing.Bind(executor, identity.Fingerprint);
+            var identity = mode == "seed" ? WorkerLocalPairing.Initialize(executor)
+                : ProtectedWorkerSigningKey.Open(WorkerLocalPairing.KeyRoot, executor, WorkerLocalPairing.Require(executor).Fingerprint).Identity;
+            if (mode == "seed") WorkerLocalPairing.Bind(executor, identity.Fingerprint);
             File.WriteAllBytes(Path.Combine(root, "identity-public.json"), JsonSerializer.SerializeToUtf8Bytes(new {
                 key_id = identity.KeyId, executor_id = executor, public_key_hex = identity.PublicKeyHex, fingerprint = identity.Fingerprint }));
             MakePackage(root);
@@ -47,6 +48,7 @@ internal static class KeyframeResearchHttpEntryTests
         {
             var package = Path.Combine(root, "synthetic.zip");
             var sha = FrozenKeyframeResearchPackage.Hash(File.ReadAllBytes(package));
+            await Denied(() => session.ImportKeyframeResearchPackageAsync(package, new string('a', 64), CancellationToken.None));
             var receipt = await session.ImportKeyframeResearchPackageAsync(package, sha, CancellationToken.None);
             Check(receipt.GetProperty("approval_status").GetString() == "Pending", "import cannot auto approve");
             await Denied(() => session.ExecuteImportedKeyframeResearchAsync(CancellationToken.None));
@@ -58,6 +60,14 @@ internal static class KeyframeResearchHttpEntryTests
             request.Content = JsonContent.Create(new { decision = "approve", request_digest = receipt.GetProperty("request_digest").GetString(), reason = "Synthetic CPU-only test; no GPU" });
             using var approved = await http.SendAsync(request);
             Check(approved.IsSuccessStatusCode, "real approval center endpoint");
+            if (mode == "run-revoke")
+            {
+                File.WriteAllText(Path.Combine(root, "revoke-on-queue.json"), receipt.GetRawText());
+                await Denied(() => session.ExecuteImportedKeyframeResearchAsync(CancellationToken.None));
+                Check(File.Exists(Path.Combine(root, "revocation-triggered.txt")), "revocation must occur during queue check");
+                Check(!File.Exists(Path.Combine(root, "simulated-post-count.txt")), "revoked-during-queue must never submit");
+                return;
+            }
             File.WriteAllText(Path.Combine(root, "occupied"), "other GPU task");
             await Denied(() => session.ExecuteImportedKeyframeResearchAsync(CancellationToken.None));
             File.Delete(Path.Combine(root, "occupied"));
@@ -83,6 +93,25 @@ internal static class KeyframeResearchHttpEntryTests
             await session.ImportKeyframeResearchPackageAsync(package, sha, CancellationToken.None);
             await session.ExecuteImportedKeyframeResearchAsync(CancellationToken.None);
             Check(File.ReadAllText(Path.Combine(root, "simulated-post-count.txt")) == "4", "reimport never resets attempts");
+            using var raw = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(ProductionSubmissionJournal.DefaultRoot,
+                "research", "packages", sha, "workflows", "A_27183.json")));
+            var history = JsonNode.Parse(await http.GetStringAsync("http://127.0.0.1:8188/history/cpu-only-1"))!.AsObject();
+            var badGraph = JsonNode.Parse(raw.RootElement.GetRawText())!.AsObject();
+            badGraph["4"]!["inputs"]!["prompt"] = "WRONG_TASK";
+            void MustReject(Action action)
+            {
+                var rejected = false;
+                try { action(); } catch (InvalidDataException) { rejected = true; } catch (IOException) { rejected = true; }
+                Check(rejected, "PNG identity/escape/duplicate must fail closed");
+            }
+            string Collect(JsonObject body, JsonElement graph) => KeyframeResearchPngCollector.Collect(body,
+                "cpu-only-1", graph, Path.Combine(root, "comfy", "output"), Path.Combine(root, "isolated-negative"),
+                sha, receipt.GetProperty("job_id").GetString()!, "A_27183", "a".PadLeft(64, 'a'));
+            MustReject(() => Collect(history, JsonSerializer.SerializeToElement(badGraph)));
+            var escaped = history.DeepClone().AsObject();
+            escaped["cpu-only-1"]!["outputs"]!["27"]!["images"]![0]!["subfolder"] = "../../production";
+            MustReject(() => Collect(escaped, raw.RootElement));
+            Check(!Directory.Exists(Path.Combine(root, "isolated-negative")), "rejected PNG cannot publish output");
             Console.WriteLine("KEYFRAME_PUBLIC_SESSION_ENTRY=PASS;REAL_CORE_SIGNER_APPROVAL=PASS;ORIGINAL_PNG_COLLECTION=4;REAL_GPU_POST=0");
         }
         finally { tokenStore.Delete(); }
