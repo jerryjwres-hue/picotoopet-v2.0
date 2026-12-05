@@ -46,11 +46,21 @@
           <TextBlock Text="导入已冻结实验包后，在现有审批中心批准执行授权；本入口保留原内容审批，不重新准备实验。研究结果不登记为正式资产。" TextWrapping="Wrap" />
           <WrapPanel x:Name="ResearchActions" Margin="0,8,0,8">
             <Button x:Name="ResearchImport" Content="导入冻结 C8B ZIP" Click="ImportResearch_Click" Padding="10,5" Margin="0,0,8,0" />
-            <Button Content="刷新研究状态" Click="RefreshResearch_Click" Padding="10,5" Margin="0,0,8,0" />
-            <Button x:Name="ResearchExecute" Content="执行已授权四项" Click="ExecuteResearch_Click" Padding="10,5" Margin="0,0,8,0" />
+            <Button x:Name="ResearchRefresh" Content="刷新研究状态" Click="RefreshResearch_Click" Padding="10,5" Margin="0,0,8,0" />
+            <Button x:Name="ResearchExecute" Content="执行已授权未完成项" Click="ExecuteResearch_Click" Padding="10,5" Margin="0,0,8,0" IsEnabled="False" />
             <Button x:Name="ResearchReauthorize" Content="申请新的过期授权" Click="ReauthorizeResearch_Click" Padding="10,5" Margin="0,0,8,0" IsEnabled="False" />
-            <Button Content="撤销执行授权" Click="RevokeResearch_Click" Padding="10,5" />
+            <Button Content="撤销执行授权" Click="RevokeResearch_Click" Padding="10,5" Margin="0,0,8,0" />
+            <Button x:Name="ResearchRequestRecovery" Content="申请已有结果恢复" Click="RequestResearchRecovery_Click" Padding="10,5" Margin="0,4,8,0" IsEnabled="False" />
+            <Button x:Name="ResearchCompleteRecovery" Content="确认已批准的恢复" Click="CompleteResearchRecovery_Click" Padding="10,5" Margin="0,4,8,0" IsEnabled="False" />
+            <Button x:Name="ResearchContinue" Content="申请剩余任务授权" Click="ContinueResearch_Click" Padding="10,5" Margin="0,4,8,0" IsEnabled="False" />
           </WrapPanel>
+          <!-- 01. Optional old evidence is never synthesized from the frozen graph. -->
+          <TextBlock Text="恢复已有 PNG 不会提交 GPU；旧版缺少完整 history 时，必须选择原始 status/outputs JSON 并在审批中心审核。完整 history 已保存时留空。" TextWrapping="Wrap" />
+          <DockPanel Margin="0,5,0,8">
+            <Button x:Name="ResearchBrowseEvidence" DockPanel.Dock="Right" Content="选择旧版证据" Click="BrowseResearchEvidence_Click" IsEnabled="False" Padding="8,4" />
+            <Button x:Name="ResearchClearEvidence" DockPanel.Dock="Right" Content="清空" Click="ClearResearchEvidence_Click" IsEnabled="False" Padding="8,4" Margin="6,0" />
+            <TextBox x:Name="ResearchLegacyEvidencePath" IsReadOnly="True" VerticalContentAlignment="Center" ToolTip="仅选择已保存的原始旧版 status/outputs JSON；完整 history 留空。" />
+          </DockPanel>
           <TextBlock x:Name="ResearchStatus" Text="未导入。重启后可重新选择原 ZIP，Core 不会重置执行次数。" TextWrapping="Wrap" />
         </StackPanel>
       </Expander>

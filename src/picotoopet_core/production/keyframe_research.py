@@ -296,7 +296,39 @@ class KeyframeResearchService:
     def _receipt(self, db, job_id):
         row, plan, request, approval, tasks = self._load(db, job_id, approved=False)
         now = datetime.now(UTC)
+        # 10. Read-only operator hints; actual commands recheck signed facts.
+        expired = datetime.fromisoformat(approval["expires_at"]) <= now
+        proposals = []
+        for grant in db.execute("SELECT * FROM approvals WHERE approval_type=? "
+                                "AND json_extract(scope_json, '$.production_job_id')=? LIMIT 5",
+                                (RECOVERY_APPROVAL_TYPE, job_id)).fetchall():
+            scope = json.loads(grant["scope_json"])
+            evidence = KeyframeRecoveryEvidence.model_validate(scope["evidence"])
+            if scope != self._recovery_scope(evidence):
+                raise ValueError("KEYFRAME_RECOVERY_PROPOSAL_CONFLICT")
+            proposals.append({**self._recovery_proposal(grant),
+                              "task_id": evidence.task_id, "prompt_id": evidence.prompt_id,
+                              "history_kind": evidence.history_kind, "png_sha256": evidence.png_sha256,
+                              "evidence_sha256": scope["evidence_sha256"],
+                              "expired": datetime.fromisoformat(grant["expires_at"]) <= now})
+        if len(proposals) > len(tasks):
+            raise ValueError("KEYFRAME_RECOVERY_PROPOSAL_CONFLICT")
+        running = [t for t in tasks if t["status"] == "Running" and t["attempt_count"] == 1]
+        recovery_task = (running[0]["shot_id"] if len(running) == 1 and expired
+                         and approval["status"] == "Approved" and row["status"] == "Rendering"
+                         and row["lease_token_digest"] and row["lease_expires_at"]
+                         and datetime.fromisoformat(row["lease_expires_at"]) <= now else None)
+        continuation_candidate = bool(expired and approval["status"] == "Approved"
+            and row["status"] == "NeedsHuman" and row["failure_code"] == "KEYFRAME_RESEARCH_REVIEW_REQUIRED"
+            and plan.get("recovery_receipts") and all(row[k] is None for k in
+                ("lease_executor_id", "lease_token_digest", "lease_expires_at"))
+            and any(t["status"] == "Pending" for t in tasks)
+            and all((t["status"] == "Succeeded" and t["attempt_count"] == 1 and t["output_sha256"])
+                    or (t["status"] == "Pending" and t["attempt_count"] == 0 and t["output_sha256"] is None)
+                    for t in tasks))
         return {"job_id": job_id, "approval_id": approval["approval_id"],
+                "recovery_request_task_id": recovery_task,
+                "recovery_proposals": proposals, "continuation_candidate": continuation_candidate,
                 "request_digest": ApprovalService._request_digest(approval),
                 "plan_digest": row["plan_digest"], "package_sha256": request.package_sha256,
                 "status": row["status"], "approval_status": approval["status"],

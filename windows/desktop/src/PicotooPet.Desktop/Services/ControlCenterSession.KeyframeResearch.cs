@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using PicotooPet.Desktop.Core.Production;
 using PicotooPet.Desktop.Services.ProductionReference;
 
@@ -33,6 +34,86 @@ public sealed partial class ControlCenterSession
         var job = _keyframeResearchJob ?? throw new InvalidOperationException("KEYFRAME_IMPORT_REQUIRED");
         using var core = CreateWorkerChallengePreflightClient();
         return await core.GetKeyframeResearchAsync(job, ct).ConfigureAwait(false);
+    }
+
+    // 05. Observe only the imported job and its four known journal records.
+    //     Do not call Pending(), which may prune old settled records.
+    public async Task<JsonElement> ReadImportedKeyframeOperatorStateAsync(CancellationToken ct)
+    {
+        if (!await _keyframeResearchAction.WaitAsync(0, ct).ConfigureAwait(false))
+            throw new InvalidOperationException("KEYFRAME_ACTION_BUSY");
+        try
+        {
+            var package = _keyframeResearchPackage ?? throw new InvalidOperationException("KEYFRAME_IMPORT_REQUIRED");
+            var receipt = await ReadImportedKeyframeResearchAsync(ct).ConfigureAwait(false);
+            var job = receipt.GetProperty("job_id").GetString()!;
+            if (receipt.GetProperty("package_sha256").GetString() != package.Sha256)
+                throw KeyframeResearchRecovery.Invalid();
+            var tasks = receipt.GetProperty("tasks").EnumerateArray().ToArray();
+            var ids = package.Request.GetProperty("tasks").EnumerateArray()
+                .Select(t => t.GetProperty("task_id").GetString()!).ToArray();
+            if (!tasks.Select(t => t.GetProperty("task_id").GetString()).SequenceEqual(ids))
+                throw KeyframeResearchRecovery.Invalid();
+            var journal = new ProductionSubmissionJournal(ProductionSubmissionJournal.DefaultRoot);
+            var markers = ids.Select(id => journal.Read(job, id)).ToArray();
+            var unresolved = markers.Where(m => m is not null && m.Phase != "Settled").ToArray();
+            var result = JsonNode.Parse(receipt.GetRawText())!.AsObject();
+            var request = false; var complete = false;
+            var continuation = receipt.TryGetProperty("continuation_candidate", out var candidate)
+                && candidate.ValueKind == JsonValueKind.True && unresolved.Length == 0
+                && tasks.Select((t,i) => t.GetProperty("status").GetString() == "Pending"
+                    ? t.GetProperty("attempt_count").GetInt32() == 0 && markers[i] is null
+                    : t.GetProperty("status").GetString() == "Succeeded" && t.GetProperty("attempt_count").GetInt32() == 1
+                        && markers[i] is { IsKeyframeResearch: true, Phase: "Settled" }).All(ok => ok);
+            if (unresolved.Length == 1 && unresolved[0] is { IsKeyframeResearch: true, Phase: "Submitted", PromptId: not null } marker)
+            {
+                request = receipt.TryGetProperty("recovery_request_task_id", out var target)
+                    && target.ValueKind == JsonValueKind.String && target.GetString() == marker.TaskId;
+                var directory = KeyframeResearchRecovery.DirectoryFor(
+                    Path.Combine(ProductionSubmissionJournal.DefaultRoot, "research"), package);
+                var proposalPath = KeyframeResearchRecovery.ProposalFile(directory, marker.TaskId);
+                var evidencePath = KeyframeResearchRecovery.EvidenceFile(directory, marker.TaskId);
+                if (receipt.TryGetProperty("recovery_proposals", out var proposals))
+                {
+                    var matching = proposals.EnumerateArray().Where(p => p.GetProperty("task_id").GetString() == marker.TaskId
+                        && p.GetProperty("prompt_id").GetString() == marker.PromptId).ToArray();
+                    if (matching.Length > 1) throw KeyframeResearchRecovery.Invalid();
+                    if (matching.Length == 1)
+                    {
+                        var remote = matching[0];
+                        var approvalStatus = remote.GetProperty("approval_status").GetString();
+                        var expired = remote.GetProperty("expired").GetBoolean();
+                        result["recovery_approval_status"] = expired && approvalStatus == "Pending" ? "Expired" : approvalStatus;
+                        foreach (var field in new[] { "recovery_approval_id", "history_kind", "png_sha256", "evidence_sha256", "prompt_id" })
+                            result[field == "recovery_approval_id" ? field : "recovery_" + field] = remote.GetProperty(field).GetString();
+                        if (File.Exists(proposalPath) && File.Exists(evidencePath))
+                        {
+                            var local = KeyframeResearchRecovery.ReadJson(proposalPath);
+                            var evidence = KeyframeResearchRecovery.ReadJson(evidencePath);
+                            var digest = WorkerWitnessEncoding.KeyframeRecoveryDigest(evidence);
+                            var exact = local.GetProperty("recovery_approval_id").GetString() == remote.GetProperty("recovery_approval_id").GetString()
+                                && local.GetProperty("recovery_request_digest").GetString() == remote.GetProperty("recovery_request_digest").GetString()
+                                && digest == remote.GetProperty("evidence_sha256").GetString();
+                            var task = tasks.Single(t => t.GetProperty("task_id").GetString() == marker.TaskId);
+                            var alreadySettled = task.GetProperty("status").GetString() == "Succeeded"
+                                && task.TryGetProperty("recovery_evidence_sha256", out var recovered)
+                                && recovered.GetString() == digest;
+                            complete = exact && approvalStatus == "Approved" && (!expired && request || alreadySettled);
+                            if (exact) request = false;
+                        }
+                        if (expired || approvalStatus is "Rejected" or "Revoked") request = false;
+                    }
+                }
+                result["recovery_task_id"] = marker.TaskId;
+            }
+            result["recovery_request_available"] = request;
+            result["recovery_complete_available"] = complete;
+            result["continuation_available"] = continuation;
+            result["execution_blocked_by_recovery"] = unresolved.Length != 0 || continuation
+                || tasks.Any(t => t.GetProperty("status").GetString() == "Running");
+            return JsonSerializer.SerializeToElement(result);
+        }
+        finally { _keyframeResearchAction.Release(); }
     }
 
     public async Task<JsonElement> RevokeImportedKeyframeResearchAsync(CancellationToken ct)

@@ -476,11 +476,17 @@ internal static class KeyframeResearchHttpEntryTests
                     };
                     var execute = (System.Windows.Controls.Button)page.FindName("ResearchExecute");
                     var status = (System.Windows.Controls.TextBlock)page.FindName("ResearchStatus");
+                    // 13. Fresh observed receipt, then wait for action completion.
+                    //     Execute must remain disabled after all tasks settle.
+                    var refresh = (System.Windows.Controls.Button)page.FindName("ResearchRefresh");
+                    var import = (System.Windows.Controls.Button)page.FindName("ResearchImport");
+                    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+                    refresh.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, refresh));
+                    while (!import.IsEnabled) await Task.Delay(50, deadline.Token);
+                    Check(execute.IsEnabled, "current approved receipt enables execution");
                     execute.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, execute));
                     Check(!execute.IsEnabled, "actual WPF execute button is disabled while running");
-                    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
-                    while (!execute.IsEnabled)
-                        await Task.Delay(100, deadline.Token);
+                    while (!import.IsEnabled) await Task.Delay(100, deadline.Token);
                     Check(FrozenKeyframeResearchPackage.TaskIds.All(id => status.Text.Contains(id + "=Succeeded", StringComparison.Ordinal)),
                         "actual WPF receipt must show all four completions");
                     complete.TrySetResult(true);
