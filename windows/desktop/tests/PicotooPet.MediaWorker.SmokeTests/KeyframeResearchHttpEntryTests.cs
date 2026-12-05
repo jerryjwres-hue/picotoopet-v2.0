@@ -246,6 +246,15 @@ internal static class KeyframeResearchHttpEntryTests
             var outputs = Path.Combine(ProductionSubmissionJournal.DefaultRoot, "research", "keyframes", sha);
             foreach (var task in FrozenKeyframeResearchPackage.TaskIds)
             {
+                // 09. Preserve the complete renderer response on disk before
+                //     collection; a later renderer restart must not erase it.
+                var historyPath = Path.Combine(outputs, task + ".history.json");
+                Check(File.Exists(historyPath), "complete Comfy history must be retained");
+                using var archived = JsonDocument.Parse(File.ReadAllBytes(historyPath));
+                var recordedRun = archived.RootElement.EnumerateObject().Single().Value;
+                Check(recordedRun.GetProperty("prompt")[2].ValueKind == JsonValueKind.Object
+                    && recordedRun.GetProperty("status").GetProperty("completed").GetBoolean(),
+                    "retained history includes real graph and terminal status");
                 var png = Path.Combine(outputs, task + ".png");
                 using var record = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(outputs, task + ".json")));
                 Check(record.RootElement.GetProperty("task_id").GetString() == task

@@ -341,3 +341,197 @@ def test_reauthorization_denies_unsafe_or_nonexpired_scope(env, monkeypatch, cas
     assert db.fetchone("SELECT count(*) FROM approvals")[0] == 1
     assert db.fetchone("SELECT count(*) FROM production_attempts")[0] == before
     assert service.get(receipt["job_id"])["approval_id"] == receipt["approval_id"]
+
+
+# ── Recovery contract: never reserve another rendering attempt. ──
+def _recovery_case(env, monkeypatch, *, expire=True, bind_prompt=False):
+    module, db, service, _, _, _, _ = env
+    receipt = registered(env)
+    original = witness(env, receipt)
+    claim = service.claim(receipt["job_id"], original)
+    prompt_id = "73fe2c38-838c-4dda-8b27-71663c15e042"
+    if bind_prompt:
+        service.record_submission(receipt["job_id"], original.task_id, "test-worker",
+                                  claim["lease_token"], prompt_id)
+    if expire:
+        _advance_past_approval(env, monkeypatch, receipt)
+    attempt = db.fetchone("SELECT * FROM production_attempts")
+    return receipt, original, claim, dict(attempt), prompt_id
+
+
+def _recovery_evidence(env, case, *, legacy=True, mutation=None):
+    module, db, _, _, _, private, key_id = env
+    receipt, original, _, attempt, prompt_id = case
+    admitted = db.fetchone("SELECT admitted_witness_sha256 FROM production_worker_challenges "
+                           "WHERE admitted_witness_sha256 IS NOT NULL")[0]
+    raw = dict(
+        production_job_id=receipt["job_id"], task_id=original.task_id,
+        production_attempt_id=attempt["production_attempt_id"],
+        plan_digest=receipt["plan_digest"], task_digest=original.task_digest,
+        package_sha256=receipt["package_sha256"], worker_key_id=key_id,
+        executor_id="test-worker", admitted_witness_sha256=admitted,
+        worker_executable_sha256="e" * 64, prompt_id=prompt_id,
+        journal_sha256="1" * 64, workflow_sha256=original.references[0].graph_digest,
+        png_sha256="8" * 64, png_bytes=1234, width=888, height=1184,
+        embedded_prompt_digest="2" * 64,
+        history_kind="legacy_status_outputs" if legacy else "complete_history",
+        history_sha256="3" * 64, signature="0" * 128,
+    )
+    if mutation:
+        mutation(raw)
+    item = module.KeyframeRecoveryEvidence(**raw)
+    return item.model_copy(update={"signature": private.sign(item.signed_payload()).hex()})
+
+
+def _approve_recovery(env, proposal):
+    _, _, _, approvals, *_ = env
+    approvals.decide_for_control_center(
+        approval_id=proposal["recovery_approval_id"], decision="approve",
+        request_digest=proposal["recovery_request_digest"],
+        idempotency_key="CPU-recovery-owner-decision", resolved_by="owner",
+        reason="CPU-only exact existing result; legacy evidence explicitly reviewed",
+    )
+
+
+def test_record_submitted_prompt_is_immutable_and_never_reclaims(env, monkeypatch):
+    _, db, service, *_ = env
+    receipt, original, claim, attempt, prompt_id = _recovery_case(env, monkeypatch, expire=False)
+    args = (receipt["job_id"], original.task_id, "test-worker", claim["lease_token"])
+    service.record_submission(*args, prompt_id)
+    service.record_submission(*args, prompt_id)
+    for table in ("production_tasks", "production_attempts"):
+        assert db.fetchone(f"SELECT comfy_prompt_id FROM {table} WHERE production_task_id=?",
+                           (attempt["production_task_id"],))[0] == prompt_id
+    with pytest.raises(ValueError):
+        service.record_submission(*args, "ed036f89-4cae-46f0-af25-dddfd723e0e0")
+    _advance_past_approval(env, monkeypatch, receipt)
+    with pytest.raises(ValueError):
+        service.record_submission(*args, prompt_id)
+    assert db.fetchone("SELECT count(*) FROM production_attempts")[0] == 1
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_recovery_requires_owner_then_settles_same_attempt(env, monkeypatch, legacy):
+    _, db, service, _, request, *_ = env
+    case = _recovery_case(env, monkeypatch, bind_prompt=not legacy)
+    receipt, original, _, attempt, prompt_id = case
+    old_grant = dict(db.fetchone("SELECT * FROM approvals WHERE approval_id=?", (receipt["approval_id"],)))
+    evidence = _recovery_evidence(env, case, legacy=legacy)
+    proposal = service.request_recovery(receipt["job_id"], evidence)
+    assert proposal["approval_status"] == "Pending"
+    assert service.request_recovery(receipt["job_id"], evidence)["recovery_approval_id"] == proposal["recovery_approval_id"]
+    args = (receipt["job_id"], evidence, proposal["recovery_approval_id"], proposal["recovery_request_digest"])
+    with pytest.raises(ValueError):
+        service.complete_recovery(*args)
+    with pytest.raises(ValueError):
+        service.challenge(receipt["job_id"], original.worker_key_id, "test-worker", receipt["plan_digest"])
+    assert dict(db.fetchone("SELECT * FROM production_attempts")) == attempt
+    _approve_recovery(env, proposal)
+    result = service.complete_recovery(*args)
+    assert result["tasks"][0]["status"] == "Succeeded"
+    assert result["tasks"][0]["attempt_count"] == 1
+    expected = "OWNER_ACCEPTED_LEGACY_EVIDENCE" if legacy else "OWNER_ACCEPTED_COMPLETE_HISTORY"
+    assert result["tasks"][0]["recovery_provenance"] == expected
+    assert service.get(receipt["job_id"])["tasks"][0]["recovery_provenance"] == expected
+    stored = db.fetchone("SELECT * FROM production_attempts")
+    assert stored["production_attempt_id"] == attempt["production_attempt_id"]
+    assert stored["started_at"] == attempt["started_at"]
+    assert stored["comfy_prompt_id"] == prompt_id and stored["status"] == "Succeeded"
+    assert db.fetchone("SELECT output_sha256 FROM production_tasks WHERE production_task_id=?",
+                       (attempt["production_task_id"],))[0] == evidence.png_sha256
+    assert db.fetchone("SELECT lease_token_digest FROM production_jobs")[0] is None
+    assert db.fetchone("SELECT count(*) FROM production_attempts")[0] == 1
+    assert db.fetchone("SELECT count(*) FROM production_packages")[0] == 0
+    assert dict(db.fetchone("SELECT * FROM approvals WHERE approval_id=?", (receipt["approval_id"],))) == old_grant
+    assert service.register(request)["job_id"] == receipt["job_id"]
+    # 01. Replays can return the same terminal receipt, never create a second result.
+    assert service.complete_recovery(*args)["tasks"][0]["recovery_provenance"] == expected
+    assert db.fetchone("SELECT count(*) FROM production_attempts")[0] == 1
+
+
+@pytest.mark.parametrize("fault", ["live_lease", "wrong_plan", "wrong_attempt", "wrong_task",
+                                    "wrong_admission", "wrong_workflow", "wrong_key", "signature",
+                                    "revoked_key", "conflicting_prompt"])
+def test_recovery_denies_untrusted_or_ambiguous_evidence(env, monkeypatch, fault):
+    _, db, service, *_ = env
+    case = _recovery_case(env, monkeypatch, expire=fault != "live_lease",
+                          bind_prompt=fault == "conflicting_prompt")
+    receipt, _, _, attempt, _ = case
+    def mutate(raw):
+        changes = {"wrong_plan": ("plan_digest", "0" * 64),
+                   "wrong_attempt": ("production_attempt_id", "00000000-0000-4000-8000-000000000001"),
+                   "wrong_task": ("task_id", "B_27183"),
+                   "wrong_admission": ("admitted_witness_sha256", "0" * 64),
+                   "wrong_workflow": ("workflow_sha256", "0" * 64),
+                   "wrong_key": ("worker_key_id", "wk-" + "0" * 40),
+                   "conflicting_prompt": ("prompt_id", "bc07d698-3ef0-4d5b-a242-bae790dbefca")}
+        if fault in changes:
+            field, value = changes[fault]
+            raw[field] = value
+    evidence = _recovery_evidence(env, case, mutation=mutate)
+    if fault == "signature":
+        evidence = evidence.model_copy(update={"signature": "2" * 128})
+    if fault == "revoked_key":
+        db.execute("UPDATE production_worker_keys SET revoked_at=?", (datetime.now(UTC).isoformat(),))
+    with pytest.raises(ValueError):
+        service.request_recovery(receipt["job_id"], evidence)
+    assert db.fetchone("SELECT count(*) FROM approvals")[0] == 1
+    assert dict(db.fetchone("SELECT * FROM production_attempts")) == attempt
+
+
+def test_recovery_approval_binds_exact_bytes_and_current_key(env, monkeypatch):
+    _, db, service, *_ = env
+    case = _recovery_case(env, monkeypatch)
+    receipt, _, _, attempt, _ = case
+    evidence = _recovery_evidence(env, case)
+    proposal = service.request_recovery(receipt["job_id"], evidence)
+    _approve_recovery(env, proposal)
+    altered = _recovery_evidence(env, case, mutation=lambda e: e.update(png_sha256="7" * 64))
+    with pytest.raises(ValueError):
+        service.complete_recovery(receipt["job_id"], altered, proposal["recovery_approval_id"],
+                                  proposal["recovery_request_digest"])
+    db.execute("UPDATE production_worker_keys SET revoked_at=?", (datetime.now(UTC).isoformat(),))
+    with pytest.raises(ValueError):
+        service.complete_recovery(receipt["job_id"], evidence, proposal["recovery_approval_id"],
+                                  proposal["recovery_request_digest"])
+    assert dict(db.fetchone("SELECT * FROM production_attempts")) == attempt
+
+
+def test_continuation_grant_excludes_recovered_task_and_preserves_original_attempt(env, monkeypatch):
+    _, db, service, approvals, request, *_ = env
+    case = _recovery_case(env, monkeypatch)
+    receipt, _, _, attempt, _ = case
+    evidence = _recovery_evidence(env, case)
+    proposal = service.request_recovery(receipt["job_id"], evidence)
+    _approve_recovery(env, proposal)
+    settled = service.complete_recovery(receipt["job_id"], evidence, proposal["recovery_approval_id"],
+                                        proposal["recovery_request_digest"])
+    fresh = service.request_continuation(receipt["job_id"], settled["request_digest"], settled["plan_digest"])
+    assert fresh["approval_status"] == "Pending"
+    assert fresh["job_id"] == receipt["job_id"]
+    scope = json.loads(db.fetchone("SELECT scope_json FROM approvals WHERE approval_id=?", (fresh["approval_id"],))[0])
+    assert scope["artifact_count"] == 3
+    assert scope["task_ids"] == ",".join(t.task_id for t in request.tasks[1:])
+    assert fresh["tasks"][0]["attempt_count"] == 1
+    assert all(t["attempt_count"] == 0 for t in fresh["tasks"][1:])
+    with pytest.raises(ValueError):
+        witness(env, fresh)
+    approvals.decide_for_control_center(
+        approval_id=fresh["approval_id"], decision="approve", request_digest=fresh["request_digest"],
+        idempotency_key="CPU-continuation-owner-decision", resolved_by="owner",
+        reason="Only the three never-claimed CPU tasks",
+    )
+    # 02. The original successful task is never admitted by the new scope.
+    for expected in request.tasks[1:]:
+        proof = witness(env, fresh)
+        assert proof.task_id == expected.task_id
+        claim = service.claim(fresh["job_id"], proof)
+        service.finish(fresh["job_id"], proof.task_id, "test-worker", claim["lease_token"],
+                       success=True, output_sha256="9" * 64)
+    with pytest.raises(ValueError):
+        witness(env, fresh)
+    assert db.fetchone("SELECT count(*) FROM production_attempts")[0] == 4
+    assert db.fetchone("SELECT count(*) FROM production_attempts WHERE production_task_id=?",
+                       (attempt["production_task_id"],))[0] == 1
+    assert db.fetchone("SELECT count(*) FROM production_jobs")[0] == 1
+    assert db.fetchone("SELECT count(*) FROM production_packages")[0] == 0
