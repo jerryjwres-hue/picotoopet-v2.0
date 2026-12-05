@@ -374,6 +374,12 @@ public static class P0MediaWorkerHost
                     {
                         break;
                     }
+                    catch (ProductionWorkerException error) when (error.Code == "MEDIA_WORKER_BUSY" && error.LockName is not null)
+                    {
+                        // 04. Local lock contention is not a Core outage. Stop this
+                        //     poll before dispatch, retain the journal and wait normally.
+                        logger.Info($"P0_LOCAL_LOCK_BLOCKED lock={error.LockName} hresult={error.NativeHResult.GetValueOrDefault():X8}");
+                    }
                     catch (Exception error)
                     {
                         // ── Only reinitialize after an actual Core failure; no 15s churn. ──

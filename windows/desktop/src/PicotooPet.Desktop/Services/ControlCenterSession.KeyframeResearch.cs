@@ -59,6 +59,20 @@ public sealed partial class ControlCenterSession
                 executor, pairing.Fingerprint, journal, comfy, ct).ConfigureAwait(false);
             return await ReadImportedKeyframeResearchAsync(ct).ConfigureAwait(false);
         }
+        catch (ProductionWorkerException error)
+        {
+            // 02. Keep exact lock diagnostics in the GUI's own sanitized log;
+            //     the separate background Worker log is not this action's result.
+            var code = error.Code.Length <= 96 && error.Code.All(ch => ch is (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '_')
+                ? error.Code : "UNCLASSIFIED";
+            _logger.Info($"KEYFRAME_EXECUTION_STOPPED code={code} lock={error.LockName ?? "none"} hresult={error.NativeHResult.GetValueOrDefault():X8}");
+            throw;
+        }
+        catch (Exception error)
+        {
+            _logger.Info($"KEYFRAME_EXECUTION_STOPPED exception_type={error.GetType().Name}");
+            throw;
+        }
         finally { _keyframeResearchAction.Release(); }
     }
 

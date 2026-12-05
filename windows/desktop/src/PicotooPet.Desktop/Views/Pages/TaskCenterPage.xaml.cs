@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using PicotooPet.Desktop.ViewModels;
+using PicotooPet.Desktop.Core.Production;
 using PicotooPet.Desktop.Views;
 
 namespace PicotooPet.Desktop.Views.Pages;
@@ -27,6 +28,12 @@ public partial class TaskCenterPage : System.Windows.Controls.UserControl
             ResearchStatus.Text = $"Core：{receipt.GetProperty("status").GetString()}；执行审批：{receipt.GetProperty("approval_status").GetString()}；审批 ID：{receipt.GetProperty("approval_id").GetString()}\n"
                 + string.Join("；", tasks.Select(t => $"{t.GetProperty("task_id").GetString()}={t.GetProperty("status").GetString()}"))
                 + "\n输出：%LOCALAPPDATA%/PicotooPetV2/MediaWorker/v1/research/keyframes/实验包SHA256/；完成仅表示候选文件通过技术核验，仍需视觉审核。";
+        }
+        catch (ProductionWorkerException error) when (error.Code is "KEYFRAME_PRECLAIM_GPU_WAIT_TIMEOUT" or "KEYFRAME_PRECLAIM_GPU_ACCESS_FAILED")
+        {
+            // 05. Only the typed initial acquisition failure proves this action
+            //     never entered claim/POST. All later exceptions remain conservative.
+            ResearchStatus.Text = $"本次执行在领取前停止：{error.Code}。本次尚未发送领取或 GPU 提交请求；请刷新 Core 审批和任务状态，不自动重试。";
         }
         catch (Exception)
         {

@@ -86,7 +86,29 @@ internal static class KeyframeResearchHttpEntryTests
             File.Delete(Path.Combine(root, "occupied"));
             Check(!File.Exists(Path.Combine(root, "simulated-post-count.txt")), "occupied queue cannot POST");
             var journal = new ProductionSubmissionJournal(ProductionSubmissionJournal.DefaultRoot);
-            using (var held = journal.AcquireGpu()) await Denied(() => session.ExecuteImportedKeyframeResearchAsync(CancellationToken.None));
+            // 04. A lasting lock must time out, and cancellation must release
+            //     the waiter without claiming, signing or submitting anything.
+            using (var held = journal.AcquireGpu())
+            {
+                using var cancelled = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+                var wasCancelled = false;
+                try { using var unexpected = await journal.AcquireGpuForResearchAsync(cancelled.Token); }
+                catch (OperationCanceledException) when (cancelled.IsCancellationRequested) { wasCancelled = true; }
+                Check(wasCancelled, "pre-claim lock wait is cancellable");
+                var timedOut = false;
+                try { await session.ExecuteImportedKeyframeResearchAsync(CancellationToken.None); }
+                catch (ProductionWorkerException error) when (error.Code == "KEYFRAME_PRECLAIM_GPU_WAIT_TIMEOUT")
+                {
+                    timedOut = error.LockName == "gpu.lock" && error.IsFileLockContention;
+                }
+                Check(timedOut, "persistent lock must have a typed pre-claim timeout");
+            }
+            var untouched = await session.ReadImportedKeyframeResearchAsync(CancellationToken.None);
+            Check(untouched.GetProperty("tasks").EnumerateArray().All(t =>
+                t.GetProperty("status").GetString() == "Pending" && t.GetProperty("attempt_count").GetInt32() == 0),
+                "contention must not consume any task attempt");
+            Check(journal.Pending().Count == 0 && !File.Exists(Path.Combine(root, "simulated-post-count.txt")),
+                "contention leaves no reservation or POST");
             var permit = Path.Combine(ProductionSubmissionJournal.DefaultRoot, "three-shot-acceptance.json");
             var armed = permit + ".armed";
             File.WriteAllText(permit, "{\"mode\":\"allow_ltx_batch\",\"unrelated_batch\":true}");

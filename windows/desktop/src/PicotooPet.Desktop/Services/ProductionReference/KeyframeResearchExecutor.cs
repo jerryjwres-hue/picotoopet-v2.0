@@ -11,7 +11,9 @@ internal static class KeyframeResearchExecutor
         JsonElement receipt, string dataRoot, string researchRoot, string keyRoot, string executor, string fingerprint,
         ProductionSubmissionJournal journal, ComfyProductionClient comfy, CancellationToken ct)
     {
-        using var gpu = journal.AcquireGpu();
+        // 01. A transient competing poll may finish before admission. The wait
+        //     is strictly before any scope, signature, journal reservation or POST.
+        using var gpu = await journal.AcquireGpuForResearchAsync(ct).ConfigureAwait(false);
         if (journal.Pending().Count != 0) throw new ProductionWorkerException("MEDIA_PENDING_RECONCILIATION");
         var job = receipt.GetProperty("job_id").GetString()!;
         var plan = receipt.GetProperty("plan_digest").GetString()!;
