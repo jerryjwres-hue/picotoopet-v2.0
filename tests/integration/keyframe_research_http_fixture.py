@@ -62,10 +62,12 @@ def main():
             metadata = PngInfo()
             metadata.add_text("prompt", json.dumps(graph))
             Image.new("RGB", (8, 8), color=(len(completed), 128, 128)).save(path, pnginfo=metadata)
+            # Regression: preserve the native Windows separator in Comfy history.
+            # The original fixture normalized it and hid a real collection failure.
             completed[prompt_id] = {"status": {"completed": True, "status_str": "success"},
                 "prompt": [1, prompt_id, graph, {}, [save_id]],
                 "outputs": {save_id: {"images": [{"filename": path.name,
-                    "subfolder": str(Path(prefix).parent).replace("\\", "/"), "type": "output"}]}}}
+                    "subfolder": str(Path(prefix).parent), "type": "output"}]}}}
             # 01. Hold the first CPU result long enough for the real 15-second
             #     background Worker poll to encounter the research GPU lock.
             visible_after[prompt_id] = time.monotonic() + (
