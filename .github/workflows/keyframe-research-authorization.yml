@@ -1,7 +1,7 @@
 name: Keyframe Research Authorization CPU Only
 on:
   push:
-    branches: [feat/keyframe-research-gpu-authorization]
+    branches: [feat/keyframe-research-gpu-authorization, fix/keyframe-research-runtime-contention-20261204]
   workflow_dispatch:
 permissions:
   contents: read
