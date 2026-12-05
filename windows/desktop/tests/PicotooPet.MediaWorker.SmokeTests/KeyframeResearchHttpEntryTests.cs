@@ -348,8 +348,12 @@ internal static class KeyframeResearchHttpEntryTests
         File.WriteAllBytes(originalPath, [1, 2, 3]);
         try { await Denied(Propose); }
         finally { File.WriteAllBytes(originalPath, originalBytes); }
-        var proposal = await Propose();
-        Check(proposal.GetProperty("approval_status").GetString() == "Pending", "recovery cannot auto-approve");
+        // 11. Use the native page's actual collection request, not a direct
+        //     Session call, for the successful proposal path.
+        await RecoveryThroughWpfAsync(reopened, "ResearchRequestRecovery", legacyPath, "recovery_approval_status", "Pending");
+        var proposal = JsonSerializer.Deserialize<JsonElement>(File.ReadAllBytes(Path.Combine(resultRoot, "A_27183.recovery-approval.json")));
+        Check(proposal.GetProperty("recovery_approval_id").GetString() is { Length: > 0 },
+            "native proposal persists exact approval identity");
         await Denied(() => Complete(reopened));
         Check(File.ReadAllText(Path.Combine(root, "simulated-post-count.txt")) == "1", "proposal cannot render");
         async Task Approve(JsonElement grant, string idField, string digestField, string idempotency)
@@ -374,7 +378,8 @@ internal static class KeyframeResearchHttpEntryTests
         typeof(ControlCenterSession).GetField("_macBaseUrl", BindingFlags.Instance | BindingFlags.NonPublic)!
             .SetValue(restarted, "http://127.0.0.1:18771/");
         await restarted.ImportKeyframeResearchPackageAsync(package, sha, CancellationToken.None);
-        var settled = await Complete(restarted);
+        await RecoveryThroughWpfAsync(restarted, "ResearchCompleteRecovery", null, "status", "NeedsHuman");
+        var settled = await restarted.ReadImportedKeyframeResearchAsync(CancellationToken.None);
         var first = settled.GetProperty("tasks")[0];
         Check(first.GetProperty("status").GetString() == "Succeeded" && first.GetProperty("attempt_count").GetInt32() == 1,
             "settle the original attempt only");
@@ -383,7 +388,8 @@ internal static class KeyframeResearchHttpEntryTests
         Check(journal.Pending().Count == 0 && journal.Read(marker.JobId, marker.TaskId)?.Phase == "Settled",
             "local journal settles only after exact Core confirmation");
         Check(File.ReadAllText(Path.Combine(root, "simulated-post-count.txt")) == "1", "zero recovery submissions");
-        var remaining = await Invoke(restarted, "RequestImportedKeyframeContinuationAsync", CancellationToken.None);
+        await RecoveryThroughWpfAsync(restarted, "ResearchContinue", null, "approval_status", "Pending");
+        var remaining = await restarted.ReadImportedKeyframeResearchAsync(CancellationToken.None);
         Check(remaining.GetProperty("approval_status").GetString() == "Pending", "separate owner grant");
         await Denied(() => restarted.ExecuteImportedKeyframeResearchAsync(CancellationToken.None));
         await Approve(remaining, "approval_id", "request_digest", "cpu-continuation-owner");
@@ -394,6 +400,61 @@ internal static class KeyframeResearchHttpEntryTests
         Check(File.ReadAllText(Path.Combine(root, "simulated-post-count.txt")) == "4", "three additional CPU posts only");
         Check(originalBytes.SequenceEqual(File.ReadAllBytes(originalPath)), "original PNG never overwritten");
         Console.WriteLine("KEYFRAME_RECOVERY_PUBLIC_SESSION=PASS;RECOVERY_POSTS=0;REAL_GPU_POST=0");
+    }
+
+    // 12. Native WPF recovery actions, with a real Core and real paired signer.
+    //     The test fills the same read-only evidence path selected by the file
+    //     dialog; it never supplies a fake hash or synthetic approval response.
+    private static async Task RecoveryThroughWpfAsync(ControlCenterSession session, string actionName,
+        string? legacyPath, string expectedField, string expectedValue)
+    {
+        var complete = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(dispatcher));
+            dispatcher.BeginInvoke(new Action(async () =>
+            {
+                try
+                {
+                    var page = new PicotooPet.Desktop.Views.Pages.TaskCenterPage
+                    {
+                        DataContext = new PicotooPet.Desktop.ViewModels.TaskCenterPageViewModel(session, session.Snapshot),
+                    };
+                    var refresh = (System.Windows.Controls.Button)page.FindName("ResearchRefresh");
+                    var action = (System.Windows.Controls.Button)page.FindName(actionName);
+                    var status = (System.Windows.Controls.TextBlock)page.FindName("ResearchStatus");
+                    var import = (System.Windows.Controls.Button)page.FindName("ResearchImport");
+                    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+                    async Task Click(System.Windows.Controls.Button button)
+                    {
+                        Check(button.IsEnabled, "native recovery control must be available: " + button.Name);
+                        button.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, button));
+                        while (!import.IsEnabled) await Task.Delay(50, deadline.Token);
+                    }
+                    await Click(refresh);
+                    if (legacyPath is not null)
+                        ((System.Windows.Controls.TextBox)page.FindName("ResearchLegacyEvidencePath")).Text = legacyPath;
+                    Check(!((System.Windows.Controls.Button)page.FindName("ResearchExecute")).IsEnabled,
+                        "unresolved/recovered expired state cannot offer ordinary execution");
+                    await Click(action);
+                    var method = typeof(ControlCenterSession).GetMethod("ReadImportedKeyframeOperatorStateAsync");
+                    Check(method is not null, "real read-only operator state entry");
+                    var receipt = await (Task<JsonElement>)method!.Invoke(session, [CancellationToken.None])!;
+                    Check(receipt.GetProperty(expectedField).GetString() == expectedValue,
+                        "native action must update actual Core-backed operator state: " + expectedField);
+                    Check(status.Text.Contains(expectedValue, StringComparison.Ordinal), "native receipt displays resulting state");
+                    complete.TrySetResult(true);
+                }
+                catch (Exception error) { complete.TrySetException(error); }
+                finally { dispatcher.BeginInvokeShutdown(System.Windows.Threading.DispatcherPriority.Normal); }
+            }));
+            System.Windows.Threading.Dispatcher.Run();
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        await complete.Task.WaitAsync(TimeSpan.FromSeconds(60));
+        Check(thread.Join(TimeSpan.FromSeconds(5)), "native recovery dispatcher exited");
     }
 
     // 09. Native WPF click through the real page, ViewModel and Session.
