@@ -10,6 +10,9 @@ dependencies = [
   "fastapi>=0.128,<1",
   "httpx>=0.28,<1",
   "mcp[cli]>=1.27,<2",
+  # 01. FastAPI 0.165.1 native telemetry calls the pre-1.46 logging API.
+  #     Keep the offline wheelhouse aligned with the verified CI environment.
+  "opentelemetry-api==1.45.3",
   "pydantic>=2.12,<3",
   "pydantic-ai-slim[openai]>=1.0,<2",
   "pydantic-settings>=2.10,<3",

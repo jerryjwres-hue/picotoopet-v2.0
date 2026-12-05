@@ -1,6 +1,14 @@
 name: Mac Core Slice B CI
 
 on:
+  # 01. Exact isolated candidate, on disposable hosted Apple Silicon.
+  push:
+    branches: [fix/keyframe-research-runtime-contention-20261204]
+    paths:
+      - ".github/workflows/macos-core-slice-b-ci.yml"
+      - "pyproject.toml"
+      - "src/**"
+      - "tests/**"
   pull_request:
     paths:
       - ".github/workflows/macos-core-slice-b-ci.yml"
@@ -53,7 +61,7 @@ jobs:
           # Exact stacked candidate must build its own arm64 package; no runtime changes.
           ASSET_INTAKE_CANDIDATE: ${{ github.event_name == 'pull_request' && github.head_ref == 'integrate/p0-asset-intake-device-candidate-20261123' && github.base_ref == 'feat/p0-1b-windows-existing-asset-registration-20261123' }}
         run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" || "$ASSET_INTAKE_CANDIDATE" == "true" ]]; then
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" || "$ASSET_INTAKE_CANDIDATE" == "true" || "${{ github.ref_name }}" == "fix/keyframe-research-runtime-contention-20261204" ]]; then
             python scripts/detect_component_impact.py \
               --baselines contracts/release/component-baselines.json \
               --head "$HEAD_SHA" \
