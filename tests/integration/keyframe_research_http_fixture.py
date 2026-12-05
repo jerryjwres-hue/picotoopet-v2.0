@@ -2,21 +2,20 @@
 
 Never packaged. No production/user DB, model or renderer is opened.
 """
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+import time
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
-from types import SimpleNamespace
 
 from fastapi import FastAPI
-from picotoopet_core.api.errors import install_error_handlers
-from picotoopet_core.api.routes import approvals, keyframe_research
+from picotoopet_core.api.app import create_app
+from picotoopet_core.config.models import AppSettings
+from picotoopet_core.config.paths import RuntimePaths
 from picotoopet_core.db.database import Database
-from picotoopet_core.handoffs.approvals import HandoffApprovalService
-from picotoopet_core.handoffs.service import HandoffService
-from picotoopet_core.queue.repository import QueueRepository
+from picotoopet_core.production import keyframe_research as research_service
 
 
 def main():
@@ -34,6 +33,7 @@ def main():
         app = FastAPI()
         completed = {}
         queue_count = 0
+        visible_after = {}
 
         @app.get("/queue")
         def queue():
@@ -66,17 +66,33 @@ def main():
                 "prompt": [1, prompt_id, graph, {}, [save_id]],
                 "outputs": {save_id: {"images": [{"filename": path.name,
                     "subfolder": str(Path(prefix).parent).replace("\\", "/"), "type": "output"}]}}}
+            # 01. Hold the first CPU result long enough for the real 15-second
+            #     background Worker poll to encounter the research GPU lock.
+            visible_after[prompt_id] = time.monotonic() + (
+                20 if prompt_id == "cpu-only-1" and (root / "native-worker-active").exists() else 0)
             (root / "simulated-post-count.txt").write_text(str(len(completed)))
             return {"prompt_id": prompt_id}
 
         @app.get("/history/{prompt}")
         def history(prompt: str):
-            return {prompt: completed[prompt]} if prompt in completed else {}
+            return {prompt: completed[prompt]} if (
+                prompt in completed and time.monotonic() >= visible_after[prompt]) else {}
         uvicorn.run(app, host="127.0.0.1", port=8188, log_level="error", access_log=False)
         return
-    db = Database(root / "core.sqlite3")
-    db.open()
-    db.apply_migrations()
+    # 02. Run the entire shipping FastAPI app in a disposable Core root.
+    #     No user DB, real model server or external provider is reachable.
+    paths = RuntimePaths.from_root(root / "core-runtime")
+    if args.mode == "core":
+        settings = AppSettings(paths=paths, api_token=os.environ["KEYFRAME_CI_BEARER"],
+                               api_host="127.0.0.1", api_port=18771,
+                               ollama_base_url="http://127.0.0.1:1",
+                               local_intelligence_base_url="http://127.0.0.1:1/v1/")
+        app = create_app(settings)
+        db = app.state.services.database
+    else:
+        db = Database(paths.database_file)
+        db.open()
+        db.apply_migrations()
     if args.mode == "assert-revoked":
         assert db.scalar("SELECT COUNT(*) FROM production_jobs WHERE status='Cancelled'") == 1
         assert (root / "revocation-triggered.txt").exists()
@@ -89,6 +105,18 @@ def main():
         assert db.scalar("SELECT COUNT(*) FROM production_worker_challenges WHERE consumed_at IS NOT NULL") == 4
         assert db.scalar("SELECT COUNT(*) FROM production_packages") == 0
         assert (root / "simulated-post-count.txt").read_text() == "4"
+        # 03. Independent database evidence, not just a successful client receipt.
+        assert db.scalar("SELECT COUNT(*) FROM production_jobs") == 1
+        assert db.scalar("SELECT COUNT(*) FROM approvals WHERE approval_type='production.keyframe_research.v1'") == 2
+        original = json.loads((root / "original-approval.json").read_text(encoding="utf-8"))
+        old = db.fetchone("SELECT * FROM approvals WHERE approval_id=?", (original["approval_id"],))
+        assert old["status"] == "Approved" and old["expires_at"] == original["approval_expires_at"]
+        plan = json.loads(db.fetchone("SELECT plan_json FROM production_jobs")[0])
+        assert plan["reauthorization_history"][-1]["approval_id"] == original["approval_id"]
+        assert plan["reauthorization_history"][-1]["plan_digest"] == original["plan_digest"]
+        assert plan["approval_id"] != original["approval_id"]
+        assert (root / "native-worker-verified").exists()
+        print("KEYFRAME_REAUTHORIZATION_NATIVE_WORKER_E2E=PASS;SIMULATED_COMFY_POSTS=4;REAL_GPU_POST=0;PRODUCTION_ASSETS=0")
         print("KEYFRAME_REAL_CORE_WORKER_E2E=PASS;SIMULATED_COMFY_POSTS=4;REAL_GPU_POST=0;PRODUCTION_ASSETS=0")
         return
     identity = json.loads((root / "identity-public.json").read_text(encoding="utf-8"))
@@ -97,13 +125,27 @@ def main():
                (identity["key_id"], identity["executor_id"], identity["public_key_hex"], identity["fingerprint"],
                 "ephemeral-cpu-ci", hashlib.sha256(b"CI-only-policy").hexdigest(), datetime.now(UTC).isoformat(),
                 "OPERATOR_TRUSTED_PRIVATE_HOST_V1"))
-    approval_service = HandoffApprovalService(db, QueueRepository(db))
-    app = FastAPI()
-    install_error_handlers(app)
-    app.include_router(keyframe_research.router, prefix="/api/v1")
-    app.include_router(approvals.router, prefix="/api/v1")
-    app.state.services = SimpleNamespace(database=db, approvals=approval_service,
-        handoffs=HandoffService(db, approval_service), settings=SimpleNamespace(api_token=os.environ["KEYFRAME_CI_BEARER"]))
+    # 04. The fixture advances only the research service's clock, without
+    #     rewriting any signed/immutable old approval. Never shipped.
+    class ResearchFixtureClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            current = datetime.now(UTC)
+            marker = root / "advance-approval-clock"
+            if marker.exists():
+                current += timedelta(hours=2)
+            return current.astimezone(tz) if tz is not None else current.replace(tzinfo=None)
+
+    research_service.datetime = ResearchFixtureClock
+
+    @app.middleware("http")
+    async def count_worker_polls(request, call_next):
+        response = await call_next(request)
+        if request.method == "GET" and request.url.path == "/api/v1/production/jobs" and response.status_code == 200:
+            # Only the native Worker calls this route in this fixture.
+            with (root / "native-worker-polls").open("a", encoding="utf-8") as stream:
+                stream.write("poll\\n")
+        return response
     import uvicorn
     uvicorn.run(app, host="127.0.0.1", port=18771, log_level="error", access_log=False)
 

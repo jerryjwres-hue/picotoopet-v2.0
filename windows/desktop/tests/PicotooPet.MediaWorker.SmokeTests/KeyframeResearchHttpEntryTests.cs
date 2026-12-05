@@ -21,7 +21,8 @@ internal static class KeyframeResearchHttpEntryTests
     internal static async Task RunAsync(string mode)
     {
         var root = Environment.GetEnvironmentVariable("KEYFRAME_CI_ROOT")!;
-        if (Environment.GetEnvironmentVariable("CI") != "true" || Environment.GetEnvironmentVariable("KEYFRAME_EPHEMERAL_CI") != "1"
+        if (Environment.GetEnvironmentVariable("CI") != "true" || Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true"
+            || Environment.GetEnvironmentVariable("KEYFRAME_EPHEMERAL_CI") != "1"
             || !Path.IsPathFullyQualified(root) || !Path.GetFileName(root).StartsWith("keyframe-ci-", StringComparison.Ordinal))
             throw new InvalidOperationException("EPHEMERAL_CI_REQUIRED");
         // 01. Disposable second process holds the real shared GPU file.
@@ -81,6 +82,34 @@ internal static class KeyframeResearchHttpEntryTests
                 Check(!File.Exists(Path.Combine(root, "simulated-post-count.txt")), "revoked-during-queue must never submit");
                 return;
             }
+            // 05. Exercise the public renewal path, with the actual old grant
+            //     approved first. The fixture clock leaves its bytes untouched.
+            await Denied(() => session.RequestImportedKeyframeReauthorizationAsync(CancellationToken.None));
+            var oldReceipt = await session.ReadImportedKeyframeResearchAsync(CancellationToken.None);
+            File.WriteAllText(Path.Combine(root, "original-approval.json"), oldReceipt.GetRawText());
+            File.WriteAllText(Path.Combine(root, "advance-approval-clock"), "advance");
+            var expired = await session.ReadImportedKeyframeResearchAsync(CancellationToken.None);
+            Check(expired.GetProperty("approval_expired").GetBoolean()
+                && expired.GetProperty("reauthorization_eligible").GetBoolean(), "expired original grant is unused");
+            var renewed = await session.RequestImportedKeyframeReauthorizationAsync(CancellationToken.None);
+            Check(renewed.GetProperty("approval_status").GetString() == "Pending"
+                && renewed.GetProperty("job_id").GetString() == receipt.GetProperty("job_id").GetString()
+                && renewed.GetProperty("approval_id").GetString() != receipt.GetProperty("approval_id").GetString(),
+                "new Pending approval on same job, not an automatic grant");
+            await Denied(() => session.ExecuteImportedKeyframeResearchAsync(CancellationToken.None));
+            await Denied(() => session.RequestImportedKeyframeReauthorizationAsync(CancellationToken.None));
+            Check(!File.Exists(Path.Combine(root, "simulated-post-count.txt")), "new Pending approval cannot render");
+            using (var renewedRequest = new HttpRequestMessage(HttpMethod.Post,
+                "api/v1/approvals/" + renewed.GetProperty("approval_id").GetString() + "/decision"))
+            {
+                renewedRequest.Headers.Add("Idempotency-Key", "cpu-fixture-renewed-owner");
+                renewedRequest.Content = JsonContent.Create(new { decision = "approve",
+                    request_digest = renewed.GetProperty("request_digest").GetString(),
+                    reason = "Explicit CPU fixture reapproval of unchanged scope" });
+                using var renewedDecision = await http.SendAsync(renewedRequest);
+                Check(renewedDecision.IsSuccessStatusCode, "existing Approval Center approves only the fresh grant");
+            }
+            receipt = renewed;
             File.WriteAllText(Path.Combine(root, "occupied"), "other GPU task");
             await Denied(() => session.ExecuteImportedKeyframeResearchAsync(CancellationToken.None));
             File.Delete(Path.Combine(root, "occupied"));
@@ -111,9 +140,39 @@ internal static class KeyframeResearchHttpEntryTests
                 "contention leaves no reservation or POST");
             var permit = Path.Combine(ProductionSubmissionJournal.DefaultRoot, "three-shot-acceptance.json");
             var armed = permit + ".armed";
-            File.WriteAllText(permit, "{\"mode\":\"allow_ltx_batch\",\"unrelated_batch\":true}");
+            File.WriteAllText(permit, "{\"schema_version\":\"1.0\",\"mode\":\"hold\"}");
             File.WriteAllText(armed, "HOLD");
             var before = File.ReadAllBytes(permit); var beforeArmed = File.ReadAllBytes(armed);
+            // 06. Start the actual native same-EXE background host, not a mock
+            //     worker. The disposable CI profile has no production pairing.
+            var desktopRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "PicotooPetV2", "Desktop");
+            var settingsPath = Path.Combine(desktopRoot, "settings.json");
+            var nativeToken = new CredentialManagerTokenStore();
+            Check(nativeToken.Read() is null && !File.Exists(settingsPath), "disposable CI profile required");
+            var nativeExe = Path.GetFullPath(Path.Combine("windows", "desktop", "src", "PicotooPet.Desktop",
+                "bin", "Release", "net10.0-windows10.0.19041.0", "Picotoo Pet AI.exe"));
+            Check(File.Exists(nativeExe), "real shipping application build required");
+            var nativeLog = Path.Combine(desktopRoot, "logs", "media-worker.log");
+            int PollCount() => File.Exists(Path.Combine(root, "native-worker-polls"))
+                ? File.ReadAllLines(Path.Combine(root, "native-worker-polls")).Length : 0;
+            System.Diagnostics.Process? nativeWorker = null;
+            try
+            {
+                nativeToken.Save(token);
+                await new DesktopSettingsStore(settingsPath).SaveAsync(new DesktopSettings("http://127.0.0.1:18771/"), CancellationToken.None);
+                nativeWorker = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(nativeExe)
+                {
+                    UseShellExecute = false, CreateNoWindow = true,
+                    ArgumentList = { "--p0-media-worker" },
+                }) ?? throw new InvalidOperationException("KEYFRAME_NATIVE_WORKER_START_FAILED");
+                using (var ready = new CancellationTokenSource(TimeSpan.FromSeconds(45)))
+                    while (PollCount() < 2)
+                    {
+                        Check(!nativeWorker.HasExited, "actual Worker must stay online");
+                        await Task.Delay(100, ready.Token);
+                    }
+                File.WriteAllText(Path.Combine(root, "native-worker-active"), "yes");
             // 02. Reproduce a competing process before the public research entry.
             //     Unlike the indefinitely held negative above, this lock is temporary.
             using var holder = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!)
@@ -122,7 +181,7 @@ internal static class KeyframeResearchHttpEntryTests
                 CreateNoWindow = true,
                 ArgumentList = { "--keyframe-http-entry", "hold-gpu" },
             }) ?? throw new InvalidOperationException("KEYFRAME_CONTENTION_HOLDER_START_FAILED");
-            using var holderDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+            using var holderDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             try
             {
                 while (!File.Exists(Path.Combine(root, "contention-ready")))
@@ -131,7 +190,9 @@ internal static class KeyframeResearchHttpEntryTests
                     await Task.Delay(20, holderDeadline.Token);
                 }
                 File.WriteAllText(Path.Combine(root, "contention-start"), "execute");
-                var result = await session.ExecuteImportedKeyframeResearchAsync(CancellationToken.None);
+                // 07. Click the actual WPF Task Center button on a native STA.
+                await ExecuteThroughWpfAsync(session);
+                var result = await session.ReadImportedKeyframeResearchAsync(CancellationToken.None);
                 Check(result.GetProperty("tasks").EnumerateArray().All(t => t.GetProperty("status").GetString() == "Succeeded"), "four real Core completions");
                 await holder.WaitForExitAsync(holderDeadline.Token);
                 Check(holder.ExitCode == 0, "temporary lock holder exited cleanly");
@@ -146,6 +207,41 @@ internal static class KeyframeResearchHttpEntryTests
                     await holder.WaitForExitAsync(cleanup.Token);
                 }
             }
+                Check(!nativeWorker.HasExited, "background Worker survived the research execution");
+                var priorPolls = PollCount();
+                using (var resumed = new CancellationTokenSource(TimeSpan.FromSeconds(45)))
+                    while (PollCount() <= priorPolls)
+                    {
+                        Check(!nativeWorker.HasExited, "background Worker must resume without restart");
+                        await Task.Delay(100, resumed.Token);
+                    }
+            }
+            finally
+            {
+                // 08. Only cooperative Exit of this disposable CI child.
+                //     No production process, lock or user configuration is removed.
+                try
+                {
+                    if (nativeWorker is not null && !nativeWorker.HasExited)
+                    {
+                        P0MediaWorkerHost.RequestExplicitStop();
+                        using var stopped = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+                        await nativeWorker.WaitForExitAsync(stopped.Token);
+                    }
+                    if (nativeWorker is not null)
+                        Check(nativeWorker.ExitCode == 0, "native Worker cooperative Exit");
+                }
+                finally
+                {
+                    nativeWorker?.Dispose();
+                    nativeToken.Delete();
+                    if (File.Exists(settingsPath)) File.Delete(settingsPath);
+                }
+            }
+            Check(File.Exists(nativeLog) && File.ReadAllText(nativeLog).Contains("P0_LOCAL_LOCK_BLOCKED lock=gpu.lock", StringComparison.Ordinal),
+                "native background poll must actually encounter the held GPU lock");
+            File.WriteAllText(Path.Combine(root, "native-worker-verified"), "poll blocked safely, resumed, exited");
+            Console.WriteLine("KEYFRAME_NATIVE_WPF_WORKER_CONCURRENT=PASS");
             Check(File.ReadAllBytes(permit).SequenceEqual(before) && File.ReadAllBytes(armed).SequenceEqual(beforeArmed), "LTX permit/HOLD unchanged");
             var outputs = Path.Combine(ProductionSubmissionJournal.DefaultRoot, "research", "keyframes", sha);
             foreach (var task in FrozenKeyframeResearchPackage.TaskIds)
@@ -180,6 +276,45 @@ internal static class KeyframeResearchHttpEntryTests
             Console.WriteLine("KEYFRAME_PUBLIC_SESSION_ENTRY=PASS;REAL_CORE_SIGNER_APPROVAL=PASS;ORIGINAL_PNG_COLLECTION=4;REAL_GPU_POST=0");
         }
         finally { tokenStore.Delete(); }
+    }
+
+    // 09. Native WPF click through the real page, ViewModel and Session.
+    //     No replacement UI, injected renderer or private handler shortcut.
+    private static async Task ExecuteThroughWpfAsync(ControlCenterSession session)
+    {
+        var complete = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(dispatcher));
+            dispatcher.BeginInvoke(new Action(async () =>
+            {
+                try
+                {
+                    var page = new PicotooPet.Desktop.Views.Pages.TaskCenterPage
+                    {
+                        DataContext = new PicotooPet.Desktop.ViewModels.TaskCenterPageViewModel(session, session.Snapshot),
+                    };
+                    var execute = (System.Windows.Controls.Button)page.FindName("ResearchExecute");
+                    var status = (System.Windows.Controls.TextBlock)page.FindName("ResearchStatus");
+                    execute.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, execute));
+                    Check(!execute.IsEnabled, "actual WPF execute button is disabled while running");
+                    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+                    while (!execute.IsEnabled)
+                        await Task.Delay(100, deadline.Token);
+                    Check(FrozenKeyframeResearchPackage.TaskIds.All(id => status.Text.Contains(id + "=Succeeded", StringComparison.Ordinal)),
+                        "actual WPF receipt must show all four completions");
+                    complete.TrySetResult(true);
+                }
+                catch (Exception error) { complete.TrySetException(error); }
+                finally { dispatcher.BeginInvokeShutdown(System.Windows.Threading.DispatcherPriority.Normal); }
+            }));
+            System.Windows.Threading.Dispatcher.Run();
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        await complete.Task.WaitAsync(TimeSpan.FromSeconds(100));
+        Check(thread.Join(TimeSpan.FromSeconds(5)), "native Task Center dispatcher exited");
     }
 
     internal static void MakePackage(string root, bool crlf = true)
