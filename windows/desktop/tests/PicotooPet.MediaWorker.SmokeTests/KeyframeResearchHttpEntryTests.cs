@@ -74,9 +74,10 @@ internal static class KeyframeResearchHttpEntryTests
             request.Content = JsonContent.Create(new { decision = "approve", request_digest = receipt.GetProperty("request_digest").GetString(), reason = "Synthetic CPU-only test; no GPU" });
             using var approved = await http.SendAsync(request);
             Check(approved.IsSuccessStatusCode, "real approval center endpoint");
-            if (mode is "run-recovery-complete" or "run-recovery-legacy")
+            if (mode is "run-recovery-complete" or "run-recovery-legacy" or "run-recovery-legacy-bom")
             {
-                await ExerciseRecoveryAsync(root, mode == "run-recovery-legacy", session, http, tokenStore, package, sha, receipt);
+                await ExerciseRecoveryAsync(root, mode != "run-recovery-complete", mode == "run-recovery-legacy-bom",
+                    session, http, tokenStore, package, sha, receipt);
                 return;
             }
             if (mode == "run-revoke")
@@ -294,7 +295,7 @@ internal static class KeyframeResearchHttpEntryTests
 
     // 10. Actual signed Core attempt, original PNG and interrupted collection.
     //     Reflection keeps this RED test compiling before the public entries exist.
-    private static async Task ExerciseRecoveryAsync(string root, bool legacy, ControlCenterSession session,
+    private static async Task ExerciseRecoveryAsync(string root, bool legacy, bool legacyBom, ControlCenterSession session,
         HttpClient http, CredentialManagerTokenStore tokenStore, string package, string sha, JsonElement initial)
     {
         if (legacy) File.WriteAllText(Path.Combine(root, "legacy-fixture"), "yes");
@@ -310,13 +311,20 @@ internal static class KeyframeResearchHttpEntryTests
         var history = Path.Combine(resultRoot, "A_27183.history.json");
         Check(File.Exists(history), "original terminal history must be durable before failure");
         string? legacyPath = null;
+        byte[]? legacyOriginalBytes = null;
         if (legacy)
         {
             var source = JsonNode.Parse(File.ReadAllBytes(history))![marker.PromptId!]!.AsObject();
             // Disposable fixture ONLY: reproduce the historical partial export.
             legacyPath = Path.Combine(root, "legacy-status-outputs.json");
+            // 14. Windows PowerShell exports UTF-8 with an EF BB BF BOM.
+            //     Preserve raw evidence bytes; only the parser may skip a BOM.
             File.WriteAllText(legacyPath, new JsonObject { ["status"] = source["status"]!.DeepClone(),
-                ["outputs"] = source["outputs"]!.DeepClone() }.ToJsonString());
+                ["outputs"] = source["outputs"]!.DeepClone() }.ToJsonString(
+                    new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(legacyBom));
+            legacyOriginalBytes = File.ReadAllBytes(legacyPath);
+            Check(legacyOriginalBytes.AsSpan().StartsWith(new byte[] { 0xEF, 0xBB, 0xBF }) == legacyBom,
+                "fixture must reproduce the requested Windows export encoding");
             File.Delete(history);
         }
         File.WriteAllText(Path.Combine(root, "forget-first-history"), "yes");
@@ -351,6 +359,25 @@ internal static class KeyframeResearchHttpEntryTests
         // 11. Use the native page's actual collection request, not a direct
         //     Session call, for the successful proposal path.
         await RecoveryThroughWpfAsync(reopened, "ResearchRequestRecovery", legacyPath, "recovery_approval_status", "Pending");
+        if (legacy)
+        {
+            var saved = File.ReadAllBytes(Path.Combine(resultRoot, "A_27183.recovery-history.json"));
+            var signed = JsonSerializer.Deserialize<JsonElement>(File.ReadAllBytes(Path.Combine(resultRoot, "A_27183.recovery-evidence.json")));
+            Check(legacyOriginalBytes is not null && saved.SequenceEqual(legacyOriginalBytes)
+                && File.ReadAllBytes(legacyPath!).SequenceEqual(legacyOriginalBytes),
+                "archive and original must retain every byte, including any BOM");
+            Check(signed.GetProperty("history_sha256").GetString() == FrozenKeyframeResearchPackage.Hash(saved),
+                "approval binds raw original history bytes, not parsed or normalized JSON");
+        }
+        // 15. The preceding tampered-PNG denial must be diagnosable without
+        //     printing a path, token, raw Core response or evidence body.
+        var diagnosticPath = Path.Combine(root, "reopened-session.log");
+        using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+        {
+            while (!File.Exists(diagnosticPath) || !File.ReadAllText(diagnosticPath).Contains(
+                "KEYFRAME_RECOVERY_STOPPED operation=request stage=measure_sign", StringComparison.Ordinal))
+                await Task.Delay(50, deadline.Token);
+        }
         var proposal = JsonSerializer.Deserialize<JsonElement>(File.ReadAllBytes(Path.Combine(resultRoot, "A_27183.recovery-approval.json")));
         Check(proposal.GetProperty("recovery_approval_id").GetString() is { Length: > 0 },
             "native proposal persists exact approval identity");
@@ -399,6 +426,10 @@ internal static class KeyframeResearchHttpEntryTests
             "four results, one attempt per task");
         Check(File.ReadAllText(Path.Combine(root, "simulated-post-count.txt")) == "4", "three additional CPU posts only");
         Check(originalBytes.SequenceEqual(File.ReadAllBytes(originalPath)), "original PNG never overwritten");
+        if (legacy)
+            Check(legacyOriginalBytes is not null && File.ReadAllBytes(legacyPath!).SequenceEqual(legacyOriginalBytes)
+                && File.ReadAllBytes(Path.Combine(resultRoot, "A_27183.recovery-history.json")).SequenceEqual(legacyOriginalBytes),
+                "restart and completion preserve raw legacy history including BOM");
         Console.WriteLine("KEYFRAME_RECOVERY_PUBLIC_SESSION=PASS;RECOVERY_POSTS=0;REAL_GPU_POST=0");
     }
 
