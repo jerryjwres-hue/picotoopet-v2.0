@@ -44,6 +44,35 @@ internal static partial class WorkerWitnessEncoding
         return new UTF8Encoding(false, true).GetBytes(output.ToString());
     }
 
+    // 05. Separate result-only domain; all keys/strings here are closed ASCII,
+    //     and integers are encoded exactly as Python's canonical evidence JSON.
+    internal static byte[] KeyframeRecoveryPayload(JsonElement evidence)
+    {
+        Shape(evidence, "schema_version production_job_id task_id production_attempt_id plan_digest task_digest package_sha256 worker_key_id executor_id admitted_witness_sha256 worker_executable_sha256 prompt_id journal_sha256 workflow_sha256 png_sha256 png_bytes width height embedded_prompt_digest history_kind history_sha256 signature");
+        Equal(evidence, "schema_version", "research.keyframe.recovery_evidence.v1");
+        foreach (var field in new[] { "production_job_id", "task_id", "production_attempt_id", "worker_key_id", "executor_id", "prompt_id" })
+            Identifier(Text(evidence, field, 120));
+        foreach (var field in new[] { "plan_digest", "task_digest", "package_sha256", "admitted_witness_sha256", "worker_executable_sha256",
+            "journal_sha256", "workflow_sha256", "png_sha256", "embedded_prompt_digest", "history_sha256" })
+            Hex(evidence, field, 64);
+        Hex(evidence, "signature", 128);
+        if (evidence.GetProperty("history_kind").GetString() is not ("complete_history" or "legacy_status_outputs")
+            || evidence.GetProperty("png_bytes").GetInt64() is < 57 or > 67108864
+            || evidence.GetProperty("width").GetInt64() is < 1 or > 8192
+            || evidence.GetProperty("height").GetInt64() is < 1 or > 8192) throw Invalid();
+        var output = new StringBuilder("picotoopet.research.keyframe.recovery_evidence.v1\n");
+        Write(output, evidence, true);
+        return new UTF8Encoding(false, true).GetBytes(output.ToString());
+    }
+
+    internal static string KeyframeRecoveryDigest(JsonElement evidence)
+    {
+        _ = KeyframeRecoveryPayload(evidence);
+        var output = new StringBuilder();
+        Write(output, evidence);
+        return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(output.ToString())));
+    }
+
     private static byte[] Encode(JsonElement witness, bool ltx, bool keyframe = false)
     {
         Shape(witness, keyframe ? Fields + " task_id task_digest package_sha256" : Fields);

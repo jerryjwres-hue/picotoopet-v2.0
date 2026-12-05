@@ -385,6 +385,37 @@ internal sealed class ProtectedWorkerSigningKey
         return await SignPinnedAsync(witness, payload, executable, journal, gpu, ct).ConfigureAwait(false);
     }
 
+    // 02a. Collection-only evidence is built from the actual local files under
+    //      the shared lock, not supplied by a caller as arbitrary bytes to sign.
+    //      Replays of the same evidence are safe; Core binds a one-use approval.
+    internal async Task<JsonElement> MeasureAndSignKeyframeRecoveryAsync(JsonElement scope,
+        FrozenKeyframeResearchPackage package, ProductionSubmission marker, string outputRoot, string researchRoot,
+        string? legacyHistoryPath, ProductionSubmissionJournal journal,
+        ProductionSubmissionJournal.GpuLease gpu, CancellationToken ct)
+    {
+        gpu.RequireOwnedBy(journal);
+        Match(scope, "worker_key_id", Identity.KeyId);
+        Match(scope, "executor_id", _executor);
+        using var executable = await CoreWorkerChallengeClient.MeasureProcessImageAsync(ct).ConfigureAwait(false);
+        using var measurement = KeyframeResearchRecovery.Measure(scope, package, marker, outputRoot,
+            researchRoot, legacyHistoryPath, journal, gpu, false);
+        var evidence = measurement.BuildEvidence(scope, Identity.KeyId, _executor, executable.Sha256);
+        var payload = WorkerWitnessEncoding.KeyframeRecoveryPayload(JsonSerializer.SerializeToElement(evidence));
+        await executable.RequireCurrentAsync(ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        gpu.RequireOwnedBy(journal);
+        byte[]? signature = null;
+        ReadKey(_root, _executor, Identity.Fingerprint, seed =>
+        {
+            signature = new byte[64];
+            Ed25519.Sign(seed, 0, payload, 0, payload.Length, signature, 0);
+        });
+        evidence["signature"] = Convert.ToHexStringLower(signature ?? throw new CryptographicException("WORKER_SIGNING_FAILED"));
+        var signed = JsonSerializer.SerializeToElement(evidence);
+        measurement.Archive(signed);
+        return signed;
+    }
+
     // 02. Keep the sensitive DPAPI and nonce operation in one implementation.
     private async Task<string> SignPinnedAsync(JsonElement witness, byte[] payload,
         CoreWorkerChallengeClient.ProcessImageMeasurement executable, ProductionSubmissionJournal journal,
