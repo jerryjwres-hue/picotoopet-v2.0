@@ -27,6 +27,11 @@ public sealed record ProductionSubmission(string JobId, string TaskId, string Pl
 public sealed class ProductionWorkerException(string code) : Exception(code)
 {
     public string Code { get; } = code;
+    // 01. Diagnostics contain only a fixed lock basename and numeric Win32 error.
+    public string? LockName { get; init; }
+    public int? NativeHResult { get; init; }
+    public bool IsFileLockContention => LockName is not null &&
+        (NativeHResult == unchecked((int)0x80070020) || NativeHResult == unchecked((int)0x80070021));
 }
 
 /// <summary>每用户跨进程排他文件；崩溃自动释放句柄，未对账提交仍由 journal 阻止重复。</summary>
@@ -59,6 +64,38 @@ public sealed class ProductionSubmissionJournal
         }
         catch { file.Dispose(); throw; }
     }
+    /// <summary>Only the explicit research entry may wait before any claim or POST.</summary>
+    public async Task<GpuLease> AcquireGpuForResearchAsync(CancellationToken ct)
+    {
+        // 02. Wait for a short OS sharing conflict, never for unknown I/O or a
+        //     durable uncertainty marker. Every acquisition uses the existing
+        //     exclusive handle and sentinel checks; no second lock or retry of work.
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var budget = TimeSpan.FromSeconds(10);
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                var lease = AcquireGpu();
+                if (!ct.IsCancellationRequested) return lease;
+                lease.Dispose();
+                ct.ThrowIfCancellationRequested();
+                throw new OperationCanceledException(ct);
+            }
+            catch (ProductionWorkerException error) when (error.Code == "MEDIA_WORKER_BUSY" && error.LockName == "gpu.lock")
+            {
+                var remaining = budget - clock.Elapsed;
+                if (!error.IsFileLockContention || remaining <= TimeSpan.Zero)
+                    throw new ProductionWorkerException(error.IsFileLockContention
+                        ? "KEYFRAME_PRECLAIM_GPU_WAIT_TIMEOUT" : "KEYFRAME_PRECLAIM_GPU_ACCESS_FAILED")
+                    { LockName = error.LockName, NativeHResult = error.NativeHResult };
+                await Task.Delay(remaining < TimeSpan.FromMilliseconds(100)
+                    ? remaining : TimeSpan.FromMilliseconds(100), ct).ConfigureAwait(false);
+            }
+        }
+    }
+
     /// <summary>Evidence of the actual held file lock, scoped to this journal instance.</summary>
     public sealed class GpuLease : IDisposable
     {
@@ -79,7 +116,13 @@ public sealed class ProductionSubmissionJournal
         if (File.Exists(Path.Combine(_root, name)) && (File.GetAttributes(Path.Combine(_root, name)) & FileAttributes.ReparsePoint) != 0)
             throw new ProductionWorkerException("MEDIA_JOURNAL_INVALID");
         try { return new FileStream(Path.Combine(_root, name), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
-        catch (IOException) { throw new ProductionWorkerException("MEDIA_WORKER_BUSY"); }
+        catch (IOException error)
+        {
+            // 03. Preserve the legacy error code but distinguish sharing from
+            //     other I/O without exposing a path, token or exception message.
+            throw new ProductionWorkerException("MEDIA_WORKER_BUSY")
+            { LockName = name, NativeHResult = error.HResult };
+        }
     }
     private void EnsureRoot()
     {

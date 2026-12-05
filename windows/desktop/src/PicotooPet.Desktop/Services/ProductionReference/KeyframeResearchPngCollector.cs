@@ -25,7 +25,7 @@ internal static class KeyframeResearchPngCollector
         var image = images[0]!;
         var name = image["filename"]?.GetValue<string>() ?? throw Invalid();
         if (image["type"]?.GetValue<string>() != "output"
-            || image["subfolder"]?.GetValue<string>() != expectedParent
+            || !MatchesOutputParent(image["subfolder"]?.GetValue<string>(), expectedParent)
             || name != Path.GetFileName(name) || name.Contains('\\', StringComparison.Ordinal)
             || !name.StartsWith(prefix[(prefix.LastIndexOf('/') + 1)..] + "_", StringComparison.Ordinal)
             || !name.EndsWith(".png", StringComparison.Ordinal)) throw Invalid();
@@ -59,6 +59,11 @@ internal static class KeyframeResearchPngCollector
         FrozenKeyframeResearchPackage.WriteNewOrMatch(Path.Combine(dir, task + ".json"), receipt);
         return hash;
     }
+
+    // 01. ComfyUI uses the native Windows separator in history; only normalize
+    //     that separator. Exact frozen-parent equality and all file pins remain.
+    internal static bool MatchesOutputParent(string? actual, string expected) =>
+        actual?.Replace('\\', '/') == expected;
 
     private static string ReadPrompt(byte[] bytes)
     {

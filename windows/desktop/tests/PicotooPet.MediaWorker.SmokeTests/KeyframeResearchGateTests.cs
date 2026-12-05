@@ -15,6 +15,18 @@ internal static class KeyframeResearchGateTests
     private static readonly string Plan = new('a', 64), TaskDigest = new('b', 64), Graph = new('c', 64), Package = new('d', 64);
     public static async Task RunAsync()
     {
+        // 01. Native and portable separators describe the same frozen parent;
+        //     never accept traversal, absolute paths, case changes or other roots.
+        const string parent = "PicotooPet_Research/CPU";
+        foreach (var valid in new[] { parent, @"PicotooPet_Research\CPU" })
+            RecoveryTests.Assert(KeyframeResearchPngCollector.MatchesOutputParent(valid, parent),
+                "exact native or portable output parent must match");
+        foreach (var invalid in new string?[] { null, "", @"C:\PicotooPet_Research\CPU",
+            @"\\server\PicotooPet_Research\CPU", @"..\PicotooPet_Research\CPU",
+            @"PicotooPet_Research\..\CPU", @"PicotooPet_Research\\CPU",
+            "PicotooPet_Research/CPU/", "PicotooPet_Research/cpu", "PicotooPet_Research/other" })
+            RecoveryTests.Assert(!KeyframeResearchPngCollector.MatchesOutputParent(invalid, parent),
+                "different or unsafe output parent must fail closed");
         await EncodingAndInputPinsAsync();
         var type = typeof(ProductionSubmissionJournal).Assembly.GetType("PicotooPet.Desktop.Core.Production.KeyframeResearchSubmissionGate");
         RecoveryTests.Assert(type is not null, "Missing keyframe research shared GPU and Journal gate");

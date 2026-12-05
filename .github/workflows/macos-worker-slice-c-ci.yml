@@ -1,6 +1,14 @@
 name: Mac Worker Slice D CI
 
 on:
+  # 01. Exact isolated candidate, on disposable hosted Apple Silicon.
+  push:
+    branches: [fix/keyframe-research-runtime-contention-20261204]
+    paths:
+      - ".github/workflows/macos-worker-slice-c-ci.yml"
+      - "pyproject.toml"
+      - "src/**"
+      - "tests/**"
   pull_request:
     paths:
       - ".github/workflows/macos-worker-slice-c-ci.yml"
@@ -51,7 +59,7 @@ jobs:
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" || "${{ github.ref_name }}" == "fix/keyframe-research-runtime-contention-20261204" ]]; then
             python scripts/detect_component_impact.py \
               --baselines contracts/release/component-baselines.json \
               --head "$HEAD_SHA" \

@@ -13,6 +13,8 @@ internal static class KeyframeResearchEntryTests
             "Missing real user frozen-package import entry");
         RecoveryTests.Assert(session.GetMethod("ExecuteImportedKeyframeResearchAsync") is not null,
             "Missing real user research renderer/output entry");
+        RecoveryTests.Assert(session.GetMethod("RequestImportedKeyframeReauthorizationAsync") is not null,
+            "Missing explicit expired-grant request entry");
         Exception? failure = null;
         var thread = new Thread(() =>
         {
@@ -20,8 +22,8 @@ internal static class KeyframeResearchEntryTests
             {
                 var page = new PicotooPet.Desktop.Views.Pages.TaskCenterPage();
                 var actions = (System.Windows.Controls.WrapPanel)page.FindName("ResearchActions");
-                RecoveryTests.Assert(actions is not null && actions.Children.Count == 4,
-                    "Task Center must expose actual import/status/execute/revoke controls");
+                RecoveryTests.Assert(actions is not null && actions.Children.Count == 5,
+                    "Task Center must expose actual import/status/execute/reauthorize/revoke controls");
                 RecoveryTests.Assert(page.FindName("ResearchStatus") is System.Windows.Controls.TextBlock,
                     "Task Center must show Core receipt and research result location");
                 var revoke = actions!.Children.OfType<System.Windows.Controls.Button>()
@@ -37,6 +39,15 @@ internal static class KeyframeResearchEntryTests
                     System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(page, [action])!;
                 operation.GetAwaiter().GetResult();
                 RecoveryTests.Assert(availableDuringAction, "revocation must remain reachable during execution");
+                var renew = (System.Windows.Controls.Button)page.FindName("ResearchReauthorize");
+                RecoveryTests.Assert(!renew.IsEnabled, "active or unknown receipt cannot enable reauthorization");
+                Func<Task<System.Text.Json.JsonElement>> expired = () => Task.FromResult(
+                    System.Text.Json.JsonSerializer.SerializeToElement(new {
+                        status = "NeedsHuman", approval_status = "Approved", approval_id = "expired-synthetic",
+                        approval_expired = true, reauthorization_eligible = true, tasks = Array.Empty<object>() }));
+                ((Task)page.GetType().GetMethod("ResearchActionAsync",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(page, [expired])!).GetAwaiter().GetResult();
+                RecoveryTests.Assert(renew.IsEnabled, "only Core eligible expired receipt enables explicit request");
             }
             catch (Exception error) { failure = error; }
         });
