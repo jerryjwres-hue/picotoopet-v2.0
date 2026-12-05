@@ -251,3 +251,88 @@ def test_other_unfinished_gpu_job_blocks_research_before_nonce(env):
                (datetime.now(UTC).isoformat(), datetime.now(UTC).isoformat()))
     with pytest.raises(ValueError, match="KEYFRAME_OTHER_GPU_TASK_UNFINISHED"):
         service.challenge(receipt["job_id"], key_id, "test-worker", receipt["plan_digest"])
+
+
+# ── Explicit renewal of an expired, entirely unused approval only. ──
+def _advance_past_approval(env, monkeypatch, receipt):
+    module, db, *_ = env
+    old = db.fetchone("SELECT * FROM approvals WHERE approval_id=?", (receipt["approval_id"],))
+    future = datetime.fromisoformat(old["expires_at"]) + timedelta(seconds=1)
+
+    class FutureClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return future.astimezone(tz) if tz is not None else future.replace(tzinfo=None)
+
+    # 01. Advance the service clock; do not mutate the frozen approval bytes.
+    monkeypatch.setattr(module, "datetime", FutureClock)
+    return dict(old)
+
+
+@pytest.mark.parametrize("approve", [False, True])
+def test_expired_unused_scope_requires_new_explicit_owner_approval(env, monkeypatch, approve):
+    _, db, service, approvals, request, *_ = env
+    receipt = registered(env, approve=approve)
+    old_plan = json.loads(db.fetchone("SELECT plan_json FROM production_jobs")[0])
+    old_approval = _advance_past_approval(env, monkeypatch, receipt)
+    # 02. Ordinary registration and reads must remain strictly idempotent.
+    assert service.register(request)["approval_id"] == receipt["approval_id"]
+    expired = service.get(receipt["job_id"])
+    assert expired["approval_expired"] is True
+    assert expired["reauthorization_eligible"] is True
+    fresh = service.request_reauthorization(
+        receipt["job_id"], receipt["request_digest"], receipt["plan_digest"])
+    assert fresh["job_id"] == receipt["job_id"]
+    assert fresh["approval_id"] != receipt["approval_id"]
+    assert fresh["plan_digest"] != receipt["plan_digest"]
+    assert fresh["approval_status"] == "Pending"
+    assert fresh["approval_expired"] is False
+    assert fresh["package_sha256"] == receipt["package_sha256"]
+    assert fresh["tasks"] == receipt["tasks"]
+    assert all(t["attempt_count"] == 0 for t in fresh["tasks"])
+    # 03. Retain the complete historical grant, original task scope and job.
+    assert dict(db.fetchone("SELECT * FROM approvals WHERE approval_id=?", (receipt["approval_id"],))) == old_approval
+    new_plan = json.loads(db.fetchone("SELECT plan_json FROM production_jobs")[0])
+    assert new_plan["request"] == old_plan["request"]
+    assert db.fetchone("SELECT count(*) FROM production_jobs")[0] == 1
+    assert db.fetchone("SELECT count(*) FROM production_attempts")[0] == 0
+    assert db.fetchone("SELECT count(*) FROM approvals")[0] == 2
+    assert service.register(request)["approval_id"] == fresh["approval_id"]
+    # 04. Stale request replay cannot mint more grants; Pending cannot sign.
+    with pytest.raises(ValueError):
+        service.request_reauthorization(receipt["job_id"], receipt["request_digest"], receipt["plan_digest"])
+    with pytest.raises(ValueError):
+        witness(env, fresh)
+    assert db.fetchone("SELECT count(*) FROM approvals")[0] == 2
+    approvals.decide_for_control_center(
+        approval_id=fresh["approval_id"], decision="approve",
+        request_digest=fresh["request_digest"], idempotency_key="CPU-renewal-owner-decision",
+        resolved_by="owner", reason="Explicit approval of unchanged CPU-only scope",
+    )
+    proof = witness(env, fresh)
+    claim = service.claim(fresh["job_id"], proof)
+    assert claim["task_id"] == "A_27183"
+    assert db.fetchone("SELECT count(*) FROM production_attempts")[0] == 1
+
+
+@pytest.mark.parametrize("case", ["active", "revoked", "consumed", "inflight", "stale_digest"])
+def test_reauthorization_denies_unsafe_or_nonexpired_scope(env, monkeypatch, case):
+    _, db, service, _, _, *_ = env
+    receipt = registered(env)
+    if case == "revoked":
+        service.revoke(receipt["job_id"], receipt["request_digest"], "Owner revoked")
+    if case in {"consumed", "inflight"}:
+        proof = witness(env, receipt)
+        claim = service.claim(receipt["job_id"], proof)
+        if case == "consumed":
+            service.finish(receipt["job_id"], proof.task_id, "test-worker", claim["lease_token"],
+                           success=True, output_sha256="8" * 64)
+    if case != "active":
+        _advance_past_approval(env, monkeypatch, receipt)
+    before = db.fetchone("SELECT count(*) FROM production_attempts")[0]
+    request_digest = "0" * 64 if case == "stale_digest" else receipt["request_digest"]
+    with pytest.raises(ValueError):
+        service.request_reauthorization(receipt["job_id"], request_digest, receipt["plan_digest"])
+    assert db.fetchone("SELECT count(*) FROM approvals")[0] == 1
+    assert db.fetchone("SELECT count(*) FROM production_attempts")[0] == before
+    assert service.get(receipt["job_id"])["approval_id"] == receipt["approval_id"]
