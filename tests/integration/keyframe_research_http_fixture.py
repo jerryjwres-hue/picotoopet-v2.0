@@ -144,7 +144,7 @@ def main():
         if request.method == "GET" and request.url.path == "/api/v1/production/jobs" and response.status_code == 200:
             # Only the native Worker calls this route in this fixture.
             with (root / "native-worker-polls").open("a", encoding="utf-8") as stream:
-                stream.write("poll\\n")
+                stream.write("poll\n")
         return response
     import uvicorn
     uvicorn.run(app, host="127.0.0.1", port=18771, log_level="error", access_log=False)
