@@ -4,7 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from picotoopet_core.api.routes.production import execute_production
 from picotoopet_core.production.keyframe_research import (
-    KeyframeResearchRequest, KeyframeResearchService, KeyframeResearchWitness,
+    KeyframeResearchRequest, KeyframeResearchService, KeyframeResearchWitness, KeyframeRecoveryEvidence,
 )
 from picotoopet_core.security.auth import require_auth
 
@@ -92,6 +92,46 @@ def finish(job_id: str, payload: Finish, request: Request):
     return execute_production(lambda: _service(request).finish(
         job_id, payload.task_id, payload.executor_id, payload.lease_token,
         success=payload.success, output_sha256=payload.output_sha256))
+
+
+# 02. Dedicated collection-only recovery; none of these routes can claim or render.
+class Submitted(Lease):
+    prompt_id: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,120}$")
+
+
+@router.post("/production/keyframe-research/{job_id}/submitted")
+def submitted(job_id: str, payload: Submitted, request: Request):
+    return execute_production(lambda: _service(request).record_submission(
+        job_id, payload.task_id, payload.executor_id, payload.lease_token, payload.prompt_id))
+
+
+@router.get("/production/keyframe-research/{job_id}/recovery-scope")
+def recovery_scope(job_id: str, request: Request):
+    return execute_production(lambda: _service(request).recovery_scope(job_id))
+
+
+@router.post("/production/keyframe-research/{job_id}/recovery-request", status_code=201)
+def recovery_request(job_id: str, payload: KeyframeRecoveryEvidence, request: Request):
+    return execute_production(lambda: _service(request).request_recovery(job_id, payload))
+
+
+class RecoveryCompletion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    evidence: KeyframeRecoveryEvidence
+    approval_id: str = Field(min_length=1, max_length=120)
+    request_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@router.post("/production/keyframe-research/{job_id}/recovery-complete")
+def recovery_complete(job_id: str, payload: RecoveryCompletion, request: Request):
+    return execute_production(lambda: _service(request).complete_recovery(
+        job_id, payload.evidence, payload.approval_id, payload.request_digest))
+
+
+@router.post("/production/keyframe-research/{job_id}/continue", status_code=201)
+def continue_remaining(job_id: str, payload: Reauthorization, request: Request):
+    return execute_production(lambda: _service(request).request_continuation(
+        job_id, payload.request_digest, payload.plan_digest))
 
 
 class Revoke(BaseModel):

@@ -85,8 +85,24 @@ internal static class KeyframeResearchExecutor
                 {
                     var history = await comfy.GetHistoryAsync(prompt, token).ConfigureAwait(false);
                     if (history[prompt] is not null)
+                    {
+                        // 02. Preserve the complete parsed terminal response BEFORE
+                        //     PNG collection. Never claim this is raw HTTP wire bytes.
+                        if (history[prompt]?["status"]?["completed"]?.GetValue<bool>() == true)
+                        {
+                            var bytes = JsonSerializer.SerializeToUtf8Bytes(history);
+                            if (bytes.Length > 16 * 1024 * 1024)
+                                throw new InvalidDataException("KEYFRAME_HISTORY_TOO_LARGE");
+                            var dir = Path.Combine(researchRoot, "keyframes", package.Sha256);
+                            ProductionLocalEnvironment.AssertNoLinkEscape(researchRoot, dir);
+                            Directory.CreateDirectory(dir);
+                            ProductionLocalEnvironment.AssertNoLinkEscape(researchRoot, dir);
+                            using var parents = new WorkerKeyNamespace(dir);
+                            FrozenKeyframeResearchPackage.WriteNewOrMatch(Path.Combine(dir, task + ".history.json"), bytes);
+                        }
                         return KeyframeResearchPngCollector.Collect(history, prompt, pins.VerifiedWorkflow,
                             output, researchRoot, package.Sha256, job, task, frozen.GetProperty("workflow_sha256").GetString()!);
+                    }
                     await Task.Delay(TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
                 }
                 throw new TimeoutException("KEYFRAME_RENDER_OUTCOME_UNCERTAIN");
