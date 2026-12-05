@@ -294,6 +294,11 @@ def test_expired_unused_scope_requires_new_explicit_owner_approval(env, monkeypa
     assert dict(db.fetchone("SELECT * FROM approvals WHERE approval_id=?", (receipt["approval_id"],))) == old_approval
     new_plan = json.loads(db.fetchone("SELECT plan_json FROM production_jobs")[0])
     assert new_plan["request"] == old_plan["request"]
+    assert new_plan["reauthorization_history"] == [{
+        "approval_id": receipt["approval_id"],
+        "approval_request_digest": receipt["request_digest"],
+        "plan_digest": receipt["plan_digest"],
+    }]
     assert db.fetchone("SELECT count(*) FROM production_jobs")[0] == 1
     assert db.fetchone("SELECT count(*) FROM production_attempts")[0] == 0
     assert db.fetchone("SELECT count(*) FROM approvals")[0] == 2

@@ -21,6 +21,14 @@ Installing or using this candidate was not performed on the user's machines.
 4. The owner approves that exact execution scope in Approval Center, then returns
    to Task Center, refreshes, and explicitly chooses **执行已授权四项**. The current
    window is one hour from registration; expired/revoked grants fail closed.
+   If a grant expires with the entire job unused, refresh the imported scope and
+   explicitly choose **申请新的过期授权**. The local shared lock/journal and Core
+   independently deny prior attempts, active leases and uncertain admissions.
+   The request creates a new Pending grant only, retains the old approval and
+   plan binding in lineage, and keeps the same original package, job and tasks.
+   Approve the new grant in the existing Approval Center. Ordinary import,
+   status reads, restart and replays do not renew grants. Revoked, rejected or
+   partially executed jobs are not eligible.
    Existing operator-trusted Worker enrollment and local key binding are required;
    this entry cannot enroll a key or manufacture a grant.
 5. Revoke and refresh stay available during execution. Revocation prevents later

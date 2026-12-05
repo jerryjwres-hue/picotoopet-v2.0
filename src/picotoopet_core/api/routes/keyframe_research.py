@@ -26,6 +26,19 @@ def get(job_id: str, request: Request):
     return execute_production(lambda: _service(request).get(job_id))
 
 
+# 01. Separate explicit request; GET and ordinary re-import never renew.
+class Reauthorization(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    plan_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@router.post("/production/keyframe-research/{job_id}/reauthorize", status_code=201)
+def reauthorize(job_id: str, payload: Reauthorization, request: Request):
+    return execute_production(lambda: _service(request).request_reauthorization(
+        job_id, payload.request_digest, payload.plan_digest))
+
+
 class Challenge(BaseModel):
     model_config = ConfigDict(extra="forbid")
     key_id: str = Field(min_length=16, max_length=128)

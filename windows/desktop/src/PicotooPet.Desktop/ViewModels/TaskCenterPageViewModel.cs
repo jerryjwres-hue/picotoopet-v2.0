@@ -131,6 +131,9 @@ public sealed class TaskCenterPageViewModel : PageViewModel
         (_session ?? throw new InvalidOperationException("KEYFRAME_SESSION_REQUIRED")).ExecuteImportedKeyframeResearchAsync(ct);
     public Task<System.Text.Json.JsonElement> ReadKeyframeResearchAsync(CancellationToken ct) =>
         (_session ?? throw new InvalidOperationException("KEYFRAME_SESSION_REQUIRED")).ReadImportedKeyframeResearchAsync(ct);
+    // 01. Explicit action inside the existing Task Center; no approval shortcut.
+    public Task<System.Text.Json.JsonElement> RequestKeyframeReauthorizationAsync(CancellationToken ct) =>
+        (_session ?? throw new InvalidOperationException("KEYFRAME_SESSION_REQUIRED")).RequestImportedKeyframeReauthorizationAsync(ct);
     public Task<System.Text.Json.JsonElement> RevokeKeyframeResearchAsync(CancellationToken ct) =>
         (_session ?? throw new InvalidOperationException("KEYFRAME_SESSION_REQUIRED")).RevokeImportedKeyframeResearchAsync(ct);
 

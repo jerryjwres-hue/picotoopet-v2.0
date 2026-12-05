@@ -16,17 +16,27 @@ public partial class TaskCenterPage : System.Windows.Controls.UserControl
     }
 
     private int _researchActionsRunning;
+    private bool _reauthorizationEligible;
     private async Task ResearchActionAsync(Func<Task<System.Text.Json.JsonElement>> action)
     {
         _researchActionsRunning++;
         ResearchImport.IsEnabled = false;
         ResearchExecute.IsEnabled = false;
+        ResearchReauthorize.IsEnabled = false;
+        _reauthorizationEligible = false;
         try
         {
             var receipt = await action();
             var tasks = receipt.GetProperty("tasks").EnumerateArray();
+            _reauthorizationEligible = receipt.TryGetProperty("reauthorization_eligible", out var eligible)
+                && eligible.ValueKind == System.Text.Json.JsonValueKind.True;
+            var expired = receipt.TryGetProperty("approval_expired", out var expiry)
+                && expiry.ValueKind == System.Text.Json.JsonValueKind.True;
             ResearchStatus.Text = $"Core：{receipt.GetProperty("status").GetString()}；执行审批：{receipt.GetProperty("approval_status").GetString()}；审批 ID：{receipt.GetProperty("approval_id").GetString()}\n"
                 + string.Join("；", tasks.Select(t => $"{t.GetProperty("task_id").GetString()}={t.GetProperty("status").GetString()}"))
+                + (expired ? (_reauthorizationEligible
+                    ? "\n原审批已过期；可显式申请新的 Pending 审批，原记录与次数保留。"
+                    : "\n原审批已过期；当前任务不满足重新申请条件。") : "")
                 + "\n输出：%LOCALAPPDATA%/PicotooPetV2/MediaWorker/v1/research/keyframes/实验包SHA256/；完成仅表示候选文件通过技术核验，仍需视觉审核。";
         }
         catch (ProductionWorkerException error) when (error.Code is "KEYFRAME_PRECLAIM_GPU_WAIT_TIMEOUT" or "KEYFRAME_PRECLAIM_GPU_ACCESS_FAILED")
@@ -44,6 +54,7 @@ public partial class TaskCenterPage : System.Windows.Controls.UserControl
             _researchActionsRunning--;
             ResearchImport.IsEnabled = _researchActionsRunning == 0;
             ResearchExecute.IsEnabled = _researchActionsRunning == 0;
+            ResearchReauthorize.IsEnabled = _researchActionsRunning == 0 && _reauthorizationEligible;
         }
     }
 
@@ -57,6 +68,16 @@ public partial class TaskCenterPage : System.Windows.Controls.UserControl
     private async void RefreshResearch_Click(object sender, RoutedEventArgs e)
     {
         if (DataContext is TaskCenterPageViewModel vm) await ResearchActionAsync(() => vm.ReadKeyframeResearchAsync(CancellationToken.None));
+    }
+    private async void ReauthorizeResearch_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is not TaskCenterPageViewModel vm || !_reauthorizationEligible) return;
+        // 01. Request only; existing Approval Center is still mandatory.
+        if (MessageBox.Show(Window.GetWindow(this),
+            "仅对已过期、从未领取的原实验申请一条新的待批准执行授权？旧审批及任务次数保持不变，不会开始生成。",
+            "申请新的执行审批", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+            return;
+        await ResearchActionAsync(() => vm.RequestKeyframeReauthorizationAsync(CancellationToken.None));
     }
     private async void RevokeResearch_Click(object sender, RoutedEventArgs e)
     {

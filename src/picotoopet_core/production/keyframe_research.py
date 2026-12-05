@@ -182,12 +182,83 @@ class KeyframeResearchService:
                 raise ValueError("KEYFRAME_TASK_SCOPE_CHANGED")
         return row, plan, request, approval, tasks
 
+    @staticmethod
+    def _reauthorization_eligible(db, row, approval, tasks, now):
+        # 01. Only an expired and wholly unused grant can be replaced.
+        #     A prior attempt or uncertain admission is never reset.
+        if (approval["status"] not in {"Pending", "Approved", "Expired"}
+                or datetime.fromisoformat(approval["expires_at"]) > now
+                or row["status"] != "NeedsHuman"
+                or row["failure_code"] != "KEYFRAME_EXECUTION_APPROVAL_REQUIRED"
+                or any(row[key] is not None for key in
+                       ("lease_executor_id", "lease_token_digest", "lease_expires_at"))
+                or any(t["status"] != "Pending" or t["attempt_count"] != 0
+                       or t["output_sha256"] is not None for t in tasks)):
+            return False
+        job_id = row["production_job_id"]
+        if db.execute("SELECT 1 FROM production_attempts WHERE production_job_id=? LIMIT 1",
+                      (job_id,)).fetchone():
+            return False
+        challenges = db.execute(
+            "SELECT consumed_at,expires_at,admitted_lease_token_digest,"
+            "admitted_witness_sha256,admitted_witness_json FROM production_worker_challenges "
+            "WHERE production_job_id=?", (job_id,)).fetchall()
+        return not any(
+            ch["consumed_at"] is not None
+            or ch["admitted_lease_token_digest"] is not None
+            or ch["admitted_witness_sha256"] is not None
+            or ch["admitted_witness_json"] is not None
+            or datetime.fromisoformat(ch["expires_at"]) > now
+            for ch in challenges
+        )
+
+    def request_reauthorization(self, job_id, request_digest, plan_digest):
+        # 02. Explicit compare-and-swap request, under the existing Core transaction.
+        #     This never approves, leases, resets a task, or renews the old record.
+        with self.database.transaction() as db:
+            row, plan, request, approval, tasks = self._load(db, job_id, approved=False)
+            now = datetime.now(UTC)
+            if (not hmac.compare_digest(row["plan_digest"], plan_digest)
+                    or not hmac.compare_digest(ApprovalService._request_digest(approval),
+                                               request_digest)):
+                raise ValueError("KEYFRAME_REAUTHORIZATION_STALE_SCOPE")
+            if not self._reauthorization_eligible(db, row, approval, tasks, now):
+                raise ValueError("KEYFRAME_REAUTHORIZATION_NOT_ELIGIBLE")
+            grant = self.approvals.request_resource_in_transaction(
+                db, approval_type=APPROVAL_TYPE, scope=self._scope(request),
+                requested_by="keyframe-research-api", requested_at=now,
+                expires_at=now + timedelta(seconds=request.expires_seconds),
+            )
+            fresh = db.execute("SELECT * FROM approvals WHERE approval_id=?",
+                               (grant.approval_id,)).fetchone()
+            # 03. Keep the same job, frozen request and task identities. The new
+            #     approval binding requires a new digest; retain the old binding
+            #     and digest in append-only lineage, plus the untouched approval row.
+            history = [*plan.get("reauthorization_history", []),
+                       {"approval_id": plan["approval_id"],
+                        "approval_request_digest": plan["approval_request_digest"],
+                        "plan_digest": row["plan_digest"]}]
+            new_plan = {**plan, "approval_id": grant.approval_id,
+                        "approval_request_digest": ApprovalService._request_digest(fresh),
+                        "reauthorization_history": history}
+            changed = db.execute(
+                "UPDATE production_jobs SET plan_json=?,plan_digest=?,updated_at=? "
+                "WHERE production_job_id=? AND plan_digest=?",
+                (_json(new_plan), _digest(new_plan), now.isoformat(), job_id, plan_digest))
+            if changed.rowcount != 1:
+                raise ValueError("KEYFRAME_REAUTHORIZATION_STALE_SCOPE")
+            return self._receipt(db, job_id)
+
     def _receipt(self, db, job_id):
         row, plan, request, approval, tasks = self._load(db, job_id, approved=False)
+        now = datetime.now(UTC)
         return {"job_id": job_id, "approval_id": approval["approval_id"],
                 "request_digest": ApprovalService._request_digest(approval),
                 "plan_digest": row["plan_digest"], "package_sha256": request.package_sha256,
                 "status": row["status"], "approval_status": approval["status"],
+                "approval_expires_at": approval["expires_at"],
+                "approval_expired": datetime.fromisoformat(approval["expires_at"]) <= now,
+                "reauthorization_eligible": self._reauthorization_eligible(db, row, approval, tasks, now),
                 "tasks": [{"task_id": t["shot_id"], "status": t["status"],
                            "attempt_count": t["attempt_count"]} for t in tasks]}
 

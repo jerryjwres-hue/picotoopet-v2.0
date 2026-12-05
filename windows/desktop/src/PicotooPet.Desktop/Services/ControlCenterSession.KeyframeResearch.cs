@@ -42,6 +42,40 @@ public sealed partial class ControlCenterSession
         return await core.RevokeKeyframeResearchAsync(receipt, ct).ConfigureAwait(false);
     }
 
+    public async Task<JsonElement> RequestImportedKeyframeReauthorizationAsync(CancellationToken ct)
+    {
+        if (!await _keyframeResearchAction.WaitAsync(0, ct).ConfigureAwait(false))
+            throw new InvalidOperationException("KEYFRAME_ACTION_BUSY");
+        try
+        {
+            var package = _keyframeResearchPackage ?? throw new InvalidOperationException("KEYFRAME_IMPORT_REQUIRED");
+            var journal = new ProductionSubmissionJournal(ProductionSubmissionJournal.DefaultRoot);
+            // 01. Exclude local execution while checking all prior journal evidence.
+            //     No renderer, challenge, claim or POST to Comfy is called here.
+            using var gpu = await journal.AcquireGpuForResearchAsync(ct).ConfigureAwait(false);
+            var receipt = await ReadImportedKeyframeResearchAsync(ct).ConfigureAwait(false);
+            var job = receipt.GetProperty("job_id").GetString()!;
+            if (!receipt.TryGetProperty("reauthorization_eligible", out var eligible)
+                || eligible.ValueKind != JsonValueKind.True
+                || receipt.GetProperty("package_sha256").GetString() != package.Sha256)
+                throw new ProductionWorkerException("KEYFRAME_REAUTHORIZATION_NOT_ELIGIBLE");
+            var tasks = receipt.GetProperty("tasks").EnumerateArray().ToArray();
+            var frozen = package.Request.GetProperty("tasks").EnumerateArray()
+                .Select(t => t.GetProperty("task_id").GetString()).ToArray();
+            if (!tasks.Select(t => t.GetProperty("task_id").GetString()).SequenceEqual(frozen)
+                || journal.Pending().Count != 0
+                || tasks.Any(t => t.GetProperty("status").GetString() != "Pending"
+                    || t.GetProperty("attempt_count").GetInt32() != 0
+                    || journal.Read(job, t.GetProperty("task_id").GetString()!) is not null))
+                throw new ProductionWorkerException("KEYFRAME_PRIOR_ATTEMPT_UNCERTAIN");
+            using var core = CreateWorkerChallengePreflightClient();
+            // 02. Core rechecks the same scope in its own atomic transaction.
+            //     A stale or lost response is not automatically retried.
+            return await core.RequestKeyframeReauthorizationAsync(receipt, ct).ConfigureAwait(false);
+        }
+        finally { _keyframeResearchAction.Release(); }
+    }
+
     public async Task<JsonElement> ExecuteImportedKeyframeResearchAsync(CancellationToken ct)
     {
         if (!await _keyframeResearchAction.WaitAsync(0, ct).ConfigureAwait(false)) throw new InvalidOperationException("KEYFRAME_ACTION_BUSY");

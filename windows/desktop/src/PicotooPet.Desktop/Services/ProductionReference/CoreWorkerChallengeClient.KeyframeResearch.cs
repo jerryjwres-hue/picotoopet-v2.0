@@ -22,6 +22,16 @@ internal sealed partial class CoreWorkerChallengeClient
         return result.RootElement.Clone();
     }
 
+    // 01. Ask Core for a fresh Pending grant; the Approval Center still owns consent.
+    internal async Task<JsonElement> RequestKeyframeReauthorizationAsync(JsonElement receipt, CancellationToken ct)
+    {
+        using var result = await PostAsync(KeyframeRoute(receipt.GetProperty("job_id").GetString()!) + "/reauthorize",
+            new { request_digest = receipt.GetProperty("request_digest").GetString(),
+                  plan_digest = receipt.GetProperty("plan_digest").GetString() },
+            HttpStatusCode.Created, ct).ConfigureAwait(false);
+        return result.RootElement.Clone();
+    }
+
     internal async Task<JsonElement> RegisterKeyframeResearchAsync(JsonElement request, CancellationToken ct)
     {
         using var result = await PostAsync("api/v1/production/keyframe-research", request, HttpStatusCode.Created, ct).ConfigureAwait(false);

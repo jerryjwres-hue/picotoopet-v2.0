@@ -48,6 +48,7 @@
             <Button x:Name="ResearchImport" Content="导入冻结 C8B ZIP" Click="ImportResearch_Click" Padding="10,5" Margin="0,0,8,0" />
             <Button Content="刷新研究状态" Click="RefreshResearch_Click" Padding="10,5" Margin="0,0,8,0" />
             <Button x:Name="ResearchExecute" Content="执行已授权四项" Click="ExecuteResearch_Click" Padding="10,5" Margin="0,0,8,0" />
+            <Button x:Name="ResearchReauthorize" Content="申请新的过期授权" Click="ReauthorizeResearch_Click" Padding="10,5" Margin="0,0,8,0" IsEnabled="False" />
             <Button Content="撤销执行授权" Click="RevokeResearch_Click" Padding="10,5" />
           </WrapPanel>
           <TextBlock x:Name="ResearchStatus" Text="未导入。重启后可重新选择原 ZIP，Core 不会重置执行次数。" TextWrapping="Wrap" />
