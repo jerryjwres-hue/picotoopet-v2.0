@@ -24,6 +24,19 @@ internal static class KeyframeResearchHttpEntryTests
         if (Environment.GetEnvironmentVariable("CI") != "true" || Environment.GetEnvironmentVariable("KEYFRAME_EPHEMERAL_CI") != "1"
             || !Path.IsPathFullyQualified(root) || !Path.GetFileName(root).StartsWith("keyframe-ci-", StringComparison.Ordinal))
             throw new InvalidOperationException("EPHEMERAL_CI_REQUIRED");
+        // 01. Disposable second process holds the real shared GPU file.
+        //     A short pre-claim conflict must not consume an attempt or POST.
+        if (mode == "hold-gpu")
+        {
+            var contentionJournal = new ProductionSubmissionJournal(ProductionSubmissionJournal.DefaultRoot);
+            using var gpu = contentionJournal.AcquireGpu();
+            File.WriteAllText(Path.Combine(root, "contention-ready"), "held");
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            while (!File.Exists(Path.Combine(root, "contention-start")))
+                await Task.Delay(20, deadline.Token);
+            await Task.Delay(TimeSpan.FromSeconds(4), deadline.Token);
+            return;
+        }
         var executor = ProductionExecutionService.NormalizeExecutorId("windows-production-" + Environment.MachineName);
         if (mode is "seed" or "seed-revoke")
         {
@@ -79,8 +92,38 @@ internal static class KeyframeResearchHttpEntryTests
             File.WriteAllText(permit, "{\"mode\":\"allow_ltx_batch\",\"unrelated_batch\":true}");
             File.WriteAllText(armed, "HOLD");
             var before = File.ReadAllBytes(permit); var beforeArmed = File.ReadAllBytes(armed);
-            var result = await session.ExecuteImportedKeyframeResearchAsync(CancellationToken.None);
-            Check(result.GetProperty("tasks").EnumerateArray().All(t => t.GetProperty("status").GetString() == "Succeeded"), "four real Core completions");
+            // 02. Reproduce a competing process before the public research entry.
+            //     Unlike the indefinitely held negative above, this lock is temporary.
+            using var holder = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                ArgumentList = { "--keyframe-http-entry", "hold-gpu" },
+            }) ?? throw new InvalidOperationException("KEYFRAME_CONTENTION_HOLDER_START_FAILED");
+            using var holderDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+            try
+            {
+                while (!File.Exists(Path.Combine(root, "contention-ready")))
+                {
+                    Check(!holder.HasExited, "second process must hold the shared GPU lock");
+                    await Task.Delay(20, holderDeadline.Token);
+                }
+                File.WriteAllText(Path.Combine(root, "contention-start"), "execute");
+                var result = await session.ExecuteImportedKeyframeResearchAsync(CancellationToken.None);
+                Check(result.GetProperty("tasks").EnumerateArray().All(t => t.GetProperty("status").GetString() == "Succeeded"), "four real Core completions");
+                await holder.WaitForExitAsync(holderDeadline.Token);
+                Check(holder.ExitCode == 0, "temporary lock holder exited cleanly");
+                Console.WriteLine("KEYFRAME_CROSS_PROCESS_CONTENTION=PASS");
+            }
+            finally
+            {
+                // 03. Only the disposable CI test process; never the installed Worker.
+                if (!holder.HasExited)
+                {
+                    using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+                    await holder.WaitForExitAsync(cleanup.Token);
+                }
+            }
             Check(File.ReadAllBytes(permit).SequenceEqual(before) && File.ReadAllBytes(armed).SequenceEqual(beforeArmed), "LTX permit/HOLD unchanged");
             var outputs = Path.Combine(ProductionSubmissionJournal.DefaultRoot, "research", "keyframes", sha);
             foreach (var task in FrozenKeyframeResearchPackage.TaskIds)
