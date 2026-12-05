@@ -74,6 +74,11 @@ internal static class KeyframeResearchHttpEntryTests
             request.Content = JsonContent.Create(new { decision = "approve", request_digest = receipt.GetProperty("request_digest").GetString(), reason = "Synthetic CPU-only test; no GPU" });
             using var approved = await http.SendAsync(request);
             Check(approved.IsSuccessStatusCode, "real approval center endpoint");
+            if (mode is "run-recovery-complete" or "run-recovery-legacy")
+            {
+                await ExerciseRecoveryAsync(root, mode == "run-recovery-legacy", session, http, tokenStore, package, sha, receipt);
+                return;
+            }
             if (mode == "run-revoke")
             {
                 File.WriteAllText(Path.Combine(root, "revoke-on-queue.json"), receipt.GetRawText());
@@ -285,6 +290,110 @@ internal static class KeyframeResearchHttpEntryTests
             Console.WriteLine("KEYFRAME_PUBLIC_SESSION_ENTRY=PASS;REAL_CORE_SIGNER_APPROVAL=PASS;ORIGINAL_PNG_COLLECTION=4;REAL_GPU_POST=0");
         }
         finally { tokenStore.Delete(); }
+    }
+
+    // 10. Actual signed Core attempt, original PNG and interrupted collection.
+    //     Reflection keeps this RED test compiling before the public entries exist.
+    private static async Task ExerciseRecoveryAsync(string root, bool legacy, ControlCenterSession session,
+        HttpClient http, CredentialManagerTokenStore tokenStore, string package, string sha, JsonElement initial)
+    {
+        if (legacy) File.WriteAllText(Path.Combine(root, "legacy-fixture"), "yes");
+        File.WriteAllText(Path.Combine(root, "block-first-finish"), "yes");
+        var journal = new ProductionSubmissionJournal(ProductionSubmissionJournal.DefaultRoot);
+        await Denied(() => session.ExecuteImportedKeyframeResearchAsync(CancellationToken.None));
+        Check(File.Exists(Path.Combine(root, "initial-finish-blocked")), "first PNG must render before finish is interrupted");
+        Check(File.ReadAllText(Path.Combine(root, "simulated-post-count.txt")) == "1", "one original CPU PNG only");
+        var marker = journal.Pending().Single();
+        Check(marker.IsKeyframeResearch && marker.Phase == "Submitted" && marker.TaskId == "A_27183",
+            "durable original Submitted marker");
+        var resultRoot = Path.Combine(ProductionSubmissionJournal.DefaultRoot, "research", "keyframes", sha);
+        var history = Path.Combine(resultRoot, "A_27183.history.json");
+        Check(File.Exists(history), "original terminal history must be durable before failure");
+        string? legacyPath = null;
+        if (legacy)
+        {
+            var source = JsonNode.Parse(File.ReadAllBytes(history))![marker.PromptId!]!.AsObject();
+            // Disposable fixture ONLY: reproduce the historical partial export.
+            legacyPath = Path.Combine(root, "legacy-status-outputs.json");
+            File.WriteAllText(legacyPath, new JsonObject { ["status"] = source["status"]!.DeepClone(),
+                ["outputs"] = source["outputs"]!.DeepClone() }.ToJsonString());
+            File.Delete(history);
+        }
+        File.WriteAllText(Path.Combine(root, "forget-first-history"), "yes");
+        File.WriteAllText(Path.Combine(root, "advance-approval-clock"), "advance");
+        var originalPath = Path.Combine(root, "comfy", "output", "PicotooPet_Research", "CPU", "A_27183_00001_.png");
+        var originalBytes = File.ReadAllBytes(originalPath);
+        Check(originalBytes.SequenceEqual(File.ReadAllBytes(Path.Combine(resultRoot, "A_27183.png"))),
+            "original image must remain byte identical");
+
+        Task<JsonElement> Invoke(ControlCenterSession target, string name, params object?[] args)
+        {
+            var method = typeof(ControlCenterSession).GetMethod(name);
+            Check(method is not null, "missing public recovery Session entry: " + name);
+            return (Task<JsonElement>)method!.Invoke(target, args)!;
+        }
+        // New Session models application restart; only persisted state survives.
+        await using var reopened = new ControlCenterSession(tokenStore,
+            new DesktopSettingsStore(Path.Combine(root, "settings.json")),
+            new SafeFileLogger(Path.Combine(root, "reopened-session.log")), new ConnectionStateStore(),
+            new CapabilityStateStore(), new TaskStateStore());
+        typeof(ControlCenterSession).GetField("_macBaseUrl", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(reopened, "http://127.0.0.1:18771/");
+        var imported = await reopened.ImportKeyframeResearchPackageAsync(package, sha, CancellationToken.None);
+        Check(imported.GetProperty("job_id").GetString() == initial.GetProperty("job_id").GetString(), "same original job");
+        Task<JsonElement> Propose() => Invoke(reopened, "RequestImportedKeyframeRecoveryAsync", legacyPath, CancellationToken.None);
+        Task<JsonElement> Complete(ControlCenterSession target) => Invoke(target, "CompleteImportedKeyframeRecoveryAsync", CancellationToken.None);
+        await Denied(() => reopened.ExecuteImportedKeyframeResearchAsync(CancellationToken.None));
+        // Corrupt only a disposable synthetic PNG, then restore exact bytes.
+        File.WriteAllBytes(originalPath, [1, 2, 3]);
+        try { await Denied(Propose); }
+        finally { File.WriteAllBytes(originalPath, originalBytes); }
+        var proposal = await Propose();
+        Check(proposal.GetProperty("approval_status").GetString() == "Pending", "recovery cannot auto-approve");
+        await Denied(() => Complete(reopened));
+        Check(File.ReadAllText(Path.Combine(root, "simulated-post-count.txt")) == "1", "proposal cannot render");
+        async Task Approve(JsonElement grant, string idField, string digestField, string idempotency)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post,
+                "api/v1/approvals/" + grant.GetProperty(idField).GetString() + "/decision");
+            request.Headers.Add("Idempotency-Key", idempotency);
+            request.Content = JsonContent.Create(new { decision = "approve", request_digest = grant.GetProperty(digestField).GetString(),
+                reason = "Explicit disposable CPU-only result recovery review" });
+            using var response = await http.SendAsync(request);
+            Check(response.IsSuccessStatusCode, "existing Approval Center explicit decision");
+        }
+        await Approve(proposal, "recovery_approval_id", "recovery_request_digest", "cpu-recovery-owner");
+        await Denied(() => Complete(reopened));
+        Check(File.Exists(Path.Combine(root, "completion-response-lost")), "simulate lost Core success response");
+        Check(journal.Pending().Single() == marker, "lost response cannot settle local uncertainty");
+        // A second session reloads the durable proposal; no claim or render.
+        await using var restarted = new ControlCenterSession(tokenStore,
+            new DesktopSettingsStore(Path.Combine(root, "settings.json")),
+            new SafeFileLogger(Path.Combine(root, "restarted-session.log")), new ConnectionStateStore(),
+            new CapabilityStateStore(), new TaskStateStore());
+        typeof(ControlCenterSession).GetField("_macBaseUrl", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(restarted, "http://127.0.0.1:18771/");
+        await restarted.ImportKeyframeResearchPackageAsync(package, sha, CancellationToken.None);
+        var settled = await Complete(restarted);
+        var first = settled.GetProperty("tasks")[0];
+        Check(first.GetProperty("status").GetString() == "Succeeded" && first.GetProperty("attempt_count").GetInt32() == 1,
+            "settle the original attempt only");
+        Check(first.GetProperty("recovery_provenance").GetString() ==
+            (legacy ? "OWNER_ACCEPTED_LEGACY_EVIDENCE" : "OWNER_ACCEPTED_COMPLETE_HISTORY"), "explicit recovery provenance");
+        Check(journal.Pending().Count == 0 && journal.Read(marker.JobId, marker.TaskId)?.Phase == "Settled",
+            "local journal settles only after exact Core confirmation");
+        Check(File.ReadAllText(Path.Combine(root, "simulated-post-count.txt")) == "1", "zero recovery submissions");
+        var remaining = await Invoke(restarted, "RequestImportedKeyframeContinuationAsync", CancellationToken.None);
+        Check(remaining.GetProperty("approval_status").GetString() == "Pending", "separate owner grant");
+        await Denied(() => restarted.ExecuteImportedKeyframeResearchAsync(CancellationToken.None));
+        await Approve(remaining, "approval_id", "request_digest", "cpu-continuation-owner");
+        var completed = await restarted.ExecuteImportedKeyframeResearchAsync(CancellationToken.None);
+        Check(completed.GetProperty("tasks").EnumerateArray().All(t =>
+            t.GetProperty("status").GetString() == "Succeeded" && t.GetProperty("attempt_count").GetInt32() == 1),
+            "four results, one attempt per task");
+        Check(File.ReadAllText(Path.Combine(root, "simulated-post-count.txt")) == "4", "three additional CPU posts only");
+        Check(originalBytes.SequenceEqual(File.ReadAllBytes(originalPath)), "original PNG never overwritten");
+        Console.WriteLine("KEYFRAME_RECOVERY_PUBLIC_SESSION=PASS;RECOVERY_POSTS=0;REAL_GPU_POST=0");
     }
 
     // 09. Native WPF click through the real page, ViewModel and Session.

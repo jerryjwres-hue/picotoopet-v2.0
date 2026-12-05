@@ -20,7 +20,7 @@ from picotoopet_core.production import keyframe_research as research_service
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["core", "comfy", "assert", "assert-revoked"])
+    parser.add_argument("mode", choices=["core", "comfy", "assert", "assert-revoked", "assert-recovery"])
     parser.add_argument("--root", type=Path, required=True)
     args = parser.parse_args()
     root = args.root.resolve()
@@ -78,7 +78,8 @@ def main():
         @app.get("/history/{prompt}")
         def history(prompt: str):
             return {prompt: completed[prompt]} if (
-                prompt in completed and time.monotonic() >= visible_after[prompt]) else {}
+                prompt in completed and time.monotonic() >= visible_after[prompt]
+                and not (prompt == "cpu-only-1" and (root / "forget-first-history").exists())) else {}
         uvicorn.run(app, host="127.0.0.1", port=8188, log_level="error", access_log=False)
         return
     # 02. Run the entire shipping FastAPI app in a disposable Core root.
@@ -100,6 +101,25 @@ def main():
         assert (root / "revocation-triggered.txt").exists()
         assert not (root / "simulated-post-count.txt").exists()
         print("KEYFRAME_REVOKED_DURING_QUEUE=DENIED;SIMULATED_COMFY_POSTS=0;REAL_GPU_POST=0")
+        return
+    if args.mode == "assert-recovery":
+        # 01. Independently verify Core facts after a lost reply and restart.
+        assert db.scalar("SELECT COUNT(*) FROM production_jobs") == 1
+        assert db.scalar("SELECT COUNT(*) FROM production_attempts") == 4
+        assert db.scalar("SELECT COUNT(*) FROM production_tasks WHERE status='Succeeded' AND attempt_count=1") == 4
+        assert db.scalar("SELECT COUNT(*) FROM production_packages") == 0
+        assert db.scalar("SELECT COUNT(*) FROM production_worker_challenges WHERE consumed_at IS NOT NULL") == 4
+        assert db.scalar("SELECT COUNT(*) FROM approvals WHERE approval_type='production.keyframe_result_recovery.v1'") == 1
+        assert db.scalar("SELECT COUNT(*) FROM approvals WHERE approval_type='production.keyframe_research.v1'") == 2
+        assert (root / "simulated-post-count.txt").read_text() == "4"
+        plan = json.loads(db.fetchone("SELECT plan_json FROM production_jobs")[0])
+        legacy = (root / "legacy-fixture").exists()
+        assert plan["execution_task_ids"] == ["B_27183", "A_59321", "B_59321"]
+        assert len(plan["recovery_receipts"]) == 1
+        assert plan["recovery_receipts"][0]["provenance"] == (
+            "OWNER_ACCEPTED_LEGACY_EVIDENCE" if legacy else "OWNER_ACCEPTED_COMPLETE_HISTORY")
+        assert (root / "completion-response-lost").exists()
+        print("KEYFRAME_RECOVERY_RESTART_E2E=PASS;SIMULATED_COMFY_POSTS=4;RECOVERY_POSTS=0;REAL_GPU_POST=0")
         return
     if args.mode == "assert":
         assert db.scalar("SELECT COUNT(*) FROM production_attempts") == 4
@@ -142,7 +162,23 @@ def main():
 
     @app.middleware("http")
     async def count_worker_polls(request, call_next):
+        from fastapi.responses import JSONResponse
+        path = request.url.path
+        # 02. Simulate old #655's missing Core prompt binding in the disposable
+        #     legacy case only, preserving the signed admission and journal.
+        if request.method == "POST" and path.endswith("/submitted") and (root / "legacy-fixture").exists() and not (root / "initial-finish-blocked").exists():
+            body = await request.json()
+            return JSONResponse({"job_id": path.split("/")[-2], "task_id": body["task_id"], "prompt_id": body["prompt_id"]})
+        if request.method == "POST" and path.endswith("/finish") and (root / "block-first-finish").exists() and not (root / "initial-finish-blocked").exists():
+            (root / "initial-finish-blocked").write_text("yes")
+            return JSONResponse({"detail": "CPU fixture interrupted collection"}, status_code=503)
         response = await call_next(request)
+        # 03. Simulate a lost response AFTER Core commits the existing result.
+        if (request.method == "POST" and path.endswith("/recovery-complete")
+                and response.status_code == 200 and (root / "block-first-finish").exists()
+                and not (root / "completion-response-lost").exists()):
+            (root / "completion-response-lost").write_text("yes")
+            return JSONResponse({"detail": "CPU fixture lost commit response"}, status_code=503)
         if request.method == "GET" and request.url.path == "/api/v1/production/jobs" and response.status_code == 200:
             # Only the native Worker calls this route in this fixture.
             with (root / "native-worker-polls").open("a", encoding="utf-8") as stream:
