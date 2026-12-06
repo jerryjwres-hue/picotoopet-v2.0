@@ -101,7 +101,8 @@ internal static class KeyframeResearchExecutor
                             FrozenKeyframeResearchPackage.WriteNewOrMatch(Path.Combine(dir, task + ".history.json"), bytes);
                         }
                         return KeyframeResearchPngCollector.Collect(history, prompt, pins.VerifiedWorkflow,
-                            output, researchRoot, package.Sha256, job, task, frozen.GetProperty("workflow_sha256").GetString()!);
+                            output, researchRoot, package.Sha256, job, task, frozen.GetProperty("workflow_sha256").GetString()!,
+                            asset.GetProperty("sha256").GetString()!);
                     }
                     await Task.Delay(TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
                 }

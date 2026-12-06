@@ -128,7 +128,11 @@ internal sealed class KeyframeResearchRecovery : IDisposable
             }
             if (scope.TryGetProperty("prompt_id", out var prompt) && prompt.ValueKind != JsonValueKind.Null
                 && prompt.GetString() != marker.PromptId) throw Invalid();
-            var png = KeyframeResearchPngCollector.Measure(run, marker.PromptId!, graph.RootElement, outputRoot, kind == "legacy_status_outputs");
+            // The same frozen asset used by original signed admission must
+            // authorize a renderer-added cache marker; never trust PNG alone.
+            var assetSha = frozen.GetProperty("assets")[0].GetProperty("sha256").GetString() ?? throw Invalid();
+            var png = KeyframeResearchPngCollector.Measure(run, marker.PromptId!, graph.RootElement, outputRoot,
+                kind == "legacy_status_outputs", assetSha);
             // Preserve the original bytes measured under the source pin. If a
             // prior collection published a candidate, only exact bytes match.
             var existing = Path.Combine(directory, task + ".png");
@@ -181,7 +185,7 @@ internal sealed class KeyframeResearchRecovery : IDisposable
         if (!ReadPinned(Path.Combine(_directory, _task + ".recovery-submitted.json"), 16384).SequenceEqual(_journal)) throw Invalid();
     }
 
-    internal static InvalidDataException Invalid() => new("KEYFRAME_RECOVERY_LOCAL_EVIDENCE_INVALID");
+    internal static InvalidDataException Invalid() => new("KF_RECOVERY_EVIDENCE_INVALID");
     public void Dispose()
     {
         for (var i = _pins.Count - 1; i >= 0; i--) _pins[i].Dispose();

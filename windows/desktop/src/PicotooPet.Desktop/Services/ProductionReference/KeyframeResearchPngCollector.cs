@@ -9,22 +9,25 @@ namespace PicotooPet.Desktop.Services.ProductionReference;
 internal static class KeyframeResearchPngCollector
 {
     internal static string Collect(JsonObject history, string promptId, JsonElement graph,
-        string outputRoot, string researchRoot, string packageSha, string job, string task, string workflowSha)
+        string outputRoot, string researchRoot, string packageSha, string job, string task, string workflowSha,
+        string frozenAssetSha)
     {
-        var measured = Measure(history[promptId]?.AsObject() ?? throw Invalid(), promptId, graph, outputRoot, false);
+        var measured = Measure(history[promptId]?.AsObject() ?? throw Invalid(), promptId, graph, outputRoot, false, frozenAssetSha);
         return Publish(measured, researchRoot, packageSha, job, task, promptId, workflowSha, false);
     }
 
     // 02. The old incident lacks the full history graph. Only the explicit
     //     recovery entry may use a status/outputs export plus PNG embedded graph.
     internal sealed record Measurement(byte[] Bytes, string Sha256, int Width, int Height, string EmbeddedPromptDigest);
-    internal static Measurement Measure(JsonObject run, string promptId, JsonElement graph, string outputRoot, bool legacy)
+    internal static Measurement Measure(JsonObject run, string promptId, JsonElement graph, string outputRoot, bool legacy,
+        string frozenAssetSha)
     {
         if (run["status"]?["completed"]?.GetValue<bool>() != true
             || run["status"]?["status_str"]?.GetValue<string>() != "success"
             || (legacy ? run.ContainsKey("prompt")
-                : !JsonNode.DeepEquals(run["prompt"]?[2], JsonNode.Parse(graph.GetRawText()))
-                  || run["prompt"]?[1]?.GetValue<string>() != promptId)) throw Invalid();
+                : run["prompt"]?[1]?.GetValue<string>() != promptId)) throw Invalid("KF_HISTORY_IDENTITY_INVALID");
+        if (!legacy && !MatchesFrozenGraph(run["prompt"]?[2], graph, frozenAssetSha))
+            throw Invalid("KF_HISTORY_GRAPH_MISMATCH");
         var save = graph.EnumerateObject().Single(n => n.Value.GetProperty("class_type").GetString() == "SaveImage");
         var prefix = save.Value.GetProperty("inputs").GetProperty("filename_prefix").GetString()!;
         var expectedParent = prefix[..prefix.LastIndexOf('/')];
@@ -46,14 +49,18 @@ internal static class KeyframeResearchPngCollector
         if (file.Length is < 57 or > 64 * 1024 * 1024) throw Invalid();
         var bytes = new byte[checked((int)file.Length)]; file.ReadExactly(bytes);
         var metadata = ReadPrompt(bytes);
-        if (!JsonNode.DeepEquals(JsonNode.Parse(metadata), JsonNode.Parse(graph.GetRawText()))) throw Invalid();
+        var embedded = JsonNode.Parse(metadata);
+        if (!MatchesFrozenGraph(embedded, graph, frozenAssetSha))
+            throw Invalid("KF_PNG_GRAPH_MISMATCH");
         using var decoded = new MemoryStream(bytes, false);
         var decoder = new PngBitmapDecoder(decoded, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
         if (decoder.Frames.Count != 1 || decoder.Frames[0].PixelWidth is < 1 or > 8192
             || decoder.Frames[0].PixelHeight is < 1 or > 8192) throw Invalid();
         return new(bytes, FrozenKeyframeResearchPackage.Hash(bytes),
             decoder.Frames[0].PixelWidth, decoder.Frames[0].PixelHeight,
-            PicotooPet.Desktop.Core.Production.ProductionSubmissionJournal.GraphDigest(JsonNode.Parse(metadata)!.AsObject()));
+            // Bind the actual embedded graph, including the verified runtime
+            // annotation. The comparison copy is never the signed evidence.
+            PicotooPet.Desktop.Core.Production.ProductionSubmissionJournal.GraphDigest(embedded!.AsObject()));
     }
 
     internal static string Publish(Measurement measured, string researchRoot, string packageSha,
@@ -90,6 +97,31 @@ internal static class KeyframeResearchPngCollector
     internal static bool MatchesOutputParent(string? actual, string expected) =>
         actual?.Replace('\\', '/') == expected;
 
+    // 03. Comfy's execution cache may append exactly one is_changed field
+    //     to the sole frozen LoadImage node. Its one-element string array
+    //     must equal the asset digest already bound by the frozen task.
+    //     No generic normalization, input mutation or other field removal.
+    internal static bool MatchesFrozenGraph(JsonNode? observed, JsonElement frozen, string frozenAssetSha)
+    {
+        if (frozenAssetSha.Length != 64 || frozenAssetSha.Any(c => c is not (>= '0' and <= '9') and not (>= 'a' and <= 'f'))
+            || frozenAssetSha.All(c => c == '0')) return false;
+        var expected = JsonNode.Parse(frozen.GetRawText()) as JsonObject;
+        if (expected is null || observed is not JsonObject actual) return false;
+        var loads = expected.Where(p => p.Value is JsonObject node
+            && node["class_type"] is JsonValue category && category.TryGetValue<string>(out var name)
+            && name == "LoadImage").ToArray();
+        if (loads.Length != 1 || loads[0].Value is not JsonObject expectedLoad) return false;
+        if (JsonNode.DeepEquals(actual, expected)) return true;
+        var id = loads[0].Key;
+        if (expectedLoad.ContainsKey("is_changed") || actual[id] is not JsonObject actualLoad
+            || actualLoad["is_changed"] is not JsonArray { Count: 1 } marker
+            || marker[0] is not JsonValue digest || !digest.TryGetValue<string>(out var value)
+            || value != frozenAssetSha) return false;
+        var comparison = actual.DeepClone().AsObject();
+        comparison[id]!.AsObject().Remove("is_changed");
+        return JsonNode.DeepEquals(comparison, expected);
+    }
+
     private static string ReadPrompt(byte[] bytes)
     {
         if (!bytes.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 })) throw Invalid();
@@ -115,5 +147,5 @@ internal static class KeyframeResearchPngCollector
         }
         throw Invalid();
     }
-    private static InvalidDataException Invalid() => new("KEYFRAME_PNG_IDENTITY_OR_HISTORY_INVALID");
+    private static InvalidDataException Invalid(string code = "KF_PNG_OR_HISTORY_INVALID") => new(code);
 }

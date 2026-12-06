@@ -287,7 +287,8 @@ internal static class KeyframeResearchHttpEntryTests
             }
             string Collect(JsonObject body, JsonElement graph) => KeyframeResearchPngCollector.Collect(body,
                 "cpu-only-1", graph, Path.Combine(root, "comfy", "output"), Path.Combine(root, "isolated-negative"),
-                sha, receipt.GetProperty("job_id").GetString()!, "A_27183", "a".PadLeft(64, 'a'));
+                sha, receipt.GetProperty("job_id").GetString()!, "A_27183", "a".PadLeft(64, 'a'),
+                 FrozenKeyframeResearchPackage.Hash(File.ReadAllBytes(Path.Combine(root, "comfy", "input", "C8B.png"))));
             MustReject(() => Collect(history, JsonSerializer.SerializeToElement(badGraph)));
             var escaped = history.DeepClone().AsObject();
             escaped["cpu-only-1"]!["outputs"]!["27"]!["images"]![0]!["subfolder"] = "../../production";
@@ -339,6 +340,14 @@ internal static class KeyframeResearchHttpEntryTests
         var originalBytes = File.ReadAllBytes(originalPath);
         Check(originalBytes.SequenceEqual(File.ReadAllBytes(Path.Combine(resultRoot, "A_27183.png"))),
             "original image must remain byte identical");
+        // 17. In the runtime legacy fixture reproduce the actual pre-collection
+        //     incident: no published candidate or ordinary receipt exists yet.
+        //     Remove only synthetic fixture copies, never the original output.
+        if (legacy && File.Exists(Path.Combine(root, "runtime-cache-marker")))
+        {
+            File.Delete(Path.Combine(resultRoot, "A_27183.png"));
+            File.Delete(Path.Combine(resultRoot, "A_27183.json"));
+        }
 
         Task<JsonElement> Invoke(ControlCenterSession target, string name, params object?[] args)
         {
@@ -388,7 +397,7 @@ internal static class KeyframeResearchHttpEntryTests
                 {
                     using var stream = new FileStream(diagnosticPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                     using var reader = new StreamReader(stream);
-                    if (reader.ReadToEnd().Contains("KEYFRAME_RECOVERY_STOPPED operation=request stage=measure_sign",
+                    if (reader.ReadToEnd().Contains("KEYFRAME_RECOVERY_STOPPED operation=request stage=measure_sign code=KF_PNG_OR_HISTORY_INVALID",
                         StringComparison.Ordinal)) break;
                 }
                 await Task.Delay(50, deadline.Token);

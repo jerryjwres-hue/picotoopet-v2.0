@@ -362,7 +362,19 @@ public sealed partial class ControlCenterSession
     {
         var code = error is ProductionWorkerException worker ? worker.Code
             : error is InvalidDataException ? error.Message : "";
-        if (code.Length > 96 || !(code.StartsWith("KEYFRAME_", StringComparison.Ordinal)
+        // Keep the global secret redactor unchanged. Known public diagnostics
+        // use short fixed aliases, not an encoding of arbitrary long strings.
+        code = code switch
+        {
+            "KEYFRAME_PNG_IDENTITY_OR_HISTORY_INVALID" => "KF_PNG_OR_HISTORY_INVALID",
+            "KEYFRAME_RECOVERY_LOCAL_EVIDENCE_INVALID" => "KF_RECOVERY_EVIDENCE_INVALID",
+            "KEYFRAME_RECOVERY_HISTORY_JSON_INVALID" => "KF_HISTORY_JSON_INVALID",
+            "WORKER_WITNESS_INVALID_OR_STALE" => "KF_WITNESS_INVALID",
+            "CORE_CHALLENGE_OR_PREFLIGHT_UNEXPECTED_STATUS" => "KF_CORE_UNEXPECTED_STATUS",
+            _ => code
+        };
+        if (code.Length > 39 || !(code.StartsWith("KEYFRAME_", StringComparison.Ordinal)
+                || code.StartsWith("KF_", StringComparison.Ordinal)
                 || code.StartsWith("CORE_", StringComparison.Ordinal) || code.StartsWith("MEDIA_", StringComparison.Ordinal))
             || !code.All(ch => ch is (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '_'))
             code = "UNCLASSIFIED";

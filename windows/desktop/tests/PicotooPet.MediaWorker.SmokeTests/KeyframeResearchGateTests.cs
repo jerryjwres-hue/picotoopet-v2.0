@@ -27,6 +27,48 @@ internal static class KeyframeResearchGateTests
             "PicotooPet_Research/CPU/", "PicotooPet_Research/cpu", "PicotooPet_Research/other" })
             RecoveryTests.Assert(!KeyframeResearchPngCollector.MatchesOutputParent(invalid, parent),
                 "different or unsafe output parent must fail closed");
+        // 02. Narrow runtime graph equivalence: one valid LoadImage cache
+        //     annotation is allowed; every other frozen parameter stays exact.
+        const string assetSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        using var frozenDoc = JsonDocument.Parse("""
+            {"100":{"class_type":"LoadImage","inputs":{"image":"C8B.png"}},
+             "25":{"class_type":"KSampler","inputs":{"seed":27183,"steps":4}},
+             "27":{"class_type":"SaveImage","inputs":{"filename_prefix":"PicotooPet_Research/CPU/A_27183"}}}
+            """);
+        var expectedGraph = frozenDoc.RootElement;
+        JsonObject Observed() => JsonNode.Parse(expectedGraph.GetRawText())!.AsObject();
+        JsonArray Marker(string hash) => new(JsonValue.Create(hash));
+        var validGraph = Observed();
+        validGraph["100"]!["is_changed"] = Marker(assetSha);
+        var unchanged = validGraph.ToJsonString();
+        RecoveryTests.Assert(KeyframeResearchPngCollector.MatchesFrozenGraph(Observed(), expectedGraph, assetSha)
+            && KeyframeResearchPngCollector.MatchesFrozenGraph(validGraph, expectedGraph, assetSha),
+            "exact and hash-bound runtime graph accepted");
+        RecoveryTests.Assert(validGraph.ToJsonString() == unchanged, "comparison never rewrites observed evidence");
+        void RejectGraph(Action<JsonObject> mutate)
+        {
+            var candidate = validGraph.DeepClone().AsObject();
+            mutate(candidate);
+            RecoveryTests.Assert(!KeyframeResearchPngCollector.MatchesFrozenGraph(candidate, expectedGraph, assetSha),
+                "unexpected graph difference must remain denied");
+        }
+        RejectGraph(g => g["100"]!["is_changed"] = Marker(new string('b', 64)));
+        RejectGraph(g => g["100"]!["is_changed"] = assetSha);
+        RejectGraph(g => g["100"]!["is_changed"] = new JsonArray(JsonValue.Create(assetSha), JsonValue.Create(assetSha)));
+        RejectGraph(g => g["100"]!["is_changed"] = null);
+        RejectGraph(g => g["100"]!["is_changed"] = new JsonArray());
+        RejectGraph(g => g["25"]!["is_changed"] = Marker(assetSha));
+        RejectGraph(g => g["100"]!["inputs"]!["is_changed"] = Marker(assetSha));
+        RejectGraph(g => g["100"]!["inputs"]!["image"] = "other.png");
+        RejectGraph(g => g["25"]!["inputs"]!["seed"] = 59321);
+        RejectGraph(g => g["25"]!["inputs"]!["steps"] = 5);
+        RejectGraph(g => g["27"]!["inputs"]!["filename_prefix"] = "PicotooPet_Research/CPU/B_27183");
+        RejectGraph(g => g["100"]!["class_type"] = "OtherLoader");
+        RejectGraph(g => g.Remove("27"));
+        RejectGraph(g => g["99"] = new JsonObject { ["class_type"] = "OtherNode", ["inputs"] = new JsonObject() });
+        RecoveryTests.Assert(!KeyframeResearchPngCollector.MatchesFrozenGraph(validGraph, expectedGraph, new string('b', 64))
+            && !KeyframeResearchPngCollector.MatchesFrozenGraph(validGraph, expectedGraph, new string('0', 64)),
+            "cache marker never supplies its own trusted asset digest");
         await EncodingAndInputPinsAsync();
         var type = typeof(ProductionSubmissionJournal).Assembly.GetType("PicotooPet.Desktop.Core.Production.KeyframeResearchSubmissionGate");
         RecoveryTests.Assert(type is not null, "Missing keyframe research shared GPU and Journal gate");
