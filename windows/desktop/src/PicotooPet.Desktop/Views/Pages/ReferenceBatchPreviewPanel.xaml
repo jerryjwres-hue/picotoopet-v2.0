@@ -105,7 +105,7 @@
           Owner only picks images. Other imports keep the LICENSED digest. -->
      <TextBlock Text="本机生成的首帧：每个镜头点“选用这张”，满意后点“满意，用这几张”。其他来源的图片仍需填写 LICENSED 来源凭据。" TextWrapping="Wrap" Margin="0,0,0,7"/>
      <WrapPanel Margin="0,0,0,8">
-      <!-- 01. Explicit FLUX generation; only the current frozen portrait Kit. -->
+      <!-- 01. Explicit FLUX generation for the current frozen portrait or landscape Kit. -->
       <Button Content="生成三张 FLUX 首帧" Padding="12,6" Margin="0,0,8,0"
               IsEnabled="{Binding CanGenerateFluxDraft, FallbackValue=False}" Click="GenerateFluxBatch_Click"/>
       <!-- 02. One Owner click: request and decide this exact reference batch. -->
