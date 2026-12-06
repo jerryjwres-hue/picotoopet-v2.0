@@ -125,7 +125,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        evidence: [complete, legacy, legacy-bom]
+        evidence: [complete, legacy, legacy-bom, complete-runtime, legacy-bom-runtime]
     timeout-minutes: 20
     env:
       CI: 'true'

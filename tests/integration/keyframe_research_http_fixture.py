@@ -59,6 +59,14 @@ def main():
             prefix = save["inputs"]["filename_prefix"]
             path = root / "comfy" / "output" / (prefix + "_00001_.png")
             path.parent.mkdir(parents=True, exist_ok=True)
+            # 03. Simulate Comfy's runtime LoadImage cache annotation using
+            #     the actual synthetic input bytes, not the user's real PNG.
+            if (root / "runtime-cache-marker").exists():
+                graph = json.loads(json.dumps(graph))
+                for node in graph.values():
+                    if node["class_type"] == "LoadImage":
+                        asset = root / "comfy" / "input" / node["inputs"]["image"]
+                        node["is_changed"] = [hashlib.sha256(asset.read_bytes()).hexdigest()]
             metadata = PngInfo()
             metadata.add_text("prompt", json.dumps(graph))
             Image.new("RGB", (8, 8), color=(len(completed), 128, 128)).save(path, pnginfo=metadata)

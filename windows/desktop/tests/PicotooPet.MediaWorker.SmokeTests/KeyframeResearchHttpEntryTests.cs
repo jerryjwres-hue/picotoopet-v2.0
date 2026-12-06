@@ -74,10 +74,15 @@ internal static class KeyframeResearchHttpEntryTests
             request.Content = JsonContent.Create(new { decision = "approve", request_digest = receipt.GetProperty("request_digest").GetString(), reason = "Synthetic CPU-only test; no GPU" });
             using var approved = await http.SendAsync(request);
             Check(approved.IsSuccessStatusCode, "real approval center endpoint");
-            if (mode is "run-recovery-complete" or "run-recovery-legacy" or "run-recovery-legacy-bom")
+            if (mode is "run-recovery-complete" or "run-recovery-legacy" or "run-recovery-legacy-bom"
+                or "run-recovery-complete-runtime" or "run-recovery-legacy-bom-runtime")
             {
-                await ExerciseRecoveryAsync(root, mode != "run-recovery-complete", mode == "run-recovery-legacy-bom",
-                    session, http, tokenStore, package, sha, receipt);
+                // 16. Runtime cache markers must be tested in both full history
+                //     and old BOM status/outputs recovery, without real user data.
+                if (mode.EndsWith("-runtime", StringComparison.Ordinal))
+                    File.WriteAllText(Path.Combine(root, "runtime-cache-marker"), "yes");
+                await ExerciseRecoveryAsync(root, mode.Contains("-legacy", StringComparison.Ordinal),
+                    mode.Contains("-bom", StringComparison.Ordinal), session, http, tokenStore, package, sha, receipt);
                 return;
             }
             if (mode == "run-revoke")
@@ -302,7 +307,8 @@ internal static class KeyframeResearchHttpEntryTests
         File.WriteAllText(Path.Combine(root, "block-first-finish"), "yes");
         var journal = new ProductionSubmissionJournal(ProductionSubmissionJournal.DefaultRoot);
         await Denied(() => session.ExecuteImportedKeyframeResearchAsync(CancellationToken.None));
-        Check(File.Exists(Path.Combine(root, "initial-finish-blocked")), "first PNG must render before finish is interrupted");
+        Check(File.Exists(Path.Combine(root, "initial-finish-blocked")),
+            "original PNG with renderer cache annotation must pass strict collection before finish is interrupted");
         Check(File.ReadAllText(Path.Combine(root, "simulated-post-count.txt")) == "1", "one original CPU PNG only");
         var marker = journal.Pending().Single();
         Check(marker.IsKeyframeResearch && marker.Phase == "Submitted" && marker.TaskId == "A_27183",
