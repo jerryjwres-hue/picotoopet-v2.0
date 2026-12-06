@@ -342,6 +342,34 @@ class ExistingFluxBoardHandoffTests(unittest.TestCase):
         image.write_bytes(png(864, 1536))
         with self.assertRaisesRegex(ValueError, "FLUX_CANDIDATE_OUTPUT_MISMATCH"):
             collect_flux_batch(batch, history, output)
+        # 04. Actual runner collection has no retained history; exact embedded
+        #     prompt including verified LoadImage markers must still match.
+        import struct
+        import zlib
+        report_file = batch / "batch_manifest.json"
+        raw_report = report_file.read_bytes()
+        copied = output / json.loads(raw_report)["shots"][0]["runner_output_filename"]
+        for index, ref in enumerate(refs):
+            graph[str(100 + 10 * index)]["is_changed"] = [ref["sha256"]]
+        meta = b"prompt\x00" + canonical_bytes(graph)
+        chunk = (struct.pack(">I", len(meta)) + b"tEXt" + meta
+                 + struct.pack(">I", zlib.crc32(b"tEXt" + meta) & 0xffffffff))
+        plain = png(832, 480)
+        copied.write_bytes(plain[:-12] + chunk + plain[-12:])
+        receipt = collect_flux_batch(batch, None, output)
+        self.assertIsNone(receipt["shots"][0]["prompt_id"])
+        self.assertEqual(receipt["renderer"], "flux2.still.832x480.v1")
+        self.assertTrue(receipt["shots"][0]["candidates"][0]["embedded_prompt_graph_verified"])
+        plain = png(864, 1536)
+        copied.write_bytes(plain[:-12] + chunk + plain[-12:])
+        with self.assertRaisesRegex(ValueError, "FLUX_CANDIDATE_EMBEDDED_GRAPH_MISMATCH"):
+            collect_flux_batch(batch, None, output)
+        # 05. An altered profile must not reinterpret a frozen landscape graph.
+        report_value = json.loads(raw_report)
+        report_value["source_output_profile"] = "video.vertical.v1"
+        report_file.write_text(json.dumps(report_value), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "FLUX_CANDIDATE_HANDOFF_MISMATCH"):
+            collect_flux_batch(batch, history, output)
 
     def test_flux_output_collection_reuses_real_history_and_png_checks(self):
         # 01. Reuse the existing synthetic builder and Core Kit fixture.

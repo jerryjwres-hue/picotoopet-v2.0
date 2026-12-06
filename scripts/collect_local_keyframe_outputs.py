@@ -335,7 +335,7 @@ def collect_flux_batch(batch_dir: Path, listing: dict | None, output_root: Path)
     inference, GPU POST, asset registration or silent source approval.
     """
     # 01. Read the actual batch, individual handoff and graph bytes.
-    from prepare_existing_flux_board_shot import RUNNER_SHA256, LORA_V2_SHA256
+    from prepare_existing_flux_board_shot import RUNNER_SHA256, LORA_V2_SHA256, CORE_DRAFT_PROFILES
 
     root = batch_dir.absolute()
     def read_file(relative: Path) -> bytes:
@@ -352,6 +352,12 @@ def collect_flux_batch(batch_dir: Path, listing: dict | None, output_root: Path)
 
     raw = read_file(Path("batch_manifest.json"))
     batch = parse_history(raw)
+    # 01a. Legacy batches were portrait-only. An explicit new source profile
+    #      must match every handoff and the actual output geometry.
+    source_profile = batch.get("source_output_profile", "video.vertical.v1")
+    if not isinstance(source_profile, str) or source_profile not in CORE_DRAFT_PROFILES:
+        raise ValueError("FLUX_CANDIDATE_BATCH_INVALID")
+    draft_profile, expected_width, expected_height = CORE_DRAFT_PROFILES[source_profile]
     shots = batch.get("shots")
     selected = batch.get("selected_shot")
     variant = batch.get("variant")
@@ -394,8 +400,14 @@ def collect_flux_batch(batch_dir: Path, listing: dict | None, output_root: Path)
             or handoff.get("variant") != variant or handoff.get("seed") != shot["seed"]
             or handoff.get("api_graph_sha256") != shot["api_graph_sha256"]
             or handoff.get("graph_canonical_sha256") != digest
-            or handoff.get("source_output_profile") != "video.vertical.v1"
-            or handoff.get("draft_still_profile") != "flux2.still.864x1536.v1"
+            or handoff.get("source_output_profile") != source_profile
+            or handoff.get("draft_still_profile") != draft_profile
+            or graph.get("20", {}).get("inputs", {}).get("width") != expected_width
+            or graph.get("20", {}).get("inputs", {}).get("height") != expected_height
+            or (source_profile == "video.landscape.v1" and (
+                graph.get("21", {}).get("class_type") != "Flux2Scheduler"
+                or graph["21"]["inputs"].get("width") != expected_width
+                or graph["21"]["inputs"].get("height") != expected_height))
             or handoff.get("production_authorized") is not False
             or handoff.get("owner_approved") is not False or handoff.get("gpu_post") != 0):
             raise ValueError("FLUX_CANDIDATE_HANDOFF_MISMATCH")
@@ -438,7 +450,7 @@ def collect_flux_batch(batch_dir: Path, listing: dict | None, output_root: Path)
             graph_bytes = _without_exact_load_image_input_hashes(
                 graph_bytes, shot["_staged_reference_sha256"])
             sha = file_sha(data)
-            if ((width, height) != (864, 1536) or file_sha(graph_bytes) != digest
+            if ((width, height) != (expected_width, expected_height) or file_sha(graph_bytes) != digest
                 or proof["source_image_sha256"] != sha or sha in seen_hashes):
                 raise ValueError("FLUX_CANDIDATE_EMBEDDED_GRAPH_MISMATCH")
             seen_hashes.add(sha)
@@ -450,7 +462,7 @@ def collect_flux_batch(batch_dir: Path, listing: dict | None, output_root: Path)
                              "pixels_decoded": False, "visual_review": "UNREVIEWED"}]})
         return {
             "schema": "picotoo.local-keyframe-output-candidates.v1",
-            "renderer": "flux2.still.864x1536.v1", "source_output_profile": "video.vertical.v1",
+            "renderer": draft_profile, "source_output_profile": source_profile,
             "creative_package_id": batch["creative_package_id"], "creative_package_sha256": package_sha,
             "keyframe_kit_digest": kit, "batch_manifest_sha256": file_sha(raw),
             "variant": variant, "selected_shot": selected, "shots": rows,
@@ -486,7 +498,7 @@ def collect_flux_batch(batch_dir: Path, listing: dict | None, output_root: Path)
         for image in images:
             path, data, (width, height) = verified_output(output_root, image["subfolder"], image["filename"])
             image_sha = file_sha(data)
-            if ((width, height) != (864, 1536) or image["node_id"] != "27"
+            if ((width, height) != (expected_width, expected_height) or image["node_id"] != "27"
                 or path.casefold() in paths or image_sha in hashes):
                 raise ValueError("FLUX_CANDIDATE_OUTPUT_MISMATCH")
             paths.add(path.casefold())
@@ -501,7 +513,7 @@ def collect_flux_batch(batch_dir: Path, listing: dict | None, output_root: Path)
                      "prepared_graph_sha256": digest, "candidates": candidates, "selected_reference": None})
     return {
         "schema": "picotoo.local-keyframe-output-candidates.v1",
-        "renderer": "flux2.still.864x1536.v1", "source_output_profile": "video.vertical.v1",
+        "renderer": draft_profile, "source_output_profile": source_profile,
         "creative_package_id": batch["creative_package_id"],
         "creative_package_sha256": package_sha, "keyframe_kit_digest": kit,
         "batch_manifest_sha256": file_sha(raw), "variant": variant, "selected_shot": selected,
