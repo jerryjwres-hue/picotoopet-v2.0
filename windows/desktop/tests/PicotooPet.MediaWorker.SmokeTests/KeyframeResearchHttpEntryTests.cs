@@ -374,9 +374,19 @@ internal static class KeyframeResearchHttpEntryTests
         var diagnosticPath = Path.Combine(root, "reopened-session.log");
         using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
         {
-            while (!File.Exists(diagnosticPath) || !File.ReadAllText(diagnosticPath).Contains(
-                "KEYFRAME_RECOVERY_STOPPED operation=request stage=measure_sign", StringComparison.Ordinal))
+            // The asynchronous logger keeps its writer open. A shared reader
+            // must allow the writer's access as well as its own read.
+            while (true)
+            {
+                if (File.Exists(diagnosticPath))
+                {
+                    using var stream = new FileStream(diagnosticPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    using var reader = new StreamReader(stream);
+                    if (reader.ReadToEnd().Contains("KEYFRAME_RECOVERY_STOPPED operation=request stage=measure_sign",
+                        StringComparison.Ordinal)) break;
+                }
                 await Task.Delay(50, deadline.Token);
+            }
         }
         var proposal = JsonSerializer.Deserialize<JsonElement>(File.ReadAllBytes(Path.Combine(resultRoot, "A_27183.recovery-approval.json")));
         Check(proposal.GetProperty("recovery_approval_id").GetString() is { Length: > 0 },

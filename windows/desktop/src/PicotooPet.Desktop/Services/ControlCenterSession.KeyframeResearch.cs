@@ -162,24 +162,31 @@ public sealed partial class ControlCenterSession
     public async Task<JsonElement> RequestImportedKeyframeRecoveryAsync(string? legacyHistoryPath, CancellationToken ct)
     {
         if (!await _keyframeResearchAction.WaitAsync(0, ct).ConfigureAwait(false)) throw new InvalidOperationException("KEYFRAME_ACTION_BUSY");
+        var stage = "imported_job";
         try
         {
             var package = _keyframeResearchPackage ?? throw new InvalidOperationException("KEYFRAME_IMPORT_REQUIRED");
             var job = _keyframeResearchJob ?? throw new InvalidOperationException("KEYFRAME_IMPORT_REQUIRED");
             var journal = new ProductionSubmissionJournal(ProductionSubmissionJournal.DefaultRoot);
+            stage = "gpu_lock";
             using var gpu = await journal.AcquireGpuForResearchAsync(ct).ConfigureAwait(false);
+            stage = "submitted_journal";
             var marker = KeyframeResearchRecovery.RequireSubmitted(job, journal);
             var researchRoot = Path.Combine(ProductionSubmissionJournal.DefaultRoot, "research");
             var directory = KeyframeResearchRecovery.DirectoryFor(researchRoot, package);
+            stage = "output_root";
             var outputRoot = Path.Combine(ProductionLocalEnvironment.ResolveComfyDataRoot(), "output");
+            stage = "core_scope";
             using var core = CreateWorkerChallengePreflightClient();
             var scope = await core.ReadKeyframeRecoveryScopeAsync(job, ct).ConfigureAwait(false);
             if (scope.GetProperty("job_id").GetString() != job || scope.GetProperty("task_id").GetString() != marker.TaskId)
                 throw KeyframeResearchRecovery.Invalid();
+            stage = "paired_key";
             var executor = ProductionExecutionService.NormalizeExecutorId("windows-production-" + Environment.MachineName);
             var pairing = WorkerLocalPairing.Require(executor);
             var key = ProtectedWorkerSigningKey.Open(WorkerLocalPairing.KeyRoot, executor, pairing.Fingerprint);
             var file = KeyframeResearchRecovery.EvidenceFile(directory, marker.TaskId);
+            stage = "measure_sign";
             JsonElement evidence;
             if (File.Exists(file))
             {
@@ -194,9 +201,11 @@ public sealed partial class ControlCenterSession
             }
             else evidence = await key.MeasureAndSignKeyframeRecoveryAsync(scope, package, marker, outputRoot,
                 researchRoot, legacyHistoryPath, journal, gpu, ct).ConfigureAwait(false);
+            stage = "core_request";
             var proposal = await core.RequestKeyframeRecoveryAsync(job, evidence, ct).ConfigureAwait(false);
             // The approval identity is durable across process restarts; mutable
             // status is deliberately not part of this local immutable binding.
+            stage = "archive_approval";
             using var parents = new WorkerKeyNamespace(directory);
             FrozenKeyframeResearchPackage.WriteNewOrMatch(KeyframeResearchRecovery.ProposalFile(directory, marker.TaskId),
                 JsonSerializer.SerializeToUtf8Bytes(new {
@@ -205,32 +214,45 @@ public sealed partial class ControlCenterSession
                 }));
             return proposal;
         }
+        catch (Exception error)
+        {
+            LogKeyframeRecoveryStop("request", stage, error);
+            throw;
+        }
         finally { _keyframeResearchAction.Release(); }
     }
 
     public async Task<JsonElement> CompleteImportedKeyframeRecoveryAsync(CancellationToken ct)
     {
         if (!await _keyframeResearchAction.WaitAsync(0, ct).ConfigureAwait(false)) throw new InvalidOperationException("KEYFRAME_ACTION_BUSY");
+        var stage = "imported_job";
         try
         {
             var package = _keyframeResearchPackage ?? throw new InvalidOperationException("KEYFRAME_IMPORT_REQUIRED");
             var job = _keyframeResearchJob ?? throw new InvalidOperationException("KEYFRAME_IMPORT_REQUIRED");
             var journal = new ProductionSubmissionJournal(ProductionSubmissionJournal.DefaultRoot);
+            stage = "gpu_lock";
             using var gpu = await journal.AcquireGpuForResearchAsync(ct).ConfigureAwait(false);
+            stage = "submitted_journal";
             var marker = KeyframeResearchRecovery.RequireSubmitted(job, journal);
             var researchRoot = Path.Combine(ProductionSubmissionJournal.DefaultRoot, "research");
             var directory = KeyframeResearchRecovery.DirectoryFor(researchRoot, package);
+            stage = "read_archived_evidence";
             var evidence = KeyframeResearchRecovery.ReadJson(KeyframeResearchRecovery.EvidenceFile(directory, marker.TaskId));
             var proposal = KeyframeResearchRecovery.ReadJson(KeyframeResearchRecovery.ProposalFile(directory, marker.TaskId));
+            stage = "remeasure";
             using var measured = KeyframeResearchRecovery.Measure(evidence, package, marker,
                 Path.Combine(ProductionLocalEnvironment.ResolveComfyDataRoot(), "output"), researchRoot, null, journal, gpu, true);
             measured.RequireSameEvidence(evidence);
             // Prepare exact candidate bytes before the Core transaction. An
             // existing different file is a hard stop, not an overwrite.
+            stage = "publish_candidate";
             KeyframeResearchPngCollector.Publish(measured.Png, researchRoot, package.Sha256, job, marker.TaskId,
                 marker.PromptId!, marker.GraphDigest, true);
+            stage = "core_complete";
             using var core = CreateWorkerChallengePreflightClient();
             var settled = await core.CompleteKeyframeRecoveryAsync(job, evidence, proposal, ct).ConfigureAwait(false);
+            stage = "verify_receipt";
             var task = settled.GetProperty("tasks").EnumerateArray().Single(t => t.GetProperty("task_id").GetString() == marker.TaskId);
             var provenance = evidence.GetProperty("history_kind").GetString() == "legacy_status_outputs"
                 ? "OWNER_ACCEPTED_LEGACY_EVIDENCE" : "OWNER_ACCEPTED_COMPLETE_HISTORY";
@@ -242,6 +264,7 @@ public sealed partial class ControlCenterSession
                 throw KeyframeResearchRecovery.Invalid();
             // 04. A lost Core response leaves Submitted unchanged. Persist the
             //     exact settled task receipt before acknowledging locally.
+            stage = "settle_journal";
             FrozenKeyframeResearchPackage.WriteNewOrMatch(Path.Combine(directory, marker.TaskId + ".recovery-settled.json"),
                 JsonSerializer.SerializeToUtf8Bytes(task));
             measured.Dispose(); // Release the original journal read pin before its atomic state transition.
@@ -249,17 +272,25 @@ public sealed partial class ControlCenterSession
             journal.Save(marker with { Phase = "Settled" });
             return settled;
         }
+        catch (Exception error)
+        {
+            LogKeyframeRecoveryStop("complete", stage, error);
+            throw;
+        }
         finally { _keyframeResearchAction.Release(); }
     }
 
     public async Task<JsonElement> RequestImportedKeyframeContinuationAsync(CancellationToken ct)
     {
         if (!await _keyframeResearchAction.WaitAsync(0, ct).ConfigureAwait(false)) throw new InvalidOperationException("KEYFRAME_ACTION_BUSY");
+        var stage = "imported_job";
         try
         {
             var package = _keyframeResearchPackage ?? throw new InvalidOperationException("KEYFRAME_IMPORT_REQUIRED");
             var journal = new ProductionSubmissionJournal(ProductionSubmissionJournal.DefaultRoot);
+            stage = "gpu_lock";
             using var gpu = await journal.AcquireGpuForResearchAsync(ct).ConfigureAwait(false);
+            stage = "scope_and_journal";
             var receipt = await ReadImportedKeyframeResearchAsync(ct).ConfigureAwait(false);
             var job = receipt.GetProperty("job_id").GetString()!;
             if (receipt.GetProperty("package_sha256").GetString() != package.Sha256 || journal.Pending().Count != 0)
@@ -279,8 +310,14 @@ public sealed partial class ControlCenterSession
                 else if (task.GetProperty("status").GetString() != "Succeeded" || task.GetProperty("attempt_count").GetInt32() != 1
                     || marker is not { IsKeyframeResearch: true, Phase: "Settled" }) throw KeyframeResearchRecovery.Invalid();
             }
+            stage = "core_continuation";
             using var core = CreateWorkerChallengePreflightClient();
             return await core.RequestKeyframeContinuationAsync(receipt, ct).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            LogKeyframeRecoveryStop("continuation", stage, error);
+            throw;
         }
         finally { _keyframeResearchAction.Release(); }
     }
@@ -317,6 +354,19 @@ public sealed partial class ControlCenterSession
             throw;
         }
         finally { _keyframeResearchAction.Release(); }
+    }
+
+    // 06. Emit fixed stage names and bounded machine codes only. Never log
+    //     arbitrary exception messages, paths, HTTP bodies or authentication.
+    private void LogKeyframeRecoveryStop(string operation, string stage, Exception error)
+    {
+        var code = error is ProductionWorkerException worker ? worker.Code
+            : error is InvalidDataException ? error.Message : "";
+        if (code.Length > 96 || !(code.StartsWith("KEYFRAME_", StringComparison.Ordinal)
+                || code.StartsWith("CORE_", StringComparison.Ordinal) || code.StartsWith("MEDIA_", StringComparison.Ordinal))
+            || !code.All(ch => ch is (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '_'))
+            code = "UNCLASSIFIED";
+        _logger.Info($"KEYFRAME_RECOVERY_STOPPED operation={operation} stage={stage} code={code} exception_type={error.GetType().Name} hresult={error.HResult:X8}");
     }
 
     // Existing WPF paired session and approval center, not a second host or CLI.

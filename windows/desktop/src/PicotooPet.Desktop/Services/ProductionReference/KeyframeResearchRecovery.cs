@@ -104,7 +104,14 @@ internal sealed class KeyframeResearchRecovery : IDisposable
             var path = archived ? Path.Combine(directory, task + ".recovery-history.json")
                 : kind == "complete_history" ? full : Path.GetFullPath(legacyHistoryPath!);
             var history = Read(path, 16 * 1024 * 1024);
-            var body = JsonNode.Parse(history)?.AsObject() ?? throw Invalid();
+            // 05. Windows PowerShell may export legacy JSON with a UTF-8 BOM.
+            //     Skip exactly one BOM for parsing only; the signed measurement
+            //     and archive retain the full original byte array unchanged.
+            var offset = kind == "legacy_status_outputs"
+                && history.AsSpan().StartsWith(new byte[] { 0xEF, 0xBB, 0xBF }) ? 3 : 0;
+            JsonObject body;
+            try { body = JsonNode.Parse(history.AsSpan(offset))?.AsObject() ?? throw Invalid(); }
+            catch (JsonException) { throw new InvalidDataException("KEYFRAME_RECOVERY_HISTORY_JSON_INVALID"); }
             JsonObject run;
             if (kind == "complete_history")
             {
