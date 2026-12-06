@@ -1104,7 +1104,6 @@ internal static class ReferenceBatchPreviewWpfSmokeTests
         Directory.CreateDirectory(root);
         try
         {
-      {
             var policy = new ReferencePreviewFilePolicy(ProductionLocalEnvironment.ResolveUnderRoot,
                 ProductionLocalEnvironment.AssertNoLinkEscape, ProductionLocalEnvironment.IsOrdinaryFile,
                 ProductionLocalEnvironment.Sha256FileAsync);
