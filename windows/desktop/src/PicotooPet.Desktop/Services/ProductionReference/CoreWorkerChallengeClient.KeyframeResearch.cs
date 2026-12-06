@@ -22,6 +22,48 @@ internal sealed partial class CoreWorkerChallengeClient
         return result.RootElement.Clone();
     }
 
+    // 01. Ask Core for a fresh Pending grant; the Approval Center still owns consent.
+    internal async Task<JsonElement> RequestKeyframeReauthorizationAsync(JsonElement receipt, CancellationToken ct)
+    {
+        using var result = await PostAsync(KeyframeRoute(receipt.GetProperty("job_id").GetString()!) + "/reauthorize",
+            new { request_digest = receipt.GetProperty("request_digest").GetString(),
+                  plan_digest = receipt.GetProperty("plan_digest").GetString() },
+            HttpStatusCode.Created, ct).ConfigureAwait(false);
+        return result.RootElement.Clone();
+    }
+
+    // 04. These endpoints settle evidence, never obtain a rendering lease.
+    internal async Task<JsonElement> ReadKeyframeRecoveryScopeAsync(string job, CancellationToken ct)
+    {
+        using var result = await RequestAsync(HttpMethod.Get, KeyframeRoute(job) + "/recovery-scope",
+            null, HttpStatusCode.OK, ct).ConfigureAwait(false);
+        return result.RootElement.Clone();
+    }
+
+    internal async Task<JsonElement> RequestKeyframeRecoveryAsync(string job, JsonElement evidence, CancellationToken ct)
+    {
+        using var result = await PostAsync(KeyframeRoute(job) + "/recovery-request", evidence,
+            HttpStatusCode.Created, ct).ConfigureAwait(false);
+        return result.RootElement.Clone();
+    }
+
+    internal async Task<JsonElement> CompleteKeyframeRecoveryAsync(string job, JsonElement evidence, JsonElement proposal, CancellationToken ct)
+    {
+        using var result = await PostAsync(KeyframeRoute(job) + "/recovery-complete",
+            new { evidence, approval_id = proposal.GetProperty("recovery_approval_id").GetString(),
+                request_digest = proposal.GetProperty("recovery_request_digest").GetString() },
+            HttpStatusCode.OK, ct).ConfigureAwait(false);
+        return result.RootElement.Clone();
+    }
+
+    internal async Task<JsonElement> RequestKeyframeContinuationAsync(JsonElement receipt, CancellationToken ct)
+    {
+        using var result = await PostAsync(KeyframeRoute(receipt.GetProperty("job_id").GetString()!) + "/continue",
+            new { request_digest = receipt.GetProperty("request_digest").GetString(),
+                plan_digest = receipt.GetProperty("plan_digest").GetString() }, HttpStatusCode.Created, ct).ConfigureAwait(false);
+        return result.RootElement.Clone();
+    }
+
     internal async Task<JsonElement> RegisterKeyframeResearchAsync(JsonElement request, CancellationToken ct)
     {
         using var result = await PostAsync("api/v1/production/keyframe-research", request, HttpStatusCode.Created, ct).ConfigureAwait(false);
@@ -126,6 +168,15 @@ internal sealed partial class CoreWorkerChallengeClient
         }
         async Task Finish(string prompt, CancellationToken token)
         {
+            // 03. The gate has already published Submitted durably; bind the
+            //     exact renderer ID to the original live Core attempt before collecting.
+            using var submitted = await PostAsync(KeyframeRoute(job) + "/submitted",
+                new { task_id = task, executor_id = executor, lease_token = lease, prompt_id = prompt },
+                HttpStatusCode.OK, token).ConfigureAwait(false);
+            if (submitted.RootElement.GetProperty("job_id").GetString() != job
+                || submitted.RootElement.GetProperty("task_id").GetString() != task
+                || submitted.RootElement.GetProperty("prompt_id").GetString() != prompt)
+                throw Invalid("KEYFRAME_SUBMITTED_SCOPE_MISMATCH");
             var pngSha = await collectOriginalPngSha256(prompt, token).ConfigureAwait(false);
             using var result = await PostAsync(KeyframeRoute(job) + "/finish",
                 new { task_id = task, executor_id = executor, lease_token = lease, success = true, output_sha256 = pngSha },

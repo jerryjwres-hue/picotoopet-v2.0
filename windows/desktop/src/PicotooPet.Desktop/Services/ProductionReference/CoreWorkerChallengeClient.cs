@@ -956,7 +956,19 @@ internal sealed partial class CoreWorkerChallengeClient : IDisposable
         using var request = new HttpRequestMessage(method, route);
         if (payload is not null) request.Content = JsonContent.Create(payload);
         using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
-        if (response.StatusCode != expected) throw Invalid("CORE_CHALLENGE_OR_PREFLIGHT_UNEXPECTED_STATUS");
+        if (response.StatusCode != expected)
+        {
+            // 06. A recovery-specific numeric status distinguishes missing
+            //     routes, authentication and rejected evidence without reading
+            //     or logging any response body. Other callers are unchanged.
+            if (route.StartsWith("api/v1/production/keyframe-research/", StringComparison.Ordinal)
+                && (route.EndsWith("/recovery-scope", StringComparison.Ordinal)
+                    || route.EndsWith("/recovery-request", StringComparison.Ordinal)
+                    || route.EndsWith("/recovery-complete", StringComparison.Ordinal)
+                    || route.EndsWith("/continue", StringComparison.Ordinal)))
+                throw Invalid("KEYFRAME_RECOVERY_CORE_HTTP_" + (int)response.StatusCode);
+            throw Invalid("CORE_CHALLENGE_OR_PREFLIGHT_UNEXPECTED_STATUS");
+        }
         if (response.Content.Headers.ContentType?.MediaType != "application/json" || response.Content.Headers.ContentLength > 16384)
             throw Invalid("CORE_CHALLENGE_OR_PREFLIGHT_RESPONSE_INVALID");
         using var stream = await response.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);

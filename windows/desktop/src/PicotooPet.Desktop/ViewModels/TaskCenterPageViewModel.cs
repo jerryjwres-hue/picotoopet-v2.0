@@ -124,13 +124,40 @@ public sealed class TaskCenterPageViewModel : PageViewModel
         private set => SetProperty(ref _workerStatusText, value);
     }
 
-    public Task<System.Text.Json.JsonElement> ImportKeyframeResearchAsync(string path, CancellationToken ct) =>
-        (_session ?? throw new InvalidOperationException("KEYFRAME_SESSION_REQUIRED")).ImportKeyframeResearchPackageAsync(
-            path, Services.ProductionReference.FrozenKeyframeResearchPackage.C8BSha256, ct);
-    public Task<System.Text.Json.JsonElement> ExecuteKeyframeResearchAsync(CancellationToken ct) =>
-        (_session ?? throw new InvalidOperationException("KEYFRAME_SESSION_REQUIRED")).ExecuteImportedKeyframeResearchAsync(ct);
+    private ControlCenterSession ResearchSession => _session ?? throw new InvalidOperationException("KEYFRAME_SESSION_REQUIRED");
+    public async Task<System.Text.Json.JsonElement> ImportKeyframeResearchAsync(string path, CancellationToken ct)
+    {
+        await ResearchSession.ImportKeyframeResearchPackageAsync(path, Services.ProductionReference.FrozenKeyframeResearchPackage.C8BSha256, ct);
+        return await ResearchSession.ReadImportedKeyframeOperatorStateAsync(ct);
+    }
+    public async Task<System.Text.Json.JsonElement> ExecuteKeyframeResearchAsync(CancellationToken ct)
+    {
+        await ResearchSession.ExecuteImportedKeyframeResearchAsync(ct);
+        return await ResearchSession.ReadImportedKeyframeOperatorStateAsync(ct);
+    }
     public Task<System.Text.Json.JsonElement> ReadKeyframeResearchAsync(CancellationToken ct) =>
-        (_session ?? throw new InvalidOperationException("KEYFRAME_SESSION_REQUIRED")).ReadImportedKeyframeResearchAsync(ct);
+        ResearchSession.ReadImportedKeyframeOperatorStateAsync(ct);
+    // 01. Explicit commands in the existing Task Center; no approval shortcut.
+    public async Task<System.Text.Json.JsonElement> RequestKeyframeReauthorizationAsync(CancellationToken ct)
+    {
+        await ResearchSession.RequestImportedKeyframeReauthorizationAsync(ct);
+        return await ResearchSession.ReadImportedKeyframeOperatorStateAsync(ct);
+    }
+    public async Task<System.Text.Json.JsonElement> RequestKeyframeRecoveryAsync(string? legacyEvidence, CancellationToken ct)
+    {
+        await ResearchSession.RequestImportedKeyframeRecoveryAsync(legacyEvidence, ct);
+        return await ResearchSession.ReadImportedKeyframeOperatorStateAsync(ct);
+    }
+    public async Task<System.Text.Json.JsonElement> CompleteKeyframeRecoveryAsync(CancellationToken ct)
+    {
+        await ResearchSession.CompleteImportedKeyframeRecoveryAsync(ct);
+        return await ResearchSession.ReadImportedKeyframeOperatorStateAsync(ct);
+    }
+    public async Task<System.Text.Json.JsonElement> RequestKeyframeContinuationAsync(CancellationToken ct)
+    {
+        await ResearchSession.RequestImportedKeyframeContinuationAsync(ct);
+        return await ResearchSession.ReadImportedKeyframeOperatorStateAsync(ct);
+    }
     public Task<System.Text.Json.JsonElement> RevokeKeyframeResearchAsync(CancellationToken ct) =>
         (_session ?? throw new InvalidOperationException("KEYFRAME_SESSION_REQUIRED")).RevokeImportedKeyframeResearchAsync(ct);
 
