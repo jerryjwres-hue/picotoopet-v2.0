@@ -1140,6 +1140,10 @@ internal static class ReferenceBatchPreviewWpfSmokeTests
         }
         finally
         {
+            // 01. Only this disposable synthetic fixture owns these snapshots.
+            //     Match the portrait fixture cleanup; production immutability stays intact.
+            foreach (var path in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+                File.SetAttributes(path, FileAttributes.Normal);
             Directory.Delete(root, recursive: true);
         }
     }
