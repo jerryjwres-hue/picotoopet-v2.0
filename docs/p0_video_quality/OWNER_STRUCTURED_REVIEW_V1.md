@@ -84,3 +84,16 @@ The complete machine-readable schema and examples are frozen in
   silently create a replacement for an existing legacy Goal.
 - This section describes a source candidate, not installed software. Real E01 recovery and
   Owner review remain local operator actions; no GPU work is allowed by these interfaces.
+
+
+### Legacy workflow-local search references (E01 recovery)
+
+Historical ownerless local Goals can contain `search-NN` references from their own
+Discovery result, not globally unique canonical evidence IDs. Recovery and Owner
+proposal validate the actual prior Discovery and Synthesis workflow task results,
+ResultStore bytes, Goal identity, ordered finding projections and frozen source
+set digest. Missing or changed results, aliases absent from the original result,
+ledger collisions, and foreign pet evidence fail closed. Search aliases remain
+unverified research inference: no synthetic ledger inserts, no change to original
+source bytes, no Owner facts or authorization from search output. This is a
+Core-only additive recovery fix; the Owner API wire shape is unchanged.

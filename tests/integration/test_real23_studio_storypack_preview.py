@@ -930,7 +930,7 @@ def _verify_dynamic_creative_and_production_gate(
         subject_keys=("pet:maotai",), permissions=("owner_facts.review",),
         registry_revision=1,
     )
-    review = OwnerStructuredReviewService(db)
+    review = OwnerStructuredReviewService(db, services=services)
     proposal = review.proposal(created["goal_id"], principal)
     motion = proposal.dynamic_motion_proposal
     assert motion["motion_digest"] == binding["dynamic_motion_digest"]
@@ -1252,7 +1252,10 @@ def test_reviewed_packets_are_scoped_reusable_and_recomputed(studio, scoped_stor
     assert _counts(studio) == before
 
 
-def test_legacy_dynamic_recovery_preserves_frozen_job_and_uses_guidance(studio, scoped_story):
+@pytest.mark.parametrize("legacy_search", [False, True])
+def test_legacy_dynamic_recovery_preserves_frozen_job_and_uses_guidance(
+    studio, scoped_story, monkeypatch, legacy_search,
+):
     """Original unscoped Goal -> frozen Job -> recovery -> existing dynamic worker."""
     from picotoopet_core.autonomous.goal_service import HumanGoalService
     from picotoopet_core.autonomous.owner_structured_review import (
@@ -1283,22 +1286,60 @@ def test_legacy_dynamic_recovery_preserves_frozen_job_and_uses_guidance(studio, 
     goal = goal_service.create(original_request, idempotency_key="legacy-dynamic-recovery")
     original_constraints = dict(goal.constraints)
 
-    # 02. Use the existing Creative service to freeze a synthetic prior source result.
+    # 02. Freeze either canonical evidence or the real legacy search alias shape.
+    from types import SimpleNamespace
+
     evidence = expected_binding["owner_evidence"][0]["evidence_id"]
+    discovery_hash, synthesis_hash = "a" * 64, "c" * 64
+    if legacy_search:
+        evidence = "search-01"
+        discovery = services.results.put_json({
+            "objective": goal.objective, "connected_evidence": [],
+            "search_evidence": [{"evidence_id": evidence, "query": "fixture query",
+                                 "output_excerpt": "Fixture research only"}],
+            "evidence_ids": [evidence],
+        }, result_type="autonomous.discovery.v1", max_bytes=256 * 1024)
+        synthesis = services.results.put_json({
+            "goal_id": goal.goal_id, "findings": ["Fixture only"], "evidence_ids": [evidence],
+        }, result_type="autonomous.goal_synthesis.v1", max_bytes=256 * 1024)
+        discovery_hash, synthesis_hash = discovery.object_hash, synthesis.object_hash
+        # ResultStore bytes are real; the completed workflow lookup is a CPU fixture.
+        original_workflow_lookup = services.workflows.get_workflow
+        original_result_lookup = services.result_records.get_for_task
+        records = {
+            "legacy-discovery": SimpleNamespace(
+                result_type="autonomous.discovery.v1", object_hash=discovery_hash),
+            "legacy-synthesis": SimpleNamespace(
+                result_type="autonomous.goal_synthesis.v1", object_hash=synthesis_hash),
+        }
+        steps = SimpleNamespace(steps=[
+            SimpleNamespace(step_key="research-evidence", task_id="legacy-discovery"),
+            SimpleNamespace(step_key="evidence-synthesis", task_id="legacy-synthesis"),
+        ])
+        monkeypatch.setattr(services.workflows, "get_workflow",
+                            lambda key: steps if key == goal.workflow_id else original_workflow_lookup(key))
+        monkeypatch.setattr(services.result_records, "get_for_task",
+                            lambda key: records[key] if key in records else original_result_lookup(key))
     finding = {"rank": 1, "analysis": "Fixture only", "claim_status": "unverified_inference",
                "evidence_ids": [evidence]}
+    finding_digest = canonical_sha256(finding)
     source = NormalizedCreativeSourceSet(
         project_key=f"goal-{goal.goal_id}", result_package_ids=[], result_digests=[],
         findings=[CreativeSourceFinding(
-            source_finding_ref="legacy:fixture:1", result_package_id="legacy-fixture",
-            result_digest="a" * 64, work_package_id=f"goal:{goal.goal_id}", finding_rank=1,
-            finding_digest=canonical_sha256(finding), finding=finding, evidence_ids=[evidence],
+            source_finding_ref=f"goal-synthesis:{synthesis_hash}:finding:1",
+            result_package_id=f"goal-synthesis:{synthesis_hash}",
+            result_digest=synthesis_hash, work_package_id=f"goal:{goal.goal_id}", finding_rank=1,
+            finding_digest=finding_digest, finding=finding, evidence_ids=[evidence],
         )],
-        evidence_ids=[evidence], source_set_digest="b" * 64,
+        evidence_ids=[evidence], source_set_digest=canonical_sha256({
+            "goal_id": goal.goal_id, "discovery_result_hash": discovery_hash,
+            "synthesis_result_hash": synthesis_hash, "findings": [finding_digest],
+            "evidence_ids": [evidence],
+        }),
     )
     job = services.creative.create_goal_job(
         goal_id=goal.goal_id, source_set=source,
-        discovery_result_hash="a" * 64, synthesis_result_hash="c" * 64,
+        discovery_result_hash=discovery_hash, synthesis_result_hash=synthesis_hash,
         creative_objective=goal.objective, creative_profile="creative.content_plan.v2",
     )
     frozen = services.creative_source.load_persisted_source_set(job.creative_job_id)
@@ -1319,8 +1360,24 @@ def test_legacy_dynamic_recovery_preserves_frozen_job_and_uses_guidance(studio, 
             }]
         },
     )
-    review = OwnerStructuredReviewService(db)
+    review = OwnerStructuredReviewService(db, services=services)
+    if legacy_search:
+        from picotoopet_core.autonomous.owner_structured_review import OwnerStructuredReviewError
+
+        # Missing/mismatched historical workflow result must still fail closed.
+        record = records["legacy-discovery"]
+        records["legacy-discovery"] = SimpleNamespace(
+            result_type=record.result_type, object_hash="0" * 64,
+        )
+        with pytest.raises(OwnerStructuredReviewError, match="OWNER_REVIEW_SOURCE_EVIDENCE_MISSING"):
+            review.recover_subject(goal.goal_id, request, principal, services=services)
+        assert services.autonomous_goals.get(goal.goal_id).constraints == original_constraints
+        records["legacy-discovery"] = record
+    before_evidence = db.scalar("SELECT COUNT(*) FROM canonical_evidence")
     receipt = review.recover_subject(goal.goal_id, request, principal, services=services)
+    assert db.scalar("SELECT COUNT(*) FROM canonical_evidence") == before_evidence
+    if legacy_search:
+        assert db.scalar("SELECT COUNT(*) FROM canonical_evidence WHERE evidence_id='search-01'") == 0
     assert review.recover_subject(goal.goal_id, request, principal, services=services) == receipt
 
     # 03. Original Goal creation replay is unchanged; no new source, Job or task.

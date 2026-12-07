@@ -26,7 +26,8 @@ OwnerIdentity = Annotated[OwnerPrincipal, Depends(require_owner_principal)]
 
 
 def _service(request: Request) -> OwnerStructuredReviewService:
-    return OwnerStructuredReviewService(request.app.state.services.database)
+    services = request.app.state.services
+    return OwnerStructuredReviewService(services.database, services=services)
 
 
 def _raise_review_error(error: OwnerStructuredReviewError) -> None:

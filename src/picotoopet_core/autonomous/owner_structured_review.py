@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, Literal
@@ -27,7 +28,9 @@ from picotoopet_core.domain.storypack_scoped_goal import (
     load_bound_dynamic_storypack,
     prepare_scoped_story_goal,
 )
-from picotoopet_core.autonomous.goal_recovery import verified_owner_recovery
+from picotoopet_core.autonomous.goal_recovery import (
+    original_goal_constraints, verified_owner_recovery,
+)
 from picotoopet_core.creative.research_guidance import (
     ResearchGuidanceV1,
     recovered_research_guidance,
@@ -326,8 +329,122 @@ class OwnerSubjectRecoveryResult(_Strict):
 class OwnerStructuredReviewService:
     """Resolve and review typed owner facts without running a model or a scheduler."""
 
-    def __init__(self, database: Database) -> None:
+    def __init__(self, database: Database, *, services: Any = None) -> None:
         self.database = database
+        self._services = services
+
+    def _validate_source_evidence(
+        self, row: Any, source: NormalizedCreativeSourceSet, subject_key: str,
+        *, services: Any = None,
+    ) -> None:
+        """Resolve canonical IDs and historical workflow-local search aliases separately."""
+        aliases = {key for key in source.evidence_ids if re.fullmatch(r"search-[0-9]{2}", key)}
+        # 01. Ledger records are authoritative only under their canonical IDs.
+        #      A search alias must never resolve to another Goal's ledger record.
+        for evidence_id in source.evidence_ids:
+            evidence = self.database.fetchone(
+                "SELECT subject_key FROM canonical_evidence WHERE evidence_id=?",
+                (evidence_id,),
+            )
+            if evidence_id in aliases:
+                if evidence is not None:
+                    raise OwnerStructuredReviewError(409, "OWNER_REVIEW_SOURCE_EVIDENCE_MISSING")
+                continue
+            if evidence is None:
+                raise OwnerStructuredReviewError(409, "OWNER_REVIEW_SOURCE_EVIDENCE_MISSING")
+            key = evidence["subject_key"]
+            if isinstance(key, str) and key.startswith("pet:") and key != subject_key:
+                raise OwnerStructuredReviewError(409, "OWNER_SUBJECT_RECOVERY_CONFLICT")
+        if not aliases:
+            return
+
+        # 02. Older ownerless Goals used search-NN within a single Discovery result.
+        #      Validate both actual prior workflow results and the complete frozen
+        #      source projection. Never insert aliases into canonical_evidence.
+        services = services if services is not None else self._services
+        try:
+            from picotoopet_core.autonomous.human_pipeline import _handoff_evidence
+
+            original = original_goal_constraints(json.loads(row["constraints_json"]))
+            if (
+                services is None or services.database is not self.database
+                or not row["workflow_id"] or "owner_subject_key" in original
+                or "storypack_binding" in original
+                or source.result_package_ids or source.result_digests
+                or source.project_key != f"goal-{row['goal_id']}"
+            ):
+                raise ValueError("LEGACY_SEARCH_SCOPE_INVALID")
+            workflow = services.workflows.get_workflow(row["workflow_id"])
+            documents = {}
+            for step_key, result_type, digest in (
+                ("research-evidence", "autonomous.discovery.v1", row["discovery_result_hash"]),
+                ("evidence-synthesis", "autonomous.goal_synthesis.v1", row["synthesis_result_hash"]),
+            ):
+                steps = [step for step in workflow.steps if step.step_key == step_key]
+                if len(steps) != 1 or not steps[0].task_id:
+                    raise ValueError("LEGACY_SEARCH_STEP_MISSING")
+                record = services.result_records.get_for_task(steps[0].task_id)
+                if record.result_type != result_type or record.object_hash != digest:
+                    raise ValueError("LEGACY_SEARCH_RESULT_MISMATCH")
+                documents[step_key] = services.results.read_json(digest, max_bytes=256 * 1024)
+            discovery, synthesis = documents["research-evidence"], documents["evidence-synthesis"]
+            if discovery.get("objective") != row["objective"] or synthesis.get("goal_id") != row["goal_id"]:
+                raise ValueError("LEGACY_SEARCH_GOAL_MISMATCH")
+            raw_search = discovery.get("search_evidence")
+            if not isinstance(raw_search, list):
+                raise ValueError("LEGACY_SEARCH_RESULT_INVALID")
+            for alias in aliases:
+                matching = [
+                    item for item in raw_search if isinstance(item, dict)
+                    and item.get("evidence_id") == alias
+                ]
+                if len(matching) != 1 or any(
+                    not isinstance(matching[0].get(field), str) or not matching[0][field].strip()
+                    for field in ("query", "output_excerpt")
+                ):
+                    raise ValueError("LEGACY_SEARCH_REFERENCE_INVALID")
+            _, usable = _handoff_evidence(discovery)
+            used = synthesis.get("evidence_ids")
+            statements = synthesis.get("findings")
+            if (
+                not isinstance(used, list) or not used
+                or any(not isinstance(key, str) for key in used)
+                or sorted(set(used)) != source.evidence_ids
+                or not set(used).issubset({item["evidence_id"] for item in usable})
+                or not isinstance(statements, list) or not statements
+                or len(source.findings) != len(statements[:24])
+            ):
+                raise ValueError("LEGACY_SEARCH_SYNTHESIS_INVALID")
+            synthesis_hash = row["synthesis_result_hash"]
+            for rank, (statement, finding) in enumerate(zip(statements[:24], source.findings, strict=True), 1):
+                if not isinstance(statement, str) or not statement.strip():
+                    raise ValueError("LEGACY_SEARCH_FINDING_INVALID")
+                expected = {
+                    "rank": rank, "analysis": statement[:2000],
+                    "claim_status": "unverified_inference", "evidence_ids": used,
+                }
+                if (
+                    finding.finding != expected or finding.finding_digest != canonical_sha256(expected)
+                    or finding.finding_rank != rank or finding.evidence_ids != used
+                    or finding.source_finding_ref != f"goal-synthesis:{synthesis_hash}:finding:{rank}"
+                    or finding.result_package_id != f"goal-synthesis:{synthesis_hash}"
+                    or finding.result_digest != synthesis_hash
+                    or finding.work_package_id != f"goal:{row['goal_id']}"
+                ):
+                    raise ValueError("LEGACY_SEARCH_FINDING_MISMATCH")
+            if canonical_sha256({
+                "goal_id": row["goal_id"],
+                "discovery_result_hash": row["discovery_result_hash"],
+                "synthesis_result_hash": synthesis_hash,
+                "findings": [item.finding_digest for item in source.findings],
+                "evidence_ids": source.evidence_ids,
+            }) != source.source_set_digest:
+                raise ValueError("LEGACY_SEARCH_SOURCE_DIGEST_MISMATCH")
+        except (KeyError, TypeError, ValueError, RuntimeError, OSError) as error:
+            raise OwnerStructuredReviewError(409, "OWNER_REVIEW_SOURCE_EVIDENCE_MISSING") from error
+
+        # 03. These verified references remain unverified research inference.
+        #      They are not Owner facts, asset approvals, or new ledger records.
 
     def recover_subject(
         self,
@@ -354,6 +471,7 @@ class OwnerStructuredReviewService:
         with self.database.transaction() as connection:
             row = connection.execute(
                 "SELECT g.*,s.creative_job_id,s.source_set_digest,s.source_set_json,"
+                "s.discovery_result_hash,s.synthesis_result_hash,"
                 "j.project_key,j.creative_profile,j.creative_objective,j.objective_digest,"
                 "j.source_set_digest AS job_source_digest,j.status AS job_status,"
                 "j.current_stage,j.creative_package_id,j.deep_ai_handoff_id,j.finished_at "
@@ -422,7 +540,10 @@ class OwnerStructuredReviewService:
             )
             recovery["recovery_digest"] = recovery_digest
 
-            # 03. Never overwrite an existing or already scoped StoryPack binding.
+            # 03. Validate source lineage on first recovery and exact replay.
+            self._validate_source_evidence(row, source, request.subject_key, services=services)
+
+            # 04. Never overwrite an existing or already scoped StoryPack binding.
             if "owner_subject_key" in constraints:
                 try:
                     prior = verified_owner_recovery(
@@ -470,18 +591,6 @@ class OwnerStructuredReviewService:
                 ).fetchone()
             ):
                 raise OwnerStructuredReviewError(409, "OWNER_SUBJECT_RECOVERY_ALREADY_STARTED")
-
-            # 04. Deny a known conflicting pet identity; missing evidence is not identity proof.
-            for evidence_id in source.evidence_ids:
-                evidence = connection.execute(
-                    "SELECT subject_key FROM canonical_evidence WHERE evidence_id=?",
-                    (evidence_id,),
-                ).fetchone()
-                if evidence is None:
-                    raise OwnerStructuredReviewError(409, "OWNER_REVIEW_SOURCE_EVIDENCE_MISSING")
-                key = evidence["subject_key"]
-                if isinstance(key, str) and key.startswith("pet:") and key != request.subject_key:
-                    raise OwnerStructuredReviewError(409, "OWNER_SUBJECT_RECOVERY_CONFLICT")
 
             # 05. Record the authenticated operation, without writing facts or queueing work.
             constraints["owner_subject_key"] = request.subject_key
@@ -1122,21 +1231,7 @@ class OwnerStructuredReviewService:
         )
         if len(subject_rows) > 5000:
             raise OwnerStructuredReviewError(409, "OWNER_REVIEW_SOURCE_LIMIT_EXCEEDED")
-        known_ids = (
-            {
-                item["evidence_id"]
-                for item in self.database.fetchall(
-                    "SELECT evidence_id FROM canonical_evidence WHERE evidence_id IN ("
-                    + ",".join("?" for _ in source_set.evidence_ids)
-                    + ")",
-                    tuple(source_set.evidence_ids),
-                )
-            }
-            if source_set.evidence_ids
-            else set()
-        )
-        if known_ids != set(source_set.evidence_ids):
-            raise OwnerStructuredReviewError(409, "OWNER_REVIEW_SOURCE_EVIDENCE_MISSING")
+        self._validate_source_evidence(row, source_set, subject_key)
 
         summaries = tuple(self._evidence_summary(item) for item in subject_rows)
         raw_candidates = tuple(
