@@ -1289,18 +1289,20 @@ def test_legacy_dynamic_recovery_preserves_frozen_job_and_uses_guidance(
     # 02. Freeze either canonical evidence or the real legacy search alias shape.
     from types import SimpleNamespace
 
-    evidence = expected_binding["owner_evidence"][0]["evidence_id"]
+    evidence_ids = [expected_binding["owner_evidence"][0]["evidence_id"]]
     discovery_hash, synthesis_hash = "a" * 64, "c" * 64
     if legacy_search:
-        evidence = "search-01"
+        evidence_ids = [f"search-{i:02d}" for i in range(1, 5)]
         discovery = services.results.put_json({
             "objective": goal.objective, "connected_evidence": [],
-            "search_evidence": [{"evidence_id": evidence, "query": "fixture query",
-                                 "output_excerpt": "Fixture research only"}],
-            "evidence_ids": [evidence],
+            "search_evidence": [
+                {"evidence_id": key, "query": f"fixture query {key}",
+                 "output_excerpt": "Fixture research only"} for key in evidence_ids
+            ],
+            "evidence_ids": evidence_ids,
         }, result_type="autonomous.discovery.v1", max_bytes=256 * 1024)
         synthesis = services.results.put_json({
-            "goal_id": goal.goal_id, "findings": ["Fixture only"], "evidence_ids": [evidence],
+            "goal_id": goal.goal_id, "findings": ["Fixture only"], "evidence_ids": evidence_ids,
         }, result_type="autonomous.goal_synthesis.v1", max_bytes=256 * 1024)
         discovery_hash, synthesis_hash = discovery.object_hash, synthesis.object_hash
         # ResultStore bytes are real; the completed workflow lookup is a CPU fixture.
@@ -1321,7 +1323,7 @@ def test_legacy_dynamic_recovery_preserves_frozen_job_and_uses_guidance(
         monkeypatch.setattr(services.result_records, "get_for_task",
                             lambda key: records[key] if key in records else original_result_lookup(key))
     finding = {"rank": 1, "analysis": "Fixture only", "claim_status": "unverified_inference",
-               "evidence_ids": [evidence]}
+               "evidence_ids": evidence_ids}
     finding_digest = canonical_sha256(finding)
     source = NormalizedCreativeSourceSet(
         project_key=f"goal-{goal.goal_id}", result_package_ids=[], result_digests=[],
@@ -1329,12 +1331,12 @@ def test_legacy_dynamic_recovery_preserves_frozen_job_and_uses_guidance(
             source_finding_ref=f"goal-synthesis:{synthesis_hash}:finding:1",
             result_package_id=f"goal-synthesis:{synthesis_hash}",
             result_digest=synthesis_hash, work_package_id=f"goal:{goal.goal_id}", finding_rank=1,
-            finding_digest=finding_digest, finding=finding, evidence_ids=[evidence],
+            finding_digest=finding_digest, finding=finding, evidence_ids=evidence_ids,
         )],
-        evidence_ids=[evidence], source_set_digest=canonical_sha256({
+        evidence_ids=evidence_ids, source_set_digest=canonical_sha256({
             "goal_id": goal.goal_id, "discovery_result_hash": discovery_hash,
             "synthesis_result_hash": synthesis_hash, "findings": [finding_digest],
-            "evidence_ids": [evidence],
+            "evidence_ids": evidence_ids,
         }),
     )
     job = services.creative.create_goal_job(
@@ -1377,7 +1379,16 @@ def test_legacy_dynamic_recovery_preserves_frozen_job_and_uses_guidance(
     receipt = review.recover_subject(goal.goal_id, request, principal, services=services)
     assert db.scalar("SELECT COUNT(*) FROM canonical_evidence") == before_evidence
     if legacy_search:
-        assert db.scalar("SELECT COUNT(*) FROM canonical_evidence WHERE evidence_id='search-01'") == 0
+        assert db.scalar("SELECT COUNT(*) FROM canonical_evidence WHERE evidence_id LIKE 'search-%'") == 0
+        # Byte tampering after recovery must block proposal as well as first recovery.
+        object_path = services.results.objects_dir / discovery_hash[:2] / discovery_hash[2:]
+        original_bytes = object_path.read_bytes()
+        try:
+            object_path.write_bytes(original_bytes + b" ")
+            with pytest.raises(OwnerStructuredReviewError, match="OWNER_REVIEW_SOURCE_EVIDENCE_MISSING"):
+                review.proposal(goal.goal_id, principal)
+        finally:
+            object_path.write_bytes(original_bytes)
     assert review.recover_subject(goal.goal_id, request, principal, services=services) == receipt
 
     # 03. Original Goal creation replay is unchanged; no new source, Job or task.

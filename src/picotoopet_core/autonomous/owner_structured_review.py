@@ -365,7 +365,9 @@ class OwnerStructuredReviewService:
         try:
             from picotoopet_core.autonomous.human_pipeline import _handoff_evidence
 
-            original = original_goal_constraints(json.loads(row["constraints_json"]))
+            original = original_goal_constraints(
+                json.loads(row["constraints_json"]), goal_id=row["goal_id"],
+            )
             if (
                 services is None or services.database is not self.database
                 or not row["workflow_id"] or "owner_subject_key" in original
