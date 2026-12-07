@@ -35,6 +35,7 @@ from picotoopet_core.creative.research_guidance import (
     ResearchGuidanceV1,
     recovered_research_guidance,
 )
+from picotoopet_core.creative.profiles import creative_profile_definition
 from picotoopet_core.creative.service import schedule_after_owner_commit
 from picotoopet_core.creative.source import NormalizedCreativeSourceSet
 from picotoopet_core.creative.state_spine import (
@@ -434,13 +435,25 @@ class OwnerStructuredReviewService:
                     or finding.work_package_id != f"goal:{row['goal_id']}"
                 ):
                     raise ValueError("LEGACY_SEARCH_FINDING_MISMATCH")
-            if canonical_sha256({
+            # 03. The coordinator hashes the original results first; CreativeService
+            #     then freezes a second digest with objective, profile and templates.
+            #     Reproduce BOTH layers rather than comparing a raw digest to a job digest.
+            prior_source_digest = canonical_sha256({
                 "goal_id": row["goal_id"],
                 "discovery_result_hash": row["discovery_result_hash"],
                 "synthesis_result_hash": synthesis_hash,
                 "findings": [item.finding_digest for item in source.findings],
                 "evidence_ids": source.evidence_ids,
-            }) != source.source_set_digest:
+            })
+            profile = creative_profile_definition(row["creative_profile"])
+            combined_source_digest = canonical_sha256({
+                "source_set_digest": prior_source_digest,
+                "project_key": source.project_key,
+                "profile": profile.profile_id,
+                "objective_digest": row["objective_digest"],
+                "templates": [stage.template_version for stage in profile.stages],
+            })
+            if combined_source_digest != source.source_set_digest:
                 raise ValueError("LEGACY_SEARCH_SOURCE_DIGEST_MISMATCH")
         except (KeyError, TypeError, ValueError, RuntimeError, OSError) as error:
             raise OwnerStructuredReviewError(409, "OWNER_REVIEW_SOURCE_EVIDENCE_MISSING") from error
