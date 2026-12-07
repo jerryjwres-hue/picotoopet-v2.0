@@ -16,6 +16,9 @@ from picotoopet_core.autonomous.evidence_ledger import (
 )
 from picotoopet_core.config.models import AppSettings
 from picotoopet_core.config.paths import RuntimePaths
+from picotoopet_core.creative.execution import load_trusted_pet_creative_binding
+from picotoopet_core.creative.repository import CreativeRepository
+from picotoopet_core.creative.research_guidance import ResearchGuidanceV1
 from picotoopet_core.creative.source import CreativeSourceFinding, NormalizedCreativeSourceSet
 from picotoopet_core.creative.state_spine import canonical_sha256
 from picotoopet_core.security.owner_principal import (
@@ -344,6 +347,14 @@ def test_owner_subject_recovery_is_scoped_and_never_schedules(tmp_path: Path) ->
         "source_set_digest": SOURCE_DIGEST,
         "objective_digest": canonical_sha256({"objective": OBJECTIVE}),
         "constraints_digest": canonical_sha256(constraints),
+        "research_guidance": {
+            "rules": [{
+                "rule_id": "synthetic-camera",
+                "category": "camera",
+                "guidance": "Prefer a reaction close-up where permitted by the camera lock.",
+                "source_artifact_sha256": "a" * 64,
+            }]
+        },
     }
     before = database.scalar("SELECT COUNT(*) FROM canonical_evidence")
     source_before = database.scalar(
@@ -390,3 +401,43 @@ def test_owner_subject_recovery_is_scoped_and_never_schedules(tmp_path: Path) ->
         assert database.scalar(
             "SELECT status FROM creative_jobs WHERE creative_job_id=?", (JOB_ID,)
         ) == "Ready"
+
+        # 04. Research is visible in the proposal and requires explicit digest selection.
+        proposal = client.get(proposal_path, headers=headers).json()
+        selected = ResearchGuidanceV1.model_validate(proposal["research_guidance"])
+        preview_body = {
+            "goal_id": GOAL_ID,
+            "review_actor_id": proposal["review_actor_id"],
+            "proposal_digest": proposal["proposal_digest"],
+            "decisions": _decisions(),
+            "story_policy_opt_in": "static-pet-story-v1.0.0",
+        }
+        preview_path = "/api/v1/owner-structured-reviews/preview"
+        denied = client.post(preview_path, headers=headers, json=preview_body)
+        assert denied.status_code == 409
+        assert denied.json()["error"]["code"] == "OWNER_REVIEW_GUIDANCE_CONFIRMATION_REQUIRED"
+        preview_body["confirmed_guidance_digest"] = selected.digest
+        response = client.post(preview_path, headers=headers, json=preview_body)
+        assert response.status_code == 200, response.text
+        preview = response.json()
+        assert preview["outcome"] == "READY", preview
+        assert preview["confirmed_guidance_digest"] == selected.digest
+        assert database.scalar("SELECT COUNT(*) FROM tasks") == 0
+        commit_body = {
+            "preview_request": preview_body,
+            "source_revision_digest": preview["source_revision_digest"],
+            "review_digest": preview["review_digest"],
+            "preview_digest": preview["preview_digest"],
+        }
+        commit_headers = {**headers, "Idempotency-Key": "synthetic-guidance-commit"}
+        commit_path = "/api/v1/owner-structured-reviews/commit"
+        committed = client.post(commit_path, headers=commit_headers, json=commit_body)
+        assert committed.status_code == 201, committed.text
+        assert client.post(
+            commit_path, headers=commit_headers, json=commit_body
+        ).status_code == 201
+        assert database.scalar("SELECT COUNT(*) FROM tasks") == 1
+        job = CreativeRepository(database).get_job(JOB_ID)
+        binding = load_trusted_pet_creative_binding(database, job)
+        assert binding.research_guidance == selected
+        assert binding.research_guidance.model_context()["guidance_digest"] == selected.digest

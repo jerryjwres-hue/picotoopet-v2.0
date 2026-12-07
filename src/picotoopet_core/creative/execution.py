@@ -48,6 +48,7 @@ from .profiles import (
 )
 from .quality import CreativeQualityGate
 from .repository import CreativeRepository
+from .research_guidance import ResearchGuidanceV1, recovered_research_guidance
 from .source import CreativeSourceNormalizer, NormalizedCreativeSourceSet
 from .state_spine import (
     STATIC_PET_STORY_POLICY,
@@ -121,6 +122,7 @@ class TrustedPetCreativeBinding:
     story_policy_opt_in: str
     facts: StateFactsV1
     dynamic_pack: StoryPackV1 | None = None
+    research_guidance: ResearchGuidanceV1 | None = None
 
     def opt_in(self) -> StaticPetStoryOptInV1:
         """Typed reference consumed by the single pure static-story policy (#236)."""
@@ -241,6 +243,14 @@ def load_trusted_pet_creative_binding(
     )
     if value.get("record_kind") != "owner_structured_review_commit.v1":
         raise TrustedPetCreativeBindingError("TRUSTED_STATE_FACTS_COMMITMENT_INVALID")
+    # 01. A guidance input must match the exact Owner-confirmed digest.
+    try:
+        research_guidance = recovered_research_guidance(constraints)
+    except ValueError as error:
+        raise TrustedPetCreativeBindingError("TRUSTED_RESEARCH_GUIDANCE_INVALID") from error
+    expected_guidance = research_guidance.digest if research_guidance is not None else None
+    if value.get("confirmed_guidance_digest") != expected_guidance:
+        raise TrustedPetCreativeBindingError("TRUSTED_RESEARCH_GUIDANCE_MISMATCH")
     story_policy = value.get("story_policy_opt_in")
     # A scoped dynamic story requires its own named policy; the old static
     # opt-in cannot approve or replace the authored motion.
@@ -386,13 +396,14 @@ def load_trusted_pet_creative_binding(
         story_policy_opt_in=story_policy,
         facts=facts,
         dynamic_pack=dynamic_pack,
+        research_guidance=research_guidance,
     )
 
 
 def verify_current_pet_binding(database: Database, job: CreativeJobRecord,
                                binding: TrustedPetCreativeBinding) -> bool:
     """Re-read current ledger commitment, including dynamic opt-in and exact motion."""
-    if binding.dynamic_pack is None:
+    if binding.dynamic_pack is None and binding.research_guidance is None:
         return verify_owner_commitment_in_ledger(database, binding.opt_in())
     try:
         current = load_trusted_pet_creative_binding(database, job)
@@ -574,6 +585,13 @@ class CreativeIntelligenceCoordinator:
                 stage_kind,
                 profile_id=profile.profile_id,
             )
+            # 02. Bind selected research guidance to every actual stage input digest.
+            if trusted_pet is not None and trusted_pet.research_guidance is not None:
+                if not verify_current_pet_binding(self.database, job, trusted_pet):
+                    return self._fail_closed_reused_stage(
+                        job.creative_job_id, stage_kind, "TRUSTED_RESEARCH_GUIDANCE_CHANGED"
+                    )
+                context["reviewed_research_guidance"] = trusted_pet.research_guidance.model_context()
             if trusted_pet is not None and trusted_pet.dynamic_pack is not None:
                 if not verify_current_pet_binding(self.database, job, trusted_pet):
                     return self._fail_closed_reused_stage(
@@ -736,6 +754,15 @@ class CreativeIntelligenceCoordinator:
                 previous=previous,
             )
 
+        # 03. Do not package results after the selected guidance has been withdrawn.
+        if (
+            trusted_pet is not None and trusted_pet.research_guidance is not None
+            and not verify_current_pet_binding(self.database, job, trusted_pet)
+        ):
+            return self._fail_closed_reused_stage(
+                job.creative_job_id, CreativeStageKind.VIDEO_BIBLE,
+                "TRUSTED_RESEARCH_GUIDANCE_CHANGED",
+            )
         self._attach_keyframe_kit(job.creative_objective, previous)
         if trusted_pet is not None and trusted_pet.dynamic_pack is not None:
             # A dynamic film never silently degrades to an unanchored T2V package.

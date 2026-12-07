@@ -22,6 +22,10 @@ from picotoopet_core.creative.dynamic_pet_story import (
     DYNAMIC_PET_POLICY, build_dynamic_motion_proposal,
 )
 from picotoopet_core.domain.storypack_scoped_goal import load_bound_dynamic_storypack
+from picotoopet_core.creative.research_guidance import (
+    ResearchGuidanceV1,
+    recovered_research_guidance,
+)
 from picotoopet_core.creative.service import schedule_after_owner_commit
 from picotoopet_core.creative.source import NormalizedCreativeSourceSet
 from picotoopet_core.creative.state_spine import (
@@ -132,6 +136,9 @@ class OwnerStructuredReviewPreviewRequest(_Strict):
     confirmed_motion_digest: str | None = Field(
         default=None, pattern=_DIGEST, exclude_if=lambda value: value is None,
     )
+    confirmed_guidance_digest: str | None = Field(
+        default=None, pattern=_DIGEST, exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode="after")
     def unique_fields(self) -> OwnerStructuredReviewPreviewRequest:
@@ -179,6 +186,9 @@ class OwnerStructuredReviewProposal(_Strict):
     dynamic_motion_proposal: dict[str, Any] | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    research_guidance: ResearchGuidanceV1 | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 class OwnerStructuredReviewPreview(_Strict):
@@ -197,6 +207,9 @@ class OwnerStructuredReviewPreview(_Strict):
     state_facts: StateFactsV1 | None
     model_calls: Literal[0] = 0
     confirmed_motion_digest: str | None = Field(
+        default=None, pattern=_DIGEST, exclude_if=lambda value: value is None,
+    )
+    confirmed_guidance_digest: str | None = Field(
         default=None, pattern=_DIGEST, exclude_if=lambda value: value is None,
     )
     story_policy_opt_in: Literal["static-pet-story-v1.0.0", "dynamic-pet-feeding-v1.0.0"] | None = None
@@ -268,6 +281,9 @@ class _Snapshot(_Strict):
     dynamic_motion_proposal: dict[str, Any] | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    research_guidance: ResearchGuidanceV1 | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 class OwnerSubjectRecoveryRequest(_Strict):
@@ -278,6 +294,9 @@ class OwnerSubjectRecoveryRequest(_Strict):
     source_set_digest: str = Field(pattern=_DIGEST)
     objective_digest: str = Field(pattern=_DIGEST)
     constraints_digest: str = Field(pattern=_DIGEST)
+    research_guidance: ResearchGuidanceV1 | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 class OwnerSubjectRecoveryResult(_Strict):
@@ -463,6 +482,8 @@ class OwnerStructuredReviewService:
         }
         if snapshot.dynamic_motion_proposal is not None:
             document["dynamic_motion_proposal"] = snapshot.dynamic_motion_proposal
+        if snapshot.research_guidance is not None:
+            document["research_guidance"] = snapshot.research_guidance.model_dump(mode="json")
         document["proposal_digest"] = canonical_sha256(document)
         return OwnerStructuredReviewProposal.model_validate(document)
 
@@ -500,6 +521,14 @@ class OwnerStructuredReviewService:
             review_document["confirmed_motion_digest"] = request.confirmed_motion_digest
         elif request.story_policy_opt_in == DYNAMIC_PET_POLICY or request.confirmed_motion_digest is not None:
             raise OwnerStructuredReviewError(409, "OWNER_REVIEW_DYNAMIC_SCOPE_REQUIRED")
+        # 01. Select the exact research content; never treat it as an Owner fact.
+        expected_guidance = (
+            proposal.research_guidance.digest if proposal.research_guidance is not None else None
+        )
+        if request.confirmed_guidance_digest != expected_guidance:
+            raise OwnerStructuredReviewError(409, "OWNER_REVIEW_GUIDANCE_CONFIRMATION_REQUIRED")
+        if expected_guidance is not None:
+            review_document["confirmed_guidance_digest"] = expected_guidance
         review_digest = canonical_sha256(review_document)
         values: dict[str, JsonValue] = {}
         bindings: dict[str, dict[str, object]] = {}
@@ -639,6 +668,8 @@ class OwnerStructuredReviewService:
         request_document = request.model_dump(mode="json")
         if request.preview_request.confirmed_motion_digest is None:
             request_document["preview_request"].pop("confirmed_motion_digest", None)
+        if request.preview_request.confirmed_guidance_digest is None:
+            request_document["preview_request"].pop("confirmed_guidance_digest", None)
         request_fingerprint = canonical_sha256(
             {
                 "actor_id": principal.actor_id,
@@ -864,6 +895,10 @@ class OwnerStructuredReviewService:
                 "story_policy_opt_in": preview.story_policy_opt_in,
                 "state_facts": facts.model_dump(mode="json"),
                 **(
+                    {"confirmed_guidance_digest": preview.confirmed_guidance_digest}
+                    if preview.confirmed_guidance_digest is not None else {}
+                ),
+                **(
                     {"confirmed_motion_digest": preview.confirmed_motion_digest}
                     if preview.confirmed_motion_digest is not None else {}
                 ),
@@ -1019,6 +1054,11 @@ class OwnerStructuredReviewService:
         ):
             raise OwnerStructuredReviewError(409, "OWNER_REVIEW_GOAL_SOURCE_INVALID")
 
+        try:
+            research_guidance = recovered_research_guidance(constraints)
+        except ValueError as error:
+            raise OwnerStructuredReviewError(409, "OWNER_REVIEW_GUIDANCE_INVALID") from error
+
         dynamic_motion_proposal = None
         if "storypack_binding" in constraints:
             try:
@@ -1113,6 +1153,7 @@ class OwnerStructuredReviewService:
             evidence=summaries,
             candidates=candidates,
             dynamic_motion_proposal=dynamic_motion_proposal,
+            research_guidance=research_guidance,
         )
 
     @staticmethod
@@ -1454,5 +1495,7 @@ class OwnerStructuredReviewService:
         }
         if proposal.dynamic_motion_proposal is not None:
             document["confirmed_motion_digest"] = proposal.dynamic_motion_proposal["motion_digest"]
+        if proposal.research_guidance is not None:
+            document["confirmed_guidance_digest"] = proposal.research_guidance.digest
         document["preview_digest"] = canonical_sha256(document)
         return OwnerStructuredReviewPreview.model_validate(document)
