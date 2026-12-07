@@ -321,3 +321,72 @@ def test_owner_review_openapi_has_frozen_paths_and_examples(tmp_path: Path) -> N
     assert commit_schema["additionalProperties"] is False
     assert preview_schema["examples"]
     assert commit_schema["examples"]
+
+
+def test_owner_subject_recovery_is_scoped_and_never_schedules(tmp_path: Path) -> None:
+    owner_token = secrets.token_urlsafe(32)
+    app = create_app(_settings(tmp_path, owner_token, subjects=(SUBJECT, "pet:other")))
+    _seed(app)
+    database = app.state.services.database
+    constraints = {"local_video_preferred": True}
+    # 01. Reproduce the legacy Goal, which has not begun Creative execution.
+    database.execute(
+        "UPDATE autonomous_goals SET constraints_json=? WHERE goal_id=?",
+        (json.dumps(constraints), GOAL_ID),
+    )
+    database.execute("UPDATE creative_jobs SET status='Ready' WHERE creative_job_id=?", (JOB_ID,))
+    path = f"/api/v1/owner-structured-reviews/goals/{GOAL_ID}/recover-subject"
+    proposal_path = f"/api/v1/owner-structured-reviews/goals/{GOAL_ID}/proposal"
+    headers = {"Authorization": f"Bearer {owner_token}"}
+    body = {
+        "creative_job_id": JOB_ID,
+        "subject_key": SUBJECT,
+        "source_set_digest": SOURCE_DIGEST,
+        "objective_digest": canonical_sha256({"objective": OBJECTIVE}),
+        "constraints_digest": canonical_sha256(constraints),
+    }
+    before = database.scalar("SELECT COUNT(*) FROM canonical_evidence")
+    source_before = database.scalar(
+        "SELECT source_set_json FROM creative_goal_source_sets WHERE goal_id=?", (GOAL_ID,)
+    )
+    with TestClient(app, client=("127.0.0.1", 51115)) as client:
+        assert client.get(proposal_path, headers=headers).status_code == 409
+        assert client.post(path, json=body).status_code == 401
+        assert client.post(
+            path, json=body, headers={"Authorization": f"Bearer {DEVICE_TOKEN}"}
+        ).status_code == 403
+        assert client.post(
+            path, json={**body, "subject_key": "pet:unauthorized"}, headers=headers
+        ).status_code == 403
+        assert client.post(
+            path, json={**body, "subject_key": "pet:other"}, headers=headers
+        ).status_code == 409
+        assert client.post(
+            path, json={**body, "constraints_digest": "f" * 64}, headers=headers
+        ).status_code == 409
+        database.execute(
+            "UPDATE creative_jobs SET status='Running' WHERE creative_job_id=?", (JOB_ID,)
+        )
+        assert client.post(path, json=body, headers=headers).status_code == 409
+        database.execute(
+            "UPDATE creative_jobs SET status='Ready' WHERE creative_job_id=?", (JOB_ID,)
+        )
+        # 02. One authenticated repair and an exact, idempotent replay.
+        repaired = client.post(path, json=body, headers=headers)
+        assert repaired.status_code == 200, repaired.text
+        assert repaired.json()["owner_commitment_created"] is False
+        assert repaired.json()["creative_task_created"] is False
+        assert client.post(path, json=body, headers=headers).json() == repaired.json()
+        assert client.post(
+            path, json={**body, "subject_key": "pet:other"}, headers=headers
+        ).status_code == 409
+        assert client.get(proposal_path, headers=headers).status_code == 200
+        # 03. No source rewrite, facts attestation or scheduling side effects.
+        assert database.scalar("SELECT COUNT(*) FROM canonical_evidence") == before
+        assert database.scalar(
+            "SELECT source_set_json FROM creative_goal_source_sets WHERE goal_id=?", (GOAL_ID,)
+        ) == source_before
+        assert database.scalar("SELECT COUNT(*) FROM tasks") == 0
+        assert database.scalar(
+            "SELECT status FROM creative_jobs WHERE creative_job_id=?", (JOB_ID,)
+        ) == "Ready"

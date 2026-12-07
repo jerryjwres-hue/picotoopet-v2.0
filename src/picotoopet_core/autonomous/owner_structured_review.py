@@ -270,11 +270,174 @@ class _Snapshot(_Strict):
     )
 
 
+class OwnerSubjectRecoveryRequest(_Strict):
+    """Explicit, source-bound request; never an Owner facts commitment."""
+
+    creative_job_id: str = Field(min_length=1, max_length=100)
+    subject_key: str = Field(pattern=r"^pet:[a-z0-9][a-z0-9-]{1,63}$", max_length=68)
+    source_set_digest: str = Field(pattern=_DIGEST)
+    objective_digest: str = Field(pattern=_DIGEST)
+    constraints_digest: str = Field(pattern=_DIGEST)
+
+
+class OwnerSubjectRecoveryResult(_Strict):
+    goal_id: str
+    creative_job_id: str
+    subject_key: str
+    recovery_digest: str = Field(pattern=_DIGEST)
+    owner_commitment_created: Literal[False] = False
+    creative_task_created: Literal[False] = False
+
+
 class OwnerStructuredReviewService:
     """Resolve and review typed owner facts without running a model or a scheduler."""
 
     def __init__(self, database: Database) -> None:
         self.database = database
+
+    def recover_subject(
+        self,
+        goal_id: str,
+        request: OwnerSubjectRecoveryRequest,
+        principal: OwnerPrincipal,
+    ) -> OwnerSubjectRecoveryResult:
+        """Recover only an unstarted, explicitly selected local pet Goal.
+
+        Source and objective identities remain immutable. The normal proposal,
+        preview and Owner commitment still have to succeed before scheduling.
+        """
+        self._authorize_subject(principal, request.subject_key)
+        recovery = {
+            "schema": "owner_subject_recovery.v1",
+            "goal_id": goal_id,
+            "actor_id": principal.actor_id,
+            "registry_revision": principal.registry_revision,
+            **request.model_dump(mode="json"),
+        }
+        recovery_digest = canonical_sha256(recovery)
+        result = OwnerSubjectRecoveryResult(
+            goal_id=goal_id,
+            creative_job_id=request.creative_job_id,
+            subject_key=request.subject_key,
+            recovery_digest=recovery_digest,
+        )
+        recovery["recovery_digest"] = recovery_digest
+
+        # 01. Acquire the same write lock used by queue and Owner commitments.
+        with self.database.transaction() as connection:
+            row = connection.execute(
+                "SELECT g.*,s.creative_job_id,s.source_set_digest,s.source_set_json,"
+                "j.project_key,j.creative_profile,j.creative_objective,j.objective_digest,"
+                "j.source_set_digest AS job_source_digest,j.status AS job_status,"
+                "j.current_stage,j.creative_package_id,j.deep_ai_handoff_id,j.finished_at "
+                "FROM autonomous_goals g "
+                "JOIN creative_goal_source_sets s ON s.goal_id=g.goal_id "
+                "JOIN creative_jobs j ON j.creative_job_id=s.creative_job_id "
+                "WHERE g.goal_id=?",
+                (goal_id,),
+            ).fetchone()
+            if row is None:
+                raise OwnerStructuredReviewError(404, "OWNER_REVIEW_GOAL_SOURCE_NOT_FOUND")
+            try:
+                constraints = json.loads(row["constraints_json"])
+                source = NormalizedCreativeSourceSet.model_validate_json(row["source_set_json"])
+            except (TypeError, ValueError) as error:
+                raise OwnerStructuredReviewError(
+                    409, "OWNER_REVIEW_GOAL_SOURCE_INVALID"
+                ) from error
+            if (
+                not isinstance(constraints, dict)
+                or row["origin"] != "human"
+                or row["intent_type"] != "video.creative"
+                or row["creative_job_id"] != request.creative_job_id
+                or row["project_key"] != f"goal-{goal_id}"
+                or source.project_key != row["project_key"]
+                or row["creative_profile"] != "creative.content_plan.v2"
+                or constraints.get("local_video_preferred") is not True
+                or not parse_goal_directives(row["objective"]).pet_only
+                or row["creative_objective"] != row["objective"][:2000]
+                or row["objective_digest"] != request.objective_digest
+                or row["objective_digest"]
+                != canonical_sha256({"objective": row["creative_objective"] or ""})
+                or source.source_set_digest != request.source_set_digest
+                or row["source_set_digest"] != request.source_set_digest
+                or row["job_source_digest"] != request.source_set_digest
+                or source.result_package_ids or source.result_digests
+                or not source.findings or not source.evidence_ids
+            ):
+                raise OwnerStructuredReviewError(409, "OWNER_REVIEW_GOAL_SOURCE_INVALID")
+
+            # 02. Never overwrite an existing or already scoped StoryPack binding.
+            if "owner_subject_key" in constraints:
+                if (
+                    constraints["owner_subject_key"] == request.subject_key
+                    and constraints.get("owner_subject_recovery") == recovery
+                ):
+                    return result
+                raise OwnerStructuredReviewError(409, "OWNER_SUBJECT_ALREADY_BOUND")
+            if (
+                "storypack_binding" in constraints
+                or "owner_subject_recovery" in constraints
+                or canonical_sha256(constraints) != request.constraints_digest
+            ):
+                raise OwnerStructuredReviewError(409, "OWNER_SUBJECT_RECOVERY_STALE")
+
+            # 03. Recovery is forbidden after any execution or review commitment.
+            job_id = request.creative_job_id
+            if (
+                row["job_status"] != "Ready"
+                or any(row[key] is not None for key in (
+                    "current_stage", "creative_package_id", "deep_ai_handoff_id", "finished_at"
+                ))
+                or connection.execute(
+                    "SELECT 1 FROM creative_stage_runs WHERE creative_job_id=?", (job_id,)
+                ).fetchone()
+                or connection.execute(
+                    "SELECT 1 FROM creative_packages WHERE creative_job_id=?", (job_id,)
+                ).fetchone()
+                or connection.execute(
+                    "SELECT 1 FROM creative_deep_ai_handoffs WHERE creative_job_id=?", (job_id,)
+                ).fetchone()
+                or connection.execute(
+                    "SELECT 1 FROM tasks WHERE resource_tag=? OR idempotency_key=? "
+                    "OR (task_type='creative.content_plan.v1' "
+                    "AND json_extract(payload_json,'$.creative_job_id')=?)",
+                    (f"creative:{job_id}", f"creative:{job_id}:content-plan:v1", job_id),
+                ).fetchone()
+                or connection.execute(
+                    "SELECT 1 FROM canonical_evidence WHERE goal_id=? "
+                    "AND source='owner_structured_review'", (goal_id,),
+                ).fetchone()
+            ):
+                raise OwnerStructuredReviewError(409, "OWNER_SUBJECT_RECOVERY_ALREADY_STARTED")
+
+            # 04. Deny a known conflicting pet identity; missing evidence is not identity proof.
+            for evidence_id in source.evidence_ids:
+                evidence = connection.execute(
+                    "SELECT subject_key FROM canonical_evidence WHERE evidence_id=?",
+                    (evidence_id,),
+                ).fetchone()
+                if evidence is None:
+                    raise OwnerStructuredReviewError(409, "OWNER_REVIEW_SOURCE_EVIDENCE_MISSING")
+                key = evidence["subject_key"]
+                if isinstance(key, str) and key.startswith("pet:") and key != request.subject_key:
+                    raise OwnerStructuredReviewError(409, "OWNER_SUBJECT_RECOVERY_CONFLICT")
+
+            # 05. Record the authenticated operation, without writing facts or queueing work.
+            constraints["owner_subject_key"] = request.subject_key
+            constraints["owner_subject_recovery"] = recovery
+            updated = connection.execute(
+                "UPDATE autonomous_goals SET constraints_json=?,updated_at=? "
+                "WHERE goal_id=? AND constraints_json=? AND updated_at=?",
+                (
+                    json.dumps(constraints, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+                    datetime.now(UTC).isoformat(),
+                    goal_id, row["constraints_json"], row["updated_at"],
+                ),
+            )
+            if updated.rowcount != 1:
+                raise OwnerStructuredReviewError(409, "OWNER_SUBJECT_RECOVERY_STALE")
+        return result
 
     def proposal(
         self,
