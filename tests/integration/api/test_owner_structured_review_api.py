@@ -405,6 +405,7 @@ def test_owner_subject_recovery_is_scoped_and_never_schedules(tmp_path: Path) ->
         # 04. Research is visible in the proposal and requires explicit digest selection.
         proposal = client.get(proposal_path, headers=headers).json()
         selected = ResearchGuidanceV1.model_validate(proposal["research_guidance"])
+        assert proposal["research_guidance_digest"] == selected.digest
         preview_body = {
             "goal_id": GOAL_ID,
             "review_actor_id": proposal["review_actor_id"],
@@ -433,6 +434,7 @@ def test_owner_subject_recovery_is_scoped_and_never_schedules(tmp_path: Path) ->
         commit_path = "/api/v1/owner-structured-reviews/commit"
         committed = client.post(commit_path, headers=commit_headers, json=commit_body)
         assert committed.status_code == 201, committed.text
+        assert committed.json()["confirmed_guidance_digest"] == selected.digest
         assert client.post(
             commit_path, headers=commit_headers, json=commit_body
         ).status_code == 201

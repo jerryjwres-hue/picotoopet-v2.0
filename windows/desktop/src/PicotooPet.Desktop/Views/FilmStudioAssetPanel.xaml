@@ -30,7 +30,8 @@
         <Expander Header="使用已有声明或首次填写宠物事实" IsExpanded="True" Margin="0,10,0,0">
           <StackPanel Margin="5">
             <TextBlock Text="宠物身份键（英文字母，如 pet:maotai）" />
-            <TextBox x:Name="ScopedSubjectInput" MaxLength="68" Width="240" HorizontalAlignment="Left" />
+            <TextBox x:Name="ScopedSubjectInput" MaxLength="68" Width="240" HorizontalAlignment="Left"
+                     Text="{Binding Creative.StoryOwnerSubjectKey, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
             <CheckBox x:Name="ReuseOwnerPacket" IsChecked="True" Margin="0,6,0,3"
                       Content="查找并核对与当前角色字节完全匹配的已有声明" />
             <TextBlock Text="首次使用或更新声明时填写以下真实内容；已有匹配声明时不必重复填写。" TextWrapping="Wrap" />

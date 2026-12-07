@@ -44,10 +44,8 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
         if (DataContext is FilmStudioPageViewModel model && AssetControls.IsEnabled)
         {
             model.Creative.LoadDynamicDinnerPilotDraft();
-            if (string.IsNullOrWhiteSpace(ScopedSubjectInput.Text))
-            {
-                ScopedSubjectInput.Text = "pet:maotai";
-            }
+            // 用户主动载入指定的茅台示例；仅选择键，不生成事实或授权。
+            model.Creative.StoryOwnerSubjectKey = "pet:maotai";
         }
     }
 
@@ -61,7 +59,7 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
         }
 
         var draft = model.Creative.StoryPackJson;
-        var subject = ScopedSubjectInput.Text.Trim();
+        var subject = model.Creative.StoryOwnerSubjectKey.Trim();
         if (!model.Creative.TryBeginScopedStorySubmission(draft))
         {
             AssetStatus.Text = "请先载入动态剧本，且避免与其他创意操作同时运行。";

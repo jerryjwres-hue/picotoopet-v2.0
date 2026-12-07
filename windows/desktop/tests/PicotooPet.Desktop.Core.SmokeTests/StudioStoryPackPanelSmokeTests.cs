@@ -16,6 +16,20 @@ internal static class StudioStoryPackPanelSmokeTests
         // 一键示例仅改内存草稿，不会接 Mac、创建 Job 或开启 GPU。
         vm.LoadMaotaiDinnerPilotDraft();
         SmokeAssert.True(vm.CanPreviewStoryPack, "三镜头草稿载入后应允许手动只读检查");
+        SmokeAssert.Equal("pet:maotai", vm.StoryOwnerSubjectKey, "显式试片主体键");
+        SmokeAssert.True(!CreativeIntelligencePanelViewModel.IsValidStoryOwnerSubject("")
+            && !CreativeIntelligencePanelViewModel.IsValidStoryOwnerSubject("pet:BAD")
+            && CreativeIntelligencePanelViewModel.IsValidStoryOwnerSubject("pet:synthetic"),
+            "禁止空主体或非法主体进入旧 Goal 入口");
+        var wireGoal = CreativeIntelligencePanelViewModel.CreateBoundStoryGoalRequest(
+            "纯宠物视频，3个镜头，每个镜头4秒。", "pet:synthetic");
+        var goalJson = JsonElement.Parse(JsonSerializer.Serialize(wireGoal));
+        SmokeAssert.Equal("pet:synthetic", goalJson.GetProperty("owner_subject_key").GetString(),
+            "旧入口必须真实传输已选择的主体键");
+        var legacyGeneric = JsonElement.Parse(JsonSerializer.Serialize(
+            new HumanGoalCreateRequest("product.research", "Fixture", "standard")));
+        SmokeAssert.True(!legacyGeneric.TryGetProperty("owner_subject_key", out _),
+            "非宠物通用 Goal 保持原有合同");
         var pilot = JsonElement.Parse(vm.StoryPackJson);
         SmokeAssert.Equal("maotai_dinner_p0_draft_v1",
             pilot.GetProperty("episode_id").GetString(), "载入了错误的首片示例");

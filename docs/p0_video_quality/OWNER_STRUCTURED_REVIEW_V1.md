@@ -58,3 +58,29 @@ returns the original commitment; changed content, stale evidence or digest misma
 
 The complete machine-readable schema and examples are frozen in
 `contracts/openapi/mac_core_v1.openapi.json`.
+
+
+### #369 — pre-execution subject recovery and research guidance (candidate)
+
+- Recover only an unstarted local pet-only v2 Goal through the existing Owner-authenticated
+  `POST /api/v1/owner-structured-reviews/goals/{goal_id}/recover-subject` route.
+  Submit exact existing Creative Job, source, objective and original constraints digests,
+  the selected subject key, and optionally the verified scoped-story request and bounded
+  research guidance. Recovery is not Owner commitment, source attestation or GPU authorization.
+- The server reuses existing managed-byte and reviewed-packet verification for a dynamic
+  supplement. The original Goal objective, source set and Job are immutable; replay uses the
+  original creation constraints. Do not edit the live database or synthesize approval.
+- `research_guidance` is advisory only, local-only, and its source attribution is UNVERIFIED.
+  Individual artifact SHA256 values identify declared research sources, not proven authorship
+  or verified bytes. New scoped StoryPack requests may supply the same optional guidance
+  contract; recovered requests supply it at the recovery envelope root.
+- The proposal returns `research_guidance_digest` when guidance is present. Windows displays
+  the rules and requires an explicit opt-in; it passes the exact Core digest as
+  `confirmed_guidance_digest` in preview and commit. The returned preview and commitment must
+  match. Selection changes invalidate preview and final consent. Actual model stage context
+  and package review marker retain the digest; facts, motion and rendering gates are unchanged.
+- The old StoryPack Goal creation button requires an explicit subject selection, shared with
+  the existing Film Studio subject field. It keeps the original idempotency key and cannot
+  silently create a replacement for an existing legacy Goal.
+- This section describes a source candidate, not installed software. Real E01 recovery and
+  Owner review remain local operator actions; no GPU work is allowed by these interfaces.

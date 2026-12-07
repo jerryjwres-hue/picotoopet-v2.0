@@ -195,6 +195,9 @@ class OwnerStructuredReviewProposal(_Strict):
     research_guidance: ResearchGuidanceV1 | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    research_guidance_digest: str | None = Field(
+        default=None, pattern=_DIGEST, exclude_if=lambda value: value is None,
+    )
 
 
 class OwnerStructuredReviewPreview(_Strict):
@@ -263,6 +266,9 @@ class OwnerStructuredReviewCommit(_Strict):
     facts_id: str
     facts_digest: str = Field(pattern=_DIGEST)
     story_policy_opt_in: Literal["static-pet-story-v1.0.0", "dynamic-pet-feeding-v1.0.0"] | None = None
+    confirmed_guidance_digest: str | None = Field(
+        default=None, pattern=_DIGEST, exclude_if=lambda value: value is None,
+    )
 
 
 class _EvidenceCandidate(_Strict):
@@ -396,6 +402,8 @@ class OwnerStructuredReviewService:
                     services is None or services.database is not self.database
                     or request.scoped_story.owner_subject_key != request.subject_key
                     or request.scoped_story.storypack.dynamic_motion is None
+                    # Recovery has exactly one guidance slot, at the envelope root.
+                    or request.scoped_story.research_guidance is not None
                     or directives.shot_count != 3 or directives.shot_seconds != 4
                     or directives.text_to_video_only
                 ):
@@ -517,6 +525,7 @@ class OwnerStructuredReviewService:
             document["dynamic_motion_proposal"] = snapshot.dynamic_motion_proposal
         if snapshot.research_guidance is not None:
             document["research_guidance"] = snapshot.research_guidance.model_dump(mode="json")
+            document["research_guidance_digest"] = snapshot.research_guidance.digest
         document["proposal_digest"] = canonical_sha256(document)
         return OwnerStructuredReviewProposal.model_validate(document)
 
@@ -1050,6 +1059,7 @@ class OwnerStructuredReviewService:
                 facts_id=facts.facts_id,
                 facts_digest=facts.facts_digest,
                 story_policy_opt_in=value.get("story_policy_opt_in"),
+                confirmed_guidance_digest=value.get("confirmed_guidance_digest"),
             )
         except (KeyError, TypeError, ValidationError, ValueError) as error:
             raise OwnerStructuredReviewError(409, "OWNER_REVIEW_COMMIT_RECORD_INVALID") from error

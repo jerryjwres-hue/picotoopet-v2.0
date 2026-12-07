@@ -58,5 +58,9 @@ class ResearchGuidanceV1(BaseModel):
 def recovered_research_guidance(constraints: dict[str, Any]) -> ResearchGuidanceV1 | None:
     """Read the exact sealed pre-execution recovery input without changing source lineage."""
     record = verified_owner_recovery(constraints)
-    raw = record.get("research_guidance") if record is not None else None
+    if record is not None:
+        raw = record.get("research_guidance")
+    else:
+        scope = constraints.get("storypack_binding")
+        raw = scope.get("research_guidance") if isinstance(scope, dict) else None
     return ResearchGuidanceV1.model_validate(raw) if raw is not None else None

@@ -487,6 +487,17 @@ def test_scoped_goal_pins_exact_existing_packet_and_local_workflow(
         assert preview.status_code == 200, preview.text
         scoped_story["confirmed_subject_sha256"] = preview.json()["owner_review_subject"]["subject_sha256"]
 
+    # One existing dynamic case also exercises the future-episode guidance input.
+    # The recovered legacy path has its own distinct regression below.
+    if dynamic and portrait:
+        scoped_story["research_guidance"] = {
+            "rules": [{
+                "rule_id": "synthetic-framing", "category": "camera",
+                "guidance": "Prefer the approved full-body framing.",
+                "source_artifact_sha256": "e" * 64,
+            }]
+        }
+
     # 新的主人声明不应静默替换已经选择的旧声明；二者同属一个真实宠物范围。
     later = _reviewed_packet(
         studio, "pet:maotai", hashlib.sha256(_ASSET_PNG).hexdigest(),
@@ -923,6 +934,10 @@ def _verify_dynamic_creative_and_production_gate(
     proposal = review.proposal(created["goal_id"], principal)
     motion = proposal.dynamic_motion_proposal
     assert motion["motion_digest"] == binding["dynamic_motion_digest"]
+    if "research_guidance" in binding:
+        assert proposal.research_guidance is not None
+        assert proposal.research_guidance.model_dump(mode="json") == binding["research_guidance"]
+        assert proposal.research_guidance_digest == proposal.research_guidance.digest
     values = {
         "subject_lock.subject_id": "maotai",
         "subject_lock.species": "dog",

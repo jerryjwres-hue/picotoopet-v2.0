@@ -54,11 +54,13 @@ public sealed class OwnerReviewDraft
     private string? _previewedFingerprint;
     private bool _staticPetStorySelected;
     private bool _dynamicPetStorySelected;
+    private bool _researchGuidanceSelected;
 
     public OwnerReviewDraft(OwnerReviewProposal proposal)
     {
         Proposal = proposal;
         DynamicMotionDigest = ReadMotionDigest(proposal.DynamicMotionProposal);
+        ResearchGuidanceDigest = ReadGuidanceDigest(proposal);
         _fields = proposal.Fields
             .OrderBy(pair => pair.Key, StringComparer.Ordinal)
             .ToDictionary(pair => pair.Key, pair => new OwnerReviewFieldState(pair.Value), StringComparer.Ordinal);
@@ -96,6 +98,48 @@ public sealed class OwnerReviewDraft
             _dynamicPetStorySelected = value;
             InvalidatePreview();
         }
+    }
+
+    // 02. 研究建议单独确认：Core 提供摘要，客户端不得重算或自动批准。
+    public string? ResearchGuidanceDigest { get; }
+    public bool HasResearchGuidance => ResearchGuidanceDigest is not null;
+    public bool ResearchGuidanceSelected
+    {
+        get => _researchGuidanceSelected;
+        set
+        {
+            if (value && !HasResearchGuidance) throw new InvalidOperationException("没有可审核的研究建议。");
+            if (_researchGuidanceSelected == value) return;
+            _researchGuidanceSelected = value;
+            InvalidatePreview();
+        }
+    }
+
+    private string? SelectedGuidanceDigest => ResearchGuidanceSelected ? ResearchGuidanceDigest : null;
+
+    private static string? ReadGuidanceDigest(OwnerReviewProposal proposal)
+    {
+        var candidate = proposal.ResearchGuidance;
+        var digest = proposal.ResearchGuidanceDigest;
+        if (candidate is null || candidate.Value.ValueKind == JsonValueKind.Null)
+        {
+            if (digest is not null) throw new InvalidOperationException("研究建议缺少正文。");
+            return null;
+        }
+        var value = candidate.Value;
+        if (digest is not { Length: 64 } || !digest.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')
+            || value.ValueKind != JsonValueKind.Object
+            || !value.TryGetProperty("schema_version", out var schema)
+            || schema.ValueKind != JsonValueKind.String || schema.GetString() != "creative.research_guidance.v1"
+            || !value.TryGetProperty("attribution_status", out var attribution)
+            || attribution.ValueKind != JsonValueKind.String || attribution.GetString() != "UNVERIFIED"
+            || !value.TryGetProperty("local_only", out var local) || local.ValueKind != JsonValueKind.True
+            || !value.TryGetProperty("rules", out var rules) || rules.ValueKind != JsonValueKind.Array
+            || rules.GetArrayLength() is < 1 or > 12)
+        {
+            throw new InvalidOperationException("研究建议提案格式或来源状态无效。");
+        }
+        return digest;
     }
 
     private string? SelectedPolicy => DynamicPetStorySelected ? OwnerReviewWire.DynamicPetStoryPolicy
@@ -175,6 +219,10 @@ public sealed class OwnerReviewDraft
         {
             return "请明确核对并选择本次动态动作策略。";
         }
+        if (HasResearchGuidance && !ResearchGuidanceSelected)
+        {
+            return "请核对并明确选择本次研究风格建议。";
+        }
         return null;
     }
 
@@ -193,7 +241,7 @@ public sealed class OwnerReviewDraft
             .ToList();
         return new OwnerReviewPreviewRequest(
             Proposal.GoalId, Proposal.ReviewActorId, Proposal.ProposalDigest, decisions,
-            SelectedPolicy, DynamicPetStorySelected ? DynamicMotionDigest : null);
+            SelectedPolicy, DynamicPetStorySelected ? DynamicMotionDigest : null, SelectedGuidanceDigest);
     }
 
     /// <summary>接受 Core 返回的预览，并为这一预览分配新的幂等键。</summary>
@@ -203,7 +251,8 @@ public sealed class OwnerReviewDraft
         if (preview.ProposalDigest != Proposal.ProposalDigest
             || preview.GoalId != Proposal.GoalId
             || preview.StoryPolicyOptIn != SelectedPolicy
-            || preview.ConfirmedMotionDigest != (DynamicPetStorySelected ? DynamicMotionDigest : null))
+            || preview.ConfirmedMotionDigest != (DynamicPetStorySelected ? DynamicMotionDigest : null)
+            || preview.ConfirmedGuidanceDigest != SelectedGuidanceDigest)
         {
             throw new OwnerReviewException(OwnerReviewFailureKind.Conflict, 409, "OWNER_REVIEW_PREVIEW_MISMATCH");
         }
@@ -250,12 +299,13 @@ public sealed class OwnerReviewDraft
     public void MarkCommitted(OwnerReviewCommit commit)
     {
         // 02. 动态回执只能匹配这次已冻结的审核预览。
-        if (HasDynamicMotion && (Preview is null || commit.GoalId != Proposal.GoalId
+        if ((HasDynamicMotion || HasResearchGuidance) && (Preview is null || commit.GoalId != Proposal.GoalId
             || commit.SubjectKey != Proposal.SubjectKey || commit.ReviewActorId != Proposal.ReviewActorId
             || commit.ProposalDigest != Proposal.ProposalDigest
             || commit.SourceRevisionDigest != Preview.SourceRevisionDigest
             || commit.ReviewDigest != Preview.ReviewDigest || commit.PreviewDigest != Preview.PreviewDigest
-            || commit.StoryPolicyOptIn != OwnerReviewWire.DynamicPetStoryPolicy))
+            || commit.StoryPolicyOptIn != SelectedPolicy
+            || commit.ConfirmedGuidanceDigest != SelectedGuidanceDigest))
         {
             throw new OwnerReviewException(OwnerReviewFailureKind.Conflict, 409, "OWNER_REVIEW_COMMIT_MISMATCH");
         }
@@ -278,7 +328,8 @@ public sealed class OwnerReviewDraft
         var text = string.Join(
             "\n",
             _fields.Values.Select(f => $"{f.Proposal.FieldPath}\u001f{f.Decision}\u001f{f.CorrectedText}"))
-            + "\u001fpolicy=" + SelectedPolicy + "\u001fmotion=" + DynamicMotionDigest;
+            + "\u001fpolicy=" + SelectedPolicy + "\u001fmotion=" + DynamicMotionDigest
+            + "\u001fguidance=" + SelectedGuidanceDigest;
         return Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)));
     }
 
