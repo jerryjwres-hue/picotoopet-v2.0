@@ -37,7 +37,7 @@ permissions:
 jobs:
   windows-ui-preview:
     # Only isolated P0 GUI-fix and localized-executor recovery PRs may build via pull_request.
-    if: github.event_name != 'pull_request' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle' || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028') || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204')
+    if: github.event_name != 'pull_request' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle' || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028') || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206')
     name: Build and lifecycle-test Windows UI Preview
     runs-on: windows-2025
     timeout-minutes: 60
