@@ -1314,12 +1314,24 @@ def test_legacy_dynamic_recovery_preserves_frozen_job_and_uses_guidance(
             "legacy-synthesis": SimpleNamespace(
                 result_type="autonomous.goal_synthesis.v1", object_hash=synthesis_hash),
         }
-        steps = SimpleNamespace(steps=[
-            SimpleNamespace(step_key="research-evidence", task_id="legacy-discovery"),
-            SimpleNamespace(step_key="evidence-synthesis", task_id="legacy-synthesis"),
-        ])
-        monkeypatch.setattr(services.workflows, "get_workflow",
-                            lambda key: steps if key == goal.workflow_id else original_workflow_lookup(key))
+        # Preserve the real typed Workflow record (including lifecycle status).
+        # Only the two prior result task links are substituted by this CPU fixture.
+        workflow = original_workflow_lookup(goal.workflow_id)
+        prior_task_ids = {
+            "research-evidence": "legacy-discovery",
+            "evidence-synthesis": "legacy-synthesis",
+        }
+        fixture_workflow = workflow.model_copy(update={
+            "steps": [
+                step.model_copy(update={"task_id": prior_task_ids[step.step_key]})
+                if step.step_key in prior_task_ids else step
+                for step in workflow.steps
+            ],
+        })
+        monkeypatch.setattr(
+            services.workflows, "get_workflow",
+            lambda key: fixture_workflow if key == goal.workflow_id else original_workflow_lookup(key),
+        )
         monkeypatch.setattr(services.result_records, "get_for_task",
                             lambda key: records[key] if key in records else original_result_lookup(key))
     finding = {"rank": 1, "analysis": "Fixture only", "claim_status": "unverified_inference",
