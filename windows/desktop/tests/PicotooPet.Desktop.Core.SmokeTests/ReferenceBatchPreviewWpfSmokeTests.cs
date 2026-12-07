@@ -123,6 +123,7 @@ internal static class ReferenceBatchPreviewWpfSmokeTests
         if (!string.IsNullOrWhiteSpace(pythonFixtureDir))
             await VerifyPythonQwenReadinessInteropAsync(pythonFixtureDir);
         await VerifyOwnerLocalFluxDraftsAsync();
+        await VerifyLandscapeFluxDraftsAsync();
         Console.WriteLine("REFERENCE_PREVIEW_GUI_API=PASS; PNG_JPEG_PIXELS=PASS; GPU_POST=0");
         var codecs = Windows.Graphics.Imaging.BitmapDecoder.GetDecoderInformationEnumerator();
         Console.WriteLine("NATIVE_WEBP_CODEC_REGISTERED=" + codecs.Any(codec => codec.CodecId == Windows.Graphics.Imaging.BitmapDecoder.WebpDecoderId));
@@ -1095,14 +1096,68 @@ internal static class ReferenceBatchPreviewWpfSmokeTests
         }
     }
 
-    private static string WriteOwnerLocalRun(string runs, string variant, int tone)
+    // 01. Landscape uses the same existing draft entry and thumbnail checks.
+    //     Unlike portrait LTX, it retains explicit separate batch approval.
+    private static async Task VerifyLandscapeFluxDraftsAsync()
     {
+        var root = Path.Combine(Path.GetTempPath(), "reference-landscape-flux-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var policy = new ReferencePreviewFilePolicy(ProductionLocalEnvironment.ResolveUnderRoot,
+                ProductionLocalEnvironment.AssertNoLinkEscape, ProductionLocalEnvironment.IsOrdinaryFile,
+                ProductionLocalEnvironment.Sha256FileAsync);
+            var input = Path.Combine(root, "comfy-input");
+            Directory.CreateDirectory(input);
+            var stager = new ReferencePreviewSnapshotStager(input, policy,
+                ReferenceBatchPreviewViewModel.ValidateImageAsync);
+            var runs = Path.Combine(root, "FluxDrafts", "runs");
+            var manifest = WriteOwnerLocalRun(runs, "v00000", 40, landscape: true);
+            var gateway = new OwnerLocalGateway(runs, [manifest]);
+            var vm = new ReferenceBatchPreviewViewModel(gateway, stager, Continuation(), V2CandidatePackage());
+            SmokeAssert.True(vm.CanGenerateFluxDraft, "Landscape frozen Kit must enable the existing FLUX action");
+            await vm.GenerateFluxDraftAsync(null);
+            SmokeAssert.Equal(3, vm.ObservedCandidates.Count, "Three landscape candidates must load");
+            SmokeAssert.True(vm.ObservedCandidates.All(x => x.Width == 832 && x.Height == 480
+                && x.Preview is not null && x.IsOwnerLocal), "Landscape pixels and provenance must verify");
+            var reopened = new ReferenceBatchPreviewViewModel(gateway, stager, Continuation(), V2CandidatePackage());
+            await reopened.LoadOwnerLocalFluxDraftsAsync(runs);
+            SmokeAssert.Equal(3, reopened.ObservedCandidates.Count, "Landscape draft reload must work");
+            foreach (var shot in vm.EligibleShots)
+                await vm.UseOwnerLocalCandidateAsync(vm.ObservedCandidates.First(x => x.ShotId == shot));
+            SmokeAssert.Equal(3, vm.Items.Count, "Three distinct landscape images must stage");
+            SmokeAssert.True(!vm.CanConfirmOwnerLocalSelection && !vm.CanSubmit,
+                "Landscape must not auto-approve or skip explicit consent");
+            vm.UserConfirmsPreviewAndRights = true;
+            SmokeAssert.True(vm.CanSubmit && !vm.CanConfirmOwnerLocalSelection,
+                "Landscape retains the existing explicit reference request");
+            SmokeAssert.True(gateway.RegisterCalls == 0 && gateway.Decisions.Count == 0,
+                "Generation, reload and selection must not register or approve");
+            var wrong = WriteOwnerLocalRun(Path.Combine(root, "wrong"), "v00000", 90);
+            await RejectAsync(() => reopened.LoadObservedCandidatesAsync(wrong));
+            SmokeAssert.Equal(0, reopened.ObservedCandidates.Count, "Portrait manifest must not load into landscape");
+            Console.WriteLine("REFERENCE_LANDSCAPE_FLUX=PASS; APPROVAL_REQUESTS=0; GPU_POST=0");
+        }
+        finally
+        {
+            // 01. Only this disposable synthetic fixture owns these snapshots.
+            //     Match the portrait fixture cleanup; production immutability stays intact.
+            foreach (var path in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+                File.SetAttributes(path, FileAttributes.Normal);
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static string WriteOwnerLocalRun(string runs, string variant, int tone, bool landscape = false)
+    {
+        var width = landscape ? 832 : 864;
+        var height = landscape ? 480 : 1536;
         var output = Path.Combine(runs, variant, "keyframes");
         Directory.CreateDirectory(output);
         var shots = new List<object>();
         for (var i = 1; i <= 3; i++)
         {
-            var pixels = new byte[864 * 1536 * 4];
+            var pixels = new byte[width * height * 4];
             for (var p = 0; p < pixels.Length; p += 4)
             {
                 pixels[p] = (byte)(tone + i);
@@ -1110,7 +1165,7 @@ internal static class ReferenceBatchPreviewWpfSmokeTests
                 pixels[p + 2] = (byte)(200 - tone);
                 pixels[p + 3] = 255;
             }
-            var image = BitmapSource.Create(864, 1536, 96, 96, PixelFormats.Bgra32, null, pixels, 864 * 4);
+            var image = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, pixels, width * 4);
             var encoder = new PngBitmapEncoder();
             encoder.Frames.Add(BitmapFrame.Create(image));
             using var stream = new MemoryStream();
@@ -1128,7 +1183,7 @@ internal static class ReferenceBatchPreviewWpfSmokeTests
                     {
                         output_relative_path = $"{variant}/keyframes/{name}",
                         sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)), bytes = bytes.Length,
-                        width = 864, height = 1536, comfy_output_node = (string?)null, format = "png",
+                        width, height, comfy_output_node = (string?)null, format = "png",
                         image_container_crc_verified = true, embedded_prompt_graph_verified = true,
                         pixels_decoded = false, visual_review = "UNREVIEWED",
                     }
@@ -1139,7 +1194,8 @@ internal static class ReferenceBatchPreviewWpfSmokeTests
         File.WriteAllText(manifest, JsonSerializer.Serialize(new
         {
             schema = "picotoo.local-keyframe-output-candidates.v1",
-            renderer = "flux2.still.864x1536.v1", source_output_profile = "video.vertical.v1",
+            renderer = landscape ? "flux2.still.832x480.v1" : "flux2.still.864x1536.v1",
+            source_output_profile = landscape ? "video.landscape.v1" : "video.vertical.v1",
             creative_package_id = "22222222-2222-4222-8222-222222222222",
             creative_package_sha256 = new string('c', 64), keyframe_kit_digest = new string('a', 64),
             batch_manifest_sha256 = Convert.ToHexStringLower(SHA256.HashData(

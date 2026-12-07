@@ -176,7 +176,10 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
     public bool IsBusy => Volatile.Read(ref _operation) != 0;
     public bool CanEdit => !IsBusy && _frozenRequest is null;
     public bool CanLoadObservedCandidates => CanEdit && (_p0PlanCandidate || _portraitFluxCandidate);
-    public bool CanGenerateFluxDraft => CanEdit && _portraitFluxCandidate && _gateway is IFluxDraftGateway;
+    // 01. Both frozen profiles use the existing local FLUX draft gateway.
+    //     Landscape remains on the separate three-shot reference approval path.
+    private bool IsFluxDraftCandidate => _p0PlanCandidate || _portraitFluxCandidate;
+    public bool CanGenerateFluxDraft => CanEdit && IsFluxDraftCandidate && _gateway is IFluxDraftGateway;
 
     // 01. Explicit local GPU draft action; keep registration and approval
     //     separate. The existing thumbnail verifier remains authoritative.
@@ -202,7 +205,9 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
         await LoadObservedCandidateManifestsCoreAsync(result.ManifestPaths, true, ct);
         await InspectObservedCandidatesAsync(result.OutputRoot, ct);
         _ownerLocalRoot = result.OutputRoot;
-        StatusText = "首帧候选已生成；点“选用这张”挑好每个镜头，满意后点“满意，用这几张”。";
+        StatusText = _portraitFluxCandidate
+            ? "首帧候选已生成；点“选用这张”挑好每个镜头，满意后点“满意，用这几张”。"
+            : "横屏首帧候选已生成；逐张选用，确认预览和使用权后申请参考图批量审批。";
         NotifyState();
         return result.OutputRoot;
     }
@@ -211,7 +216,7 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
     //     (newest eight vNNNNN folders) instead of asking for manifest files.
     public async Task LoadOwnerLocalFluxDraftsAsync(string runsRoot, CancellationToken ct = default)
     {
-        if (!CanLoadObservedCandidates || !_portraitFluxCandidate
+        if (!CanLoadObservedCandidates || !IsFluxDraftCandidate
             || !Path.IsPathFullyQualified(runsRoot) || !Directory.Exists(runsRoot))
             throw new InvalidDataException("FLUX_OWNER_LOCAL_ROOT_INVALID");
         var manifests = new List<string>();
@@ -230,11 +235,13 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
         await LoadObservedCandidateManifestsCoreAsync(manifests.TakeLast(8).ToArray(), true, ct);
         await InspectObservedCandidatesAsync(runsRoot, ct);
         _ownerLocalRoot = runsRoot;
-        StatusText = "已载入本机生成的首帧；点“选用这张”挑好每个镜头，满意后点“满意，用这几张”。";
+        StatusText = _portraitFluxCandidate
+            ? "已载入本机生成的首帧；点“选用这张”挑好每个镜头，满意后点“满意，用这几张”。"
+            : "已载入本机横屏首帧；逐张选用后单独申请参考图批量审批。";
         NotifyState();
     }
 
-    public bool CanUseOwnerLocalCandidates => CanEdit && _portraitFluxCandidate && _ownerLocalRoot is not null;
+    public bool CanUseOwnerLocalCandidates => CanEdit && IsFluxDraftCandidate && _ownerLocalRoot is not null;
 
     // 03. Owner-local pick: the provenance digest is the run's own candidate
     //     manifest SHA-256, so the Owner never types a LICENSED digest.
@@ -246,7 +253,8 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
         await AddObservedCandidateAsync(candidate, _ownerLocalRoot!, candidate.OwnerLocalProvenanceSha256, ct);
         _ownerLocalShots.Add(candidate.ShotId);
         StatusText = Items.Count == EligibleShots.Length
-            ? "每个镜头都已选好；满意的话点“满意，用这几张”。"
+            ? (_portraitFluxCandidate ? "每个镜头都已选好；满意的话点“满意，用这几张”。"
+                : "三个镜头已选好；请确认预览和使用权，再申请参考图批量审批。")
             : $"已选 {Items.Count}/{EligibleShots.Length} 个镜头。";
         NotifyState();
     }
@@ -799,7 +807,7 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
         IReadOnlyList<string> manifestPaths, bool ownerLocalFlux, CancellationToken cancellationToken)
     {
         if (!CanLoadObservedCandidates || manifestPaths is null || manifestPaths.Count is < 1 or > 8
-            || (ownerLocalFlux && !_portraitFluxCandidate))
+            || (ownerLocalFlux && !IsFluxDraftCandidate))
             throw new InvalidDataException("KEYFRAME_OBSERVATION_NOT_ELIGIBLE");
         if (!Enter()) throw new InvalidOperationException("REFERENCE_OPERATION_BUSY");
         try
@@ -834,11 +842,18 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
                 });
                 var root = document.RootElement;
                 RequireDistinctJsonProperties(root);
-                var flux = Text(root, "renderer") == "flux2.still.864x1536.v1";
+                // 01. Match the renderer and source profile to the frozen Kit.
+                //     Generic observations retain their existing landscape-only path.
+                var renderer = Text(root, "renderer");
+                var portraitFlux = renderer == "flux2.still.864x1536.v1";
+                var landscapeFlux = renderer == "flux2.still.832x480.v1";
+                var flux = portraitFlux || landscapeFlux;
                 var selectedShot = Text(root, "selected_shot");
-                if (flux != _portraitFluxCandidate
-                    || (flux && Text(root, "source_output_profile") != "video.vertical.v1")
-                    || (!flux && Text(root, "renderer") != ""))
+                if ((portraitFlux && (!_portraitFluxCandidate
+                        || Text(root, "source_output_profile") != "video.vertical.v1"))
+                    || (landscapeFlux && (!_p0PlanCandidate
+                        || Text(root, "source_output_profile") != "video.landscape.v1"))
+                    || (!flux && (_portraitFluxCandidate || renderer != "" || ownerLocalFlux)))
                     throw new InvalidDataException("KEYFRAME_OBSERVATION_RENDERER_INVALID");
                 if (Text(root, "schema") != "picotoo.local-keyframe-output-candidates.v1"
                     || Text(root, "creative_package_id") != CreativePackageId
@@ -901,7 +916,8 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
                             || bytes is <= 0 or > ReferencePreviewSnapshotStager.MaxBytes
                             || width is < 1 or > 8192 || height is < 1 or > 8192
                             || width * height > 16_000_000
-                            || (flux && (width != 864 || height != 1536))
+                            || (portraitFlux && (width != 864 || height != 1536))
+                            || (landscapeFlux && (width != 832 || height != 480))
                             || !Bool(item, "image_container_crc_verified")
                             || (embedded && !Bool(item, "embedded_prompt_graph_verified"))
                             || Bool(item, "pixels_decoded") || Text(item, "visual_review") != "UNREVIEWED")
@@ -943,7 +959,9 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
     public async Task InspectObservedCandidatesAsync(string outputRoot, CancellationToken cancellationToken = default)
     {
         if (!CanLoadObservedCandidates || !Path.IsPathFullyQualified(outputRoot)
-            || ObservedCandidates.Count < (_portraitFluxCandidate ? 1 : 3) || ObservedCandidates.Count > 96)
+            // 01. Manifest validation already requires three shots unless an
+            //     explicit profile-matched FLUX single-shot reroll was loaded.
+            || ObservedCandidates.Count is < 1 or > 96)
             throw new InvalidDataException("KEYFRAME_THUMBNAIL_CONTEXT_INVALID");
         if (!Enter()) throw new InvalidOperationException("REFERENCE_OPERATION_BUSY");
         try

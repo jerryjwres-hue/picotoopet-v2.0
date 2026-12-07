@@ -27,6 +27,7 @@ def build(job, seed, ref_names):
         "6": {"class_type": "LoraLoaderModelOnly", "inputs": {
             "strength_model": job["lora"]["strength"]}},
         "20": {"class_type": "EmptyFlux2LatentImage", "inputs": {"width": job["w"], "height": job["h"]}},
+        "21": {"class_type": "Flux2Scheduler", "inputs": {"width": job["w"], "height": job["h"], "steps": 4}},
         "23": {"class_type": "RandomNoise", "inputs": {"noise_seed": seed}},
         "27": {"class_type": "SaveImage", "inputs": {"filename_prefix": "PTV2_" + job["id"]}},
     }
@@ -274,6 +275,101 @@ class ExistingFluxBoardHandoffTests(unittest.TestCase):
             run("missing", 0)
         self.assertFalse((self.root / "missing").exists())
 
+
+    def test_landscape_frozen_kit_prepares_and_collects_exact_draft_geometry(self):
+        # 01. Use the existing signed-package reader and draft-only boundary.
+        #     Landscape is explicit source intent, never a portrait conversion.
+        from test_prepare_local_keyframe_batch import fixture, PACKAGE_ID
+        from test_collect_local_keyframe_outputs import png
+        from collect_local_keyframe_outputs import collect_flux_batch
+        from prepare_local_keyframe_batch import canonical_bytes
+        _, _, _, package = fixture()
+        package["stage_results"]["creative_brief.v1"]["output_profile_id"] = "video.landscape.v1"
+        archive = self.root / "landscape.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr(f"{PACKAGE_ID}/creative-package.json", canonical_bytes(package))
+        digest = _sha(archive.read_bytes())
+        # 02. Preserve the three reference roles and pinned original LoRA.
+        prop = self.root / "refs" / "synthetic_bowl.png"
+        prop.write_bytes(b"synthetic-prop")
+        refs = [*self.value["references"], {
+            "role": "prop", "relative_path": "refs/synthetic_bowl.png",
+            "sha256": _sha(prop.read_bytes()),
+        }]
+        bindings = self.root / "landscape-map.json"
+        bindings.write_text(json.dumps({
+            "schema": "picotoo.flux-board-reference-map.v1",
+            "creative_package_sha256": digest,
+            "shots": {"shot-2": refs},
+        }), encoding="utf-8")
+        batch = self.root / "landscape-batch"
+        report = module.prepare_package_batch(
+            package_file=archive, package_sha=digest, bindings_file=bindings,
+            runner_file=self.runner, lora_file=self.lora, output_dir=batch,
+            variant=0, selected_shot="shot-2",
+        )
+        self.assertFalse(report["production_authorized"])
+        self.assertFalse(report["owner_approved"])
+        self.assertEqual(report["gpu_post"], 0)
+        shot = batch / "shot-02"
+        graph = json.loads((shot / "flux_board_candidate_api_graph.json").read_bytes())
+        handoff = json.loads((shot / "flux_board_handoff_manifest.json").read_bytes())
+        self.assertEqual(handoff["source_output_profile"], "video.landscape.v1")
+        self.assertEqual(handoff["draft_still_profile"], "flux2.still.832x480.v1")
+        for node in ("20", "21"):
+            self.assertEqual(graph[node]["inputs"]["width"], 832)
+            self.assertEqual(graph[node]["inputs"]["height"], 480)
+        self.assertEqual(graph["120"]["inputs"]["image"], "PTV2_synthetic_bowl.png")
+        self.assertEqual(graph["6"]["inputs"]["strength_model"], 0.9)
+        # 03. Collection must enforce matching dimensions without weakening
+        #     the existing portrait acceptance or granting production rights.
+        output = self.root / "landscape-output"
+        output.mkdir()
+        image = output / "frame.png"
+        image.write_bytes(png(832, 480))
+        prompt_id = "00000000-0000-4000-8000-000000000002"
+        history = {prompt_id: {
+            "status": {"status_str": "success", "completed": True},
+            "prompt": [1, prompt_id, graph], "outputs": {"27": {"images": [
+                {"type": "output", "subfolder": "", "filename": image.name}
+            ]}},
+        }}
+        receipt = collect_flux_batch(batch, history, output)
+        self.assertEqual(receipt["source_output_profile"], "video.landscape.v1")
+        self.assertEqual(receipt["renderer"], "flux2.still.832x480.v1")
+        self.assertFalse(receipt["reference_approved"])
+        self.assertEqual(receipt["gpu_post"], 0)
+        image.write_bytes(png(864, 1536))
+        with self.assertRaisesRegex(ValueError, "FLUX_CANDIDATE_OUTPUT_MISMATCH"):
+            collect_flux_batch(batch, history, output)
+        # 04. Actual runner collection has no retained history; exact embedded
+        #     prompt including verified LoadImage markers must still match.
+        import struct
+        import zlib
+        report_file = batch / "batch_manifest.json"
+        raw_report = report_file.read_bytes()
+        copied = output / json.loads(raw_report)["shots"][0]["runner_output_filename"]
+        for index, ref in enumerate(refs):
+            graph[str(100 + 10 * index)]["is_changed"] = [ref["sha256"]]
+        meta = b"prompt\x00" + canonical_bytes(graph)
+        chunk = (struct.pack(">I", len(meta)) + b"tEXt" + meta
+                 + struct.pack(">I", zlib.crc32(b"tEXt" + meta) & 0xffffffff))
+        plain = png(832, 480)
+        copied.write_bytes(plain[:-12] + chunk + plain[-12:])
+        receipt = collect_flux_batch(batch, None, output)
+        self.assertIsNone(receipt["shots"][0]["prompt_id"])
+        self.assertEqual(receipt["renderer"], "flux2.still.832x480.v1")
+        self.assertTrue(receipt["shots"][0]["candidates"][0]["embedded_prompt_graph_verified"])
+        plain = png(864, 1536)
+        copied.write_bytes(plain[:-12] + chunk + plain[-12:])
+        with self.assertRaisesRegex(ValueError, "FLUX_CANDIDATE_EMBEDDED_GRAPH_MISMATCH"):
+            collect_flux_batch(batch, None, output)
+        # 05. An altered profile must not reinterpret a frozen landscape graph.
+        report_value = json.loads(raw_report)
+        report_value["source_output_profile"] = "video.vertical.v1"
+        report_file.write_text(json.dumps(report_value), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "FLUX_CANDIDATE_HANDOFF_MISMATCH"):
+            collect_flux_batch(batch, history, output)
 
     def test_flux_output_collection_reuses_real_history_and_png_checks(self):
         # 01. Reuse the existing synthetic builder and Core Kit fixture.

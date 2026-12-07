@@ -30,6 +30,12 @@ FILENAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,120}\Z")
 REQUEST_SCHEMA = "picotoo.existing-flux-board-shot.v1"
 MANIFEST_SCHEMA = "picotoo.existing-flux-board-handoff.v1"
 
+# 01. Source profile selects a closed draft geometry, not arbitrary dimensions.
+CORE_DRAFT_PROFILES = {
+    "video.vertical.v1": ("flux2.still.864x1536.v1", 864, 1536),
+    "video.landscape.v1": ("flux2.still.832x480.v1", 832, 480),
+}
+
 
 def _bad(reason: str) -> ValueError:
     return ValueError("FLUX_EXISTING_BOARD_" + reason)
@@ -141,12 +147,15 @@ def prepare(
         or "mtai_dog" not in prompt.split(",")):
         raise _bad("PROMPT_TRIGGER_INVALID")
     source_profile = spec.get("source_output_profile")
-    if source_profile not in (("video.vertical.v1",) if core_source else ("p0_landscape", "design_portrait")):
+    if source_profile not in (tuple(CORE_DRAFT_PROFILES) if core_source else ("p0_landscape", "design_portrait")):
         raise _bad("SOURCE_PROFILE_UNKNOWN")
 
-    # 05. This always generates a portrait draft 864x1536 because that is
-    #     the validated runner behavior. It DOES NOT rewrite the StoryPack
-    #     profile, certify geometry, or make video I2V inputs approved.
+    # 05. A frozen Core package selects its exact draft geometry. Historical
+    #     standalone StoryPack requests retain their portrait draft semantics.
+    #     Neither route certifies rendered pixels or grants production rights.
+    draft_profile, width, height = CORE_DRAFT_PROFILES[
+        source_profile if core_source else "video.vertical.v1"
+    ]
     references = spec.get("references")
     if not isinstance(references, list) or not 2 <= len(references) <= 4:
         raise _bad("REFERENCE_COUNT_INVALID")
@@ -214,16 +223,20 @@ def prepare(
         "seeds": [seed],
         "prompt": prompt,
         "lora": {"name": lora_file.name, "strength": 0.9},
-        "w": 864,
-        "h": 1536,
+        "w": width,
+        "h": height,
     }
     node_refs = ["PTV2_" + Path(item).name for item in legacy_refs]
     graph = module.build(job, seed, node_refs)
     if (not isinstance(graph, dict) or graph.get("6", {}).get("class_type") != "LoraLoaderModelOnly"
         or graph["6"]["inputs"].get("strength_model") != 0.9
         or graph["4"]["inputs"].get("text") != prompt
-        or graph["20"]["inputs"].get("width") != 864
-        or graph["20"]["inputs"].get("height") != 1536
+        or graph["20"]["inputs"].get("width") != width
+        or graph["20"]["inputs"].get("height") != height
+        or (source_profile == "video.landscape.v1" and (
+            graph.get("21", {}).get("class_type") != "Flux2Scheduler"
+            or graph["21"]["inputs"].get("width") != width
+            or graph["21"]["inputs"].get("height") != height))
         or graph["23"]["inputs"].get("noise_seed") != seed
         or graph["27"]["inputs"].get("filename_prefix") != "PTV2_" + job["id"]):
         raise _bad("LEGACY_GRAPH_CONTRACT_MISMATCH")
@@ -253,7 +266,7 @@ def prepare(
             "order": spec["order"], "variant": spec["variant"]}
            if core_source else {"source_storypack_sha256": spec["source_storypack_sha256"]}),
         "source_output_profile": source_profile,
-        "draft_still_profile": "flux2.still.864x1536.v1",
+        "draft_still_profile": draft_profile,
         "source_profile_conversion_performed": False,
         "target_geometry_verified": False,
         "character_master_sha256": C8B_MASTER_SHA256,
@@ -366,8 +379,9 @@ def prepare_package_batch(*, package_file: Path, package_sha: str,
     if type(variant) is not int or not 0 <= variant <= 10000:
         raise _bad("SHOT_VARIANT_INVALID")
     package = read_package(package_file, package_sha)
-    if package["stage_results"]["creative_brief.v1"]["output_profile_id"] != "video.vertical.v1":
-        raise _bad("CORE_PORTRAIT_PACKAGE_REQUIRED")
+    source_profile = package["stage_results"]["creative_brief.v1"]["output_profile_id"]
+    if source_profile not in CORE_DRAFT_PROFILES:
+        raise _bad("CORE_DRAFT_PROFILE_UNSUPPORTED")
     kit_digest, frames = keyframes(package, allow_vertical_guidance=True, allow_i2v_guidance=True)
     bindings = _read_json(bindings_file)
     if (set(bindings) != {"schema", "creative_package_sha256", "shots"}
@@ -399,7 +413,7 @@ def prepare_package_batch(*, package_file: Path, package_sha: str,
                 prompt = "mtai_dog, " + prompt
             request = {
                 "schema": REQUEST_SCHEMA, "creative_package_sha256": package_sha,
-                "keyframe_kit_digest": kit_digest, "source_output_profile": "video.vertical.v1",
+                "keyframe_kit_digest": kit_digest, "source_output_profile": source_profile,
                 "shot_id": shot_id, "order": order, "variant": variant, "seed": seed,
                 "prompt": prompt, "references": bindings["shots"][shot_id],
             }
@@ -439,6 +453,9 @@ def prepare_package_batch(*, package_file: Path, package_sha: str,
             "runner_jobs_sha256": _sha(runner_jobs),
             "creative_package_id": package["creative_package_id"],
             "creative_package_sha256": package_sha, "keyframe_kit_digest": kit_digest,
+            # 05. Bind geometry to the batch; legacy reports without this field
+            #     remain portrait-only in the existing collector.
+            "source_output_profile": source_profile,
             "variant": variant, "selected_shot": selected_shot, "shots": records,
             "production_authorized": False, "owner_approved": False, "gpu_post": 0,
         }
