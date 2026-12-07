@@ -11,11 +11,13 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from picotoopet_core.autonomous.goal_recovery import verified_owner_recovery
 from picotoopet_core.business.local_intelligence import LocalIntelligenceError
 from picotoopet_core.db.database import Database
 from picotoopet_core.domain.models import TaskRecord
 from picotoopet_core.domain.storypack import StoryPackV1
 from picotoopet_core.domain.storypack_scoped_goal import (
+    effective_storypack_binding,
     load_bound_dynamic_storypack,
     reverify_scoped_story_assets,
 )
@@ -245,6 +247,10 @@ def load_trusted_pet_creative_binding(
         raise TrustedPetCreativeBindingError("TRUSTED_STATE_FACTS_COMMITMENT_INVALID")
     # 01. A guidance input must match the exact Owner-confirmed digest.
     try:
+        verified_owner_recovery(
+            constraints, goal_id=snapshot["goal_id"], creative_job_id=job.creative_job_id,
+            source_set_digest=job.source_set_digest, objective_digest=job.objective_digest,
+        )
         research_guidance = recovered_research_guidance(constraints)
     except ValueError as error:
         raise TrustedPetCreativeBindingError("TRUSTED_RESEARCH_GUIDANCE_INVALID") from error
@@ -255,11 +261,12 @@ def load_trusted_pet_creative_binding(
     # A scoped dynamic story requires its own named policy; the old static
     # opt-in cannot approve or replace the authored motion.
     dynamic_pack = None
-    if "storypack_binding" in constraints:
-        try:
-            dynamic_pack = load_bound_dynamic_storypack(constraints["storypack_binding"])
-        except ValueError as error:
-            raise TrustedPetCreativeBindingError("TRUSTED_DYNAMIC_SCOPE_INVALID") from error
+    try:
+        scope = effective_storypack_binding(constraints)
+        if scope is not None:
+            dynamic_pack = load_bound_dynamic_storypack(scope)
+    except ValueError as error:
+        raise TrustedPetCreativeBindingError("TRUSTED_DYNAMIC_SCOPE_INVALID") from error
     expected_policy = DYNAMIC_PET_POLICY if dynamic_pack is not None else STATIC_PET_STORY_POLICY
     if story_policy != expected_policy:
         raise TrustedPetCreativeBindingError("TRUSTED_STORY_POLICY_NOT_SELECTED")
@@ -543,14 +550,14 @@ class CreativeIntelligenceCoordinator:
                     constraints = _json_row(
                         snapshot["constraints_json"], "TRUSTED_STATE_FACTS_GOAL_CONSTRAINTS_INVALID"
                     )
-                    if "storypack_binding" in constraints:
-                        try:
+                    try:
+                        scope = effective_storypack_binding(constraints)
+                        if scope is not None:
                             reverify_scoped_story_assets(
-                                self.database, self.store.paths.objects_dir,
-                                constraints["storypack_binding"],
+                                self.database, self.store.paths.objects_dir, scope,
                             )
-                        except ValueError as error:
-                            raise TrustedPetCreativeBindingError(str(error)) from error
+                    except ValueError as error:
+                        raise TrustedPetCreativeBindingError(str(error)) from error
                 trusted_pet = load_trusted_pet_creative_binding(self.database, job)
             except TrustedPetCreativeBindingError as error:
                 self.repository.transition_job(
@@ -774,7 +781,8 @@ class CreativeIntelligenceCoordinator:
                 )
             try:
                 reverify_scoped_story_assets(
-                    self.database, self.store.paths.objects_dir, constraints["storypack_binding"],
+                    self.database, self.store.paths.objects_dir,
+                    effective_storypack_binding(constraints),
                 )
             except ValueError as error:
                 return self._fail_closed_reused_stage(
@@ -788,6 +796,15 @@ class CreativeIntelligenceCoordinator:
                 "review_digest": trusted_pet.review_digest,
                 "facts_digest": trusted_pet.facts.facts_digest,
                 "reference_approval_required": True,
+                "render_authorized": False,
+            }
+        if trusted_pet is not None and trusted_pet.research_guidance is not None:
+            # Record the confirmed guidance identity, never a new factual claim.
+            previous["research_guidance_review.v1"] = {
+                "guidance_digest": trusted_pet.research_guidance.digest,
+                "commitment_id": trusted_pet.commitment_id,
+                "review_digest": trusted_pet.review_digest,
+                "authority": "CREATIVE_ADVICE_ONLY",
                 "render_authorized": False,
             }
         return self._finish_package(job.creative_job_id, source_set, previous, profile)

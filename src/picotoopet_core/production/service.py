@@ -135,7 +135,9 @@ class ProductionService:
                 raise ValueError("PRODUCTION_DYNAMIC_GOAL_LINEAGE_INVALID")
             return None
         constraints = json.loads(row["constraints_json"])
-        scope = constraints.get("storypack_binding")
+        from picotoopet_core.domain.storypack_scoped_goal import effective_storypack_binding
+
+        scope = effective_storypack_binding(constraints)
         if not isinstance(scope, dict):
             if marker is not None:
                 raise ValueError("PRODUCTION_DYNAMIC_GOAL_LINEAGE_INVALID")

@@ -13,6 +13,7 @@ from picotoopet_core.domain.models import TaskRecord
 from picotoopet_core.domain.storypack_scoped_goal import reverify_scoped_story_assets
 from picotoopet_core.worker.handlers import HandlerResult
 
+from .goal_recovery import original_goal_constraints
 from .human_pipeline import (
     GoalPipelineError,
     GoalStageRequest,
@@ -101,7 +102,12 @@ class GoalLocalCreativeCoordinator(_PriorResultReader):
             or not isinstance(findings_raw, list) or not findings_raw):
             raise GoalPipelineError("GOAL_CREATIVE_EVIDENCE_INSUFFICIENT")
 
-        owner_key = goal.constraints.get("owner_subject_key")
+        # Replay the original discovery/synthesis contract, not the later review supplement.
+        try:
+            original_constraints = original_goal_constraints(goal.constraints, goal_id=goal.goal_id)
+        except ValueError as error:
+            raise GoalPipelineError(str(error)) from error
+        owner_key = original_constraints.get("owner_subject_key")
         owner_statements: list[dict[str, object]] = []
         if owner_key is not None:
             # Never infer ownership from a product, a free-text prompt, or model output.
@@ -148,7 +154,7 @@ class GoalLocalCreativeCoordinator(_PriorResultReader):
                 raise GoalPipelineError("OWNER_SUBJECT_EVIDENCE_NOT_SYNTHESIZED")
 
         # Scoped Studio Goals cannot substitute a later owner packet or use web IDs.
-        story_binding = goal.constraints.get("storypack_binding")
+        story_binding = original_constraints.get("storypack_binding")
         if story_binding is not None:
             if (
                 not isinstance(story_binding, dict)

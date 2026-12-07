@@ -11,6 +11,7 @@ import re
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from picotoopet_core.autonomous.goal_recovery import verified_owner_recovery
 from picotoopet_core.autonomous.owner_subject_evidence import OwnerSubjectEvidencePacket
 from picotoopet_core.creative.director import parse_goal_directives
 from picotoopet_core.creative.dynamic_pet_story import build_dynamic_motion_proposal
@@ -225,6 +226,23 @@ def list_scoped_reviewed_packets(services, project_id: str, character_ref: str,
         "production_approval_granted": False,
         "can_queue": False,
     }
+
+
+def effective_storypack_binding(constraints: dict) -> dict | None:
+    """Read the original scope or a sealed, separately reviewed recovery supplement."""
+    recovery = verified_owner_recovery(constraints)
+    if recovery is None:
+        return constraints.get("storypack_binding")
+    binding = recovery.get("scoped_story_binding")
+    if binding is None:
+        return None
+    if (
+        not isinstance(binding, dict)
+        or binding.get("owner_subject_key") != constraints.get("owner_subject_key")
+        or load_bound_dynamic_storypack(binding) is None
+    ):
+        raise ValueError("OWNER_SUBJECT_DYNAMIC_SCOPE_INVALID")
+    return binding
 
 
 def load_bound_dynamic_storypack(binding: dict) -> StoryPackV1 | None:

@@ -949,6 +949,8 @@ def _verify_dynamic_creative_and_production_gate(
         "story_policy_opt_in": "dynamic-pet-feeding-v1.0.0",
         "confirmed_motion_digest": motion["motion_digest"],
     }
+    if proposal.research_guidance is not None:
+        body["confirmed_guidance_digest"] = proposal.research_guidance.digest
     before = db.scalar("SELECT COUNT(*) FROM canonical_evidence")
     for patch in (
         {"story_policy_opt_in": "static-pet-story-v1.0.0"},
@@ -988,6 +990,8 @@ def _verify_dynamic_creative_and_production_gate(
             if model_declares_human:
                 header["needs_human"] = True
             assert context["trusted_dynamic_story"]["motion"]["motion_digest"] == motion["motion_digest"]
+            if proposal.research_guidance is not None:
+                assert context["reviewed_research_guidance"] == proposal.research_guidance.model_context()
             if kind == "idea_ranking.v1":
                 return {**header, "ideas": [
                     {
@@ -1034,6 +1038,9 @@ def _verify_dynamic_creative_and_production_gate(
     assert package.quality_outcome.value == "PASS"
     assert stages["dynamic_story_review.v1"]["motion_digest"] == motion["motion_digest"]
     assert stages["dynamic_story_review.v1"]["render_authorized"] is False
+    if proposal.research_guidance is not None:
+        assert stages["research_guidance_review.v1"]["guidance_digest"] == proposal.research_guidance.digest
+        assert stages["research_guidance_review.v1"]["render_authorized"] is False
     assert len(stages["keyframe_kit.v1"]["keyframes"]) == 3
     assert stages["creative_brief.v1"]["output_profile_id"] == (
         "video.vertical.v1" if portrait else "video.landscape.v1"
@@ -1228,3 +1235,92 @@ def test_reviewed_packets_are_scoped_reusable_and_recomputed(studio, scoped_stor
     assert denied.status_code == 409
     assert db.scalar("SELECT COUNT(*) FROM autonomous_goals") == 0
     assert _counts(studio) == before
+
+
+def test_legacy_dynamic_recovery_preserves_frozen_job_and_uses_guidance(studio, scoped_story):
+    """Original unscoped Goal -> frozen Job -> recovery -> existing dynamic worker."""
+    from picotoopet_core.autonomous.goal_service import HumanGoalService
+    from picotoopet_core.autonomous.owner_structured_review import (
+        OwnerStructuredReviewService, OwnerSubjectRecoveryRequest,
+    )
+    from picotoopet_core.creative.source import CreativeSourceFinding, NormalizedCreativeSourceSet
+    from picotoopet_core.creative.state_spine import canonical_sha256
+    from picotoopet_core.domain.storypack_scoped_goal import (
+        ScopedStoryGoalRequest, effective_storypack_binding, prepare_scoped_story_goal,
+    )
+    from picotoopet_core.security.owner_principal import OwnerPrincipal
+
+    services = studio.app.state.services
+    db = services.database
+    scoped_story["storypack"]["dynamic_motion"] = dynamic_dinner_pack()["dynamic_motion"]
+    preview = studio.post(ROUTE, json=scoped_story["storypack"])
+    assert preview.status_code == 200, preview.text
+    scoped_story["confirmed_subject_sha256"] = preview.json()["owner_review_subject"]["subject_sha256"]
+    scoped_request = ScopedStoryGoalRequest.model_validate(scoped_story)
+    proposal, expected_binding = prepare_scoped_story_goal(scoped_request, services)
+
+    # 01. Reproduce a legacy Goal with the intended story, but no subject binding.
+    goal_service = HumanGoalService(services.autonomous_goals, services.workflows)
+    original_request = HumanGoalRequest(
+        goal_type="video.creative", objective=proposal["objective"],
+        depth="standard", local_video_preferred=True,
+    )
+    goal = goal_service.create(original_request, idempotency_key="legacy-dynamic-recovery")
+    original_constraints = dict(goal.constraints)
+
+    # 02. Use the existing Creative service to freeze a synthetic prior source result.
+    evidence = expected_binding["owner_evidence"][0]["evidence_id"]
+    finding = {"rank": 1, "analysis": "Fixture only", "claim_status": "unverified_inference",
+               "evidence_ids": [evidence]}
+    source = NormalizedCreativeSourceSet(
+        project_key=f"goal-{goal.goal_id}", result_package_ids=[], result_digests=[],
+        findings=[CreativeSourceFinding(
+            source_finding_ref="legacy:fixture:1", result_package_id="legacy-fixture",
+            result_digest="a" * 64, work_package_id=f"goal:{goal.goal_id}", finding_rank=1,
+            finding_digest=canonical_sha256(finding), finding=finding, evidence_ids=[evidence],
+        )],
+        evidence_ids=[evidence], source_set_digest="b" * 64,
+    )
+    job = services.creative.create_goal_job(
+        goal_id=goal.goal_id, source_set=source,
+        discovery_result_hash="a" * 64, synthesis_result_hash="c" * 64,
+        creative_objective=goal.objective, creative_profile="creative.content_plan.v2",
+    )
+    frozen = services.creative_source.load_persisted_source_set(job.creative_job_id)
+    principal = OwnerPrincipal(
+        actor_id="fixture-owner", credential_id="fixture-credential",
+        subject_keys=("pet:maotai",), permissions=("owner_facts.review",), registry_revision=1,
+    )
+    request = OwnerSubjectRecoveryRequest(
+        creative_job_id=job.creative_job_id, subject_key="pet:maotai",
+        source_set_digest=job.source_set_digest, objective_digest=job.objective_digest,
+        constraints_digest=canonical_sha256(original_constraints),
+        scoped_story=scoped_request,
+        research_guidance={
+            "rules": [{
+                "rule_id": "synthetic-reaction", "category": "reaction",
+                "guidance": "Prefer an understated reaction where the reviewed action allows it.",
+                "source_artifact_sha256": "d" * 64,
+            }]
+        },
+    )
+    review = OwnerStructuredReviewService(db)
+    receipt = review.recover_subject(goal.goal_id, request, principal, services=services)
+    assert review.recover_subject(goal.goal_id, request, principal, services=services) == receipt
+
+    # 03. Original Goal creation replay is unchanged; no new source, Job or task.
+    assert goal_service.create(
+        original_request, idempotency_key="legacy-dynamic-recovery"
+    ).goal_id == goal.goal_id
+    current = services.autonomous_goals.get(goal.goal_id)
+    assert "storypack_binding" not in current.constraints
+    assert effective_storypack_binding(current.constraints) == expected_binding
+    assert services.creative_source.load_persisted_source_set(job.creative_job_id) == frozen
+    assert db.scalar(
+        "SELECT COUNT(*) FROM tasks WHERE resource_tag=?", (f"creative:{job.creative_job_id}",)
+    ) == 0
+
+    # 04. Exercise the real Owner commit, model adapter, package and production reference gate.
+    _verify_dynamic_creative_and_production_gate(
+        studio, {"goal_id": goal.goal_id}, expected_binding, job, frozen,
+    )

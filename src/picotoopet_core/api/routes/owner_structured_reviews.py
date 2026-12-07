@@ -50,7 +50,9 @@ def recover_owner_subject(
 ) -> OwnerSubjectRecoveryResult:
     """Bind an unstarted legacy Goal; this is not an approval or scheduling endpoint."""
     try:
-        return _service(request).recover_subject(goal_id, payload, principal)
+        return _service(request).recover_subject(
+            goal_id, payload, principal, services=request.app.state.services,
+        )
     except OwnerStructuredReviewError as error:
         _raise_review_error(error)
 

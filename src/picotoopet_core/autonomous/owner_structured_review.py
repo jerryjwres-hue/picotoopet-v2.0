@@ -21,7 +21,13 @@ from picotoopet_core.creative.director import parse_goal_directives
 from picotoopet_core.creative.dynamic_pet_story import (
     DYNAMIC_PET_POLICY, build_dynamic_motion_proposal,
 )
-from picotoopet_core.domain.storypack_scoped_goal import load_bound_dynamic_storypack
+from picotoopet_core.domain.storypack_scoped_goal import (
+    ScopedStoryGoalRequest,
+    effective_storypack_binding,
+    load_bound_dynamic_storypack,
+    prepare_scoped_story_goal,
+)
+from picotoopet_core.autonomous.goal_recovery import verified_owner_recovery
 from picotoopet_core.creative.research_guidance import (
     ResearchGuidanceV1,
     recovered_research_guidance,
@@ -297,6 +303,9 @@ class OwnerSubjectRecoveryRequest(_Strict):
     research_guidance: ResearchGuidanceV1 | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    scoped_story: ScopedStoryGoalRequest | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 class OwnerSubjectRecoveryResult(_Strict):
@@ -319,6 +328,8 @@ class OwnerStructuredReviewService:
         goal_id: str,
         request: OwnerSubjectRecoveryRequest,
         principal: OwnerPrincipal,
+        *,
+        services: Any = None,
     ) -> OwnerSubjectRecoveryResult:
         """Recover only an unstarted, explicitly selected local pet Goal.
 
@@ -333,15 +344,6 @@ class OwnerStructuredReviewService:
             "registry_revision": principal.registry_revision,
             **request.model_dump(mode="json"),
         }
-        recovery_digest = canonical_sha256(recovery)
-        result = OwnerSubjectRecoveryResult(
-            goal_id=goal_id,
-            creative_job_id=request.creative_job_id,
-            subject_key=request.subject_key,
-            recovery_digest=recovery_digest,
-        )
-        recovery["recovery_digest"] = recovery_digest
-
         # 01. Acquire the same write lock used by queue and Owner commitments.
         with self.database.transaction() as connection:
             row = connection.execute(
@@ -386,12 +388,43 @@ class OwnerStructuredReviewService:
             ):
                 raise OwnerStructuredReviewError(409, "OWNER_REVIEW_GOAL_SOURCE_INVALID")
 
-            # 02. Never overwrite an existing or already scoped StoryPack binding.
-            if "owner_subject_key" in constraints:
+            # 02. Validate the optional dynamic supplement using existing managed
+            # asset and claim checks; never accept a caller-supplied trusted binding.
+            if request.scoped_story is not None:
+                directives = parse_goal_directives(row["objective"])
                 if (
-                    constraints["owner_subject_key"] == request.subject_key
-                    and constraints.get("owner_subject_recovery") == recovery
+                    services is None or services.database is not self.database
+                    or request.scoped_story.owner_subject_key != request.subject_key
+                    or request.scoped_story.storypack.dynamic_motion is None
+                    or directives.shot_count != 3 or directives.shot_seconds != 4
+                    or directives.text_to_video_only
                 ):
+                    raise OwnerStructuredReviewError(409, "OWNER_SUBJECT_DYNAMIC_SCOPE_CONFLICT")
+                try:
+                    _, binding = prepare_scoped_story_goal(request.scoped_story, services)
+                except ValueError as error:
+                    raise OwnerStructuredReviewError(
+                        409, "OWNER_SUBJECT_DYNAMIC_SCOPE_INVALID"
+                    ) from error
+                recovery["scoped_story_binding"] = binding
+            recovery_digest = canonical_sha256(recovery)
+            result = OwnerSubjectRecoveryResult(
+                goal_id=goal_id, creative_job_id=request.creative_job_id,
+                subject_key=request.subject_key, recovery_digest=recovery_digest,
+            )
+            recovery["recovery_digest"] = recovery_digest
+
+            # 03. Never overwrite an existing or already scoped StoryPack binding.
+            if "owner_subject_key" in constraints:
+                try:
+                    prior = verified_owner_recovery(
+                        constraints, goal_id=goal_id, creative_job_id=request.creative_job_id,
+                        source_set_digest=request.source_set_digest,
+                        objective_digest=request.objective_digest,
+                    )
+                except ValueError as error:
+                    raise OwnerStructuredReviewError(409, "OWNER_SUBJECT_RECOVERY_INVALID") from error
+                if constraints["owner_subject_key"] == request.subject_key and prior == recovery:
                     return result
                 raise OwnerStructuredReviewError(409, "OWNER_SUBJECT_ALREADY_BOUND")
             if (
@@ -1055,18 +1088,23 @@ class OwnerStructuredReviewService:
             raise OwnerStructuredReviewError(409, "OWNER_REVIEW_GOAL_SOURCE_INVALID")
 
         try:
+            verified_owner_recovery(
+                constraints, goal_id=row["goal_id"], creative_job_id=row["creative_job_id"],
+                source_set_digest=row["source_set_digest"], objective_digest=row["objective_digest"],
+            )
             research_guidance = recovered_research_guidance(constraints)
         except ValueError as error:
             raise OwnerStructuredReviewError(409, "OWNER_REVIEW_GUIDANCE_INVALID") from error
 
         dynamic_motion_proposal = None
-        if "storypack_binding" in constraints:
-            try:
-                bound_pack = load_bound_dynamic_storypack(constraints["storypack_binding"])
+        try:
+            scope = effective_storypack_binding(constraints)
+            if scope is not None:
+                bound_pack = load_bound_dynamic_storypack(scope)
                 if bound_pack is not None:
                     dynamic_motion_proposal = build_dynamic_motion_proposal(bound_pack)
-            except ValueError as error:
-                raise OwnerStructuredReviewError(409, "OWNER_REVIEW_DYNAMIC_SCOPE_INVALID") from error
+        except ValueError as error:
+            raise OwnerStructuredReviewError(409, "OWNER_REVIEW_DYNAMIC_SCOPE_INVALID") from error
 
         subject_rows = self.database.fetchall(
             "SELECT * FROM canonical_evidence WHERE subject_key=? ORDER BY evidence_id LIMIT 5001",

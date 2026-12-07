@@ -6,6 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from picotoopet_core.autonomous.goal_recovery import verified_owner_recovery
+
 from .state_spine import canonical_sha256
 
 
@@ -55,18 +57,6 @@ class ResearchGuidanceV1(BaseModel):
 
 def recovered_research_guidance(constraints: dict[str, Any]) -> ResearchGuidanceV1 | None:
     """Read the exact sealed pre-execution recovery input without changing source lineage."""
-    record = constraints.get("owner_subject_recovery")
-    if record is None:
-        return None
-    if not isinstance(record, dict):
-        raise ValueError("RESEARCH_GUIDANCE_RECOVERY_INVALID")
-    raw = record.get("research_guidance")
-    if raw is None:
-        return None
-    if (
-        record.get("schema") != "owner_subject_recovery.v1"
-        or record.get("subject_key") != constraints.get("owner_subject_key")
-        or record.get("recovery_digest") != canonical_sha256(record, "recovery_digest")
-    ):
-        raise ValueError("RESEARCH_GUIDANCE_RECOVERY_INVALID")
-    return ResearchGuidanceV1.model_validate(raw)
+    record = verified_owner_recovery(constraints)
+    raw = record.get("research_guidance") if record is not None else None
+    return ResearchGuidanceV1.model_validate(raw) if raw is not None else None
