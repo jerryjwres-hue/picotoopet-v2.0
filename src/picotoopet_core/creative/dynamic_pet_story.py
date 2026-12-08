@@ -247,7 +247,8 @@ def bind_dynamic_bible_proposal(
     ]
     return DynamicPetOnlyVideoBibleDraft(
         subject=subject,
-        scenes=[scene],
+        # Accept the original short SceneSpec at the pure preview boundary as well.
+        scenes=[CompiledSceneSpec.model_validate(scene.model_dump(mode="json"))],
         camera_rules=CameraRules(
             screen_direction=motion.screen_direction,
             allowed_movements=[CameraMovement.STATIC],
