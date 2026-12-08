@@ -37,6 +37,29 @@ STYLE_PILOT_STRENGTHS = {9000: 0.0, 9001: 0.35}
 
 # 02. One independent character design candidate, no frozen story/scene.
 CHARACTER_REQUEST_SCHEMA = "picotoo.flux-character-master-request.v1"
+STYLE_FIRST_REQUEST_SCHEMA = "picotoo.flux-style-first-character-request.v1"
+# 01. Pin the exact selected private research frame, not an arbitrary
+#     image mislabeled as style (especially not the old synthetic MASTER).
+STYLE_FIRST_REFERENCE_SHA256 = "1dc1f01b70fbd7adf6d93f3e3af014b6de80989dd205c460249ba089090d8b56"
+STYLE_FIRST_PROMPT = (
+    "Create a NEW original adult Alaskan malamute character design from scratch. "
+    "Use the sole image only as a visual-language reference, not as a character to copy. "
+    "A compact, sturdy, round-bodied adult malamute with a broad plush chest, thick "
+    "short-looking legs, very wide soft paws, a broad rounded muzzle, full cheeks, "
+    "small triangular upright ears, and a naturally curled bushy tail. "
+    "Distinct black upper coat, cream eyebrow spots, pale cream cheek patches, white "
+    "muzzle and chest and white lower legs, amber eyes, a visibly two-tone pink-and-black "
+    "nose with a substantial bright pink patch on the nose's right half, "
+    "and a plain light green triangular neck scarf. "
+    "Design coherent soft sculpted fur clumps, a rounded silhouette, subtle expressive "
+    "eyelids and a mildly skeptical comic side glance. Warm, appealing, stylized 3D "
+    "animated short-film art direction, natural four-legged canine anatomy, tactile "
+    "soft fur volumes, broad soft lighting, subtle depth and simplified surfaces. "
+    "One dog, three-quarter full body, all four paws, both ears and tail in frame, "
+    "generous margins, plain warm neutral studio background. No furniture, bowl, "
+    "food, lettering, logo, additional animals, photorealistic fur detail or felt doll. "
+    "Do not reproduce the reference dog's individual markings or exact character design."
+)
 CHARACTER_BATCH_SCHEMA = "picotoo.flux-character-master-batch.v1"
 CHARACTER_HANDOFF_SCHEMA = "picotoo.flux-character-master-handoff.v1"
 CHARACTER_STRENGTH = 0.35
@@ -154,19 +177,21 @@ def prepare(
     if not isinstance(spec, dict):
         raise _bad("REQUEST_SCHEMA_INVALID")
     character_sha = _sha(request_raw) if character_only else None
+    style_first = character_only and spec.get("schema") == STYLE_FIRST_REQUEST_SCHEMA
     if character_only:
         # 01. Closed request schema: no caller prompt, scene, package, or graph.
         source_note = spec.get("target_reference_source")
         if (
             pilot_strength is not None
             or set(spec) != {"schema", "references", "target_reference_source"}
-            or spec["schema"] != CHARACTER_REQUEST_SCHEMA
+            or spec["schema"] not in (CHARACTER_REQUEST_SCHEMA, STYLE_FIRST_REQUEST_SCHEMA)
             or not isinstance(source_note, str) or not 1 <= len(source_note.strip()) <= 500
             or any(ord(ch) < 32 for ch in source_note)
         ):
             raise _bad("CHARACTER_MASTER_REQUEST_INVALID")
         spec = {**spec, "shot_id": "CHARACTER_MASTER", "seed": CHARACTER_SEED,
-                "prompt": CHARACTER_PROMPT, "source_output_profile": "character.master.v1"}
+                "prompt": STYLE_FIRST_PROMPT if style_first else CHARACTER_PROMPT,
+                "source_output_profile": "character.style-first.v1" if style_first else "character.master.v1"}
     elif spec.get("schema") != REQUEST_SCHEMA:
         raise _bad("REQUEST_SCHEMA_INVALID")
     # 02. Core packages, legacy StoryPacks and independent character designs
@@ -228,17 +253,17 @@ def prepare(
         )
     ]
     references = spec.get("references")
-    if not isinstance(references, list) or not 2 <= len(references) <= 4:
+    if not isinstance(references, list) or not (1 if style_first else 2) <= len(references) <= 4:
         raise _bad("REFERENCE_COUNT_INVALID")
-    if character_only and len(references) != 2:
+    if character_only and len(references) != (1 if style_first else 2):
         raise _bad("REFERENCE_COUNT_INVALID")
     if pilot_strength is not None and (
         len(references) < 3 or not isinstance(references[-1], dict)
         or references[-1].get("role") != "style_reference"
     ):
         raise _bad("STYLE_PILOT_REFERENCE_REQUIRED")
-    expected_roles = ("character_master", "style_reference") if character_only else (
-        "character_master", "scene_master"
+    expected_roles = ("style_reference",) if style_first else (
+        ("character_master", "style_reference") if character_only else ("character_master", "scene_master")
     )
     observed: list[dict] = []
     legacy_refs: list[str] = []
@@ -261,7 +286,9 @@ def prepare(
         data = _read_regular(path)
         if _sha(data) != expected_sha:
             raise _bad("REFERENCE_SHA_MISMATCH")
-        if index == 0 and expected_sha != C8B_MASTER_SHA256:
+        if style_first and expected_sha != STYLE_FIRST_REFERENCE_SHA256:
+            raise _bad("STYLE_FIRST_REFERENCE_MISMATCH")
+        if not style_first and index == 0 and expected_sha != C8B_MASTER_SHA256:
             raise _bad("NOT_APPROVED_C8B_IDENTITY_SOURCE")
         # B1 full SHA has not been independently attested in this repo.
         # Only the selected local bytes are checked; Core identity/approval
@@ -307,14 +334,24 @@ def prepare(
         "refs": legacy_refs,
         "seeds": [seed],
         "prompt": prompt,
-        "lora": {"name": lora_file.name, "strength": strength},
+        # 03. Omit the job field entirely, rather than using strength zero.
+        **({} if style_first else {"lora": {"name": lora_file.name, "strength": strength}}),
         "w": width,
         "h": height,
     }
     node_refs = ["PTV2_" + Path(item).name for item in legacy_refs]
     graph = module.build(job, seed, node_refs)
-    if (not isinstance(graph, dict) or graph.get("6", {}).get("class_type") != "LoraLoaderModelOnly"
-        or graph["6"]["inputs"].get("strength_model") != strength
+    if (not isinstance(graph, dict)
+        or (style_first and (
+            any("lora" in str(node.get("class_type", "")).lower() for node in graph.values())
+            or graph.get("24", {}).get("inputs", {}).get("model") != ["1", 0]
+            or [node.get("inputs", {}).get("image") for node in graph.values()
+                if node.get("class_type") == "LoadImage"] != node_refs
+        ))
+        or (not style_first and (
+            graph.get("6", {}).get("class_type") != "LoraLoaderModelOnly"
+            or graph["6"]["inputs"].get("strength_model") != strength
+        ))
         or graph["4"]["inputs"].get("text") != prompt
         or graph["20"]["inputs"].get("width") != width
         or graph["20"]["inputs"].get("height") != height
@@ -359,16 +396,17 @@ def prepare(
         "draft_still_profile": draft_profile,
         "source_profile_conversion_performed": False,
         "target_geometry_verified": False,
-        "character_master_sha256": C8B_MASTER_SHA256,
-        **({"style_reference_sha256": observed[1]["sha256"]}
+        **({"style_first": True, "character_master_sha256": None}
+           if style_first else {"character_master_sha256": C8B_MASTER_SHA256}),
+        **({"style_reference_sha256": observed[0 if style_first else 1]["sha256"]}
            if character_only else {
                "scene_source_sha256": observed[1]["sha256"],
                "scene_local_bytes_verified": True,
                "scene_core_artifact_binding_verified": False,
                "scene_owner_approval_verified": False,
            }),
-        "lora_v2_sha256": LORA_V2_SHA256,
-        "lora_strength": strength,
+        "lora_v2_sha256": None if style_first else LORA_V2_SHA256,
+        "lora_strength": None if style_first else strength,
         **({"style_pilot": True} if pilot_strength is not None else {}),
         "references": observed,
         "shot_id": shot_id,
@@ -741,6 +779,7 @@ def prepare_character_batch(*, request_file: Path, runner_file: Path,
         batch = {
             "schema": CHARACTER_BATCH_SCHEMA,
             "character_pilot": True,
+            **({"style_first": True} if proof.get("style_first") is True else {}),
             "character_request_sha256": proof["character_request_sha256"],
             "runner_output_directory": runner_out,
             "runner_jobs_sha256": _sha(jobs_raw),

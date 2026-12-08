@@ -177,16 +177,29 @@ def stage_inputs(*, batch_dir: Path, runner: Path, stage: Path, comfy_input: Pat
         if batch.get("character_pilot") is True:
             # 06b. A character-only draft has two named references and no
             #      inherited production package, scene, or arbitrary prompt.
+            style_first = batch.get("style_first") is True
             if (
                 batch.get("schema") != bridge.CHARACTER_BATCH_SCHEMA
                 or len(batch["shots"]) != 1
                 or proof.get("schema") != bridge.CHARACTER_HANDOFF_SCHEMA
                 or proof.get("character_request_sha256") != batch["character_request_sha256"]
-                or [entry["role"] for entry in proof["references"]] != ["character_master", "style_reference"]
-                or job.get("prompt") != bridge.CHARACTER_PROMPT
+                or (proof.get("style_first") is True) != style_first
+                or [entry["role"] for entry in proof["references"]] != (
+                    ["style_reference"] if style_first else ["character_master", "style_reference"])
+                or job.get("prompt") != (bridge.STYLE_FIRST_PROMPT if style_first else bridge.CHARACTER_PROMPT)
                 or job.get("seeds") != [bridge.CHARACTER_SEED]
-                or job.get("lora") != {"name": "maotai_lora_v2.safetensors", "strength": bridge.CHARACTER_STRENGTH}
-                or graph.get("6", {}).get("inputs", {}).get("strength_model") != bridge.CHARACTER_STRENGTH
+                or (style_first and (
+                    "lora" in job
+                    or proof.get("character_master_sha256") is not None
+                    or proof.get("lora_v2_sha256") is not None
+                    or proof["references"][0]["sha256"] != bridge.STYLE_FIRST_REFERENCE_SHA256
+                    or any("lora" in str(node.get("class_type", "")).lower() for node in graph.values())
+                    or graph.get("24", {}).get("inputs", {}).get("model") != ["1", 0]
+                ))
+                or (not style_first and (
+                    job.get("lora") != {"name": "maotai_lora_v2.safetensors", "strength": bridge.CHARACTER_STRENGTH}
+                    or graph.get("6", {}).get("inputs", {}).get("strength_model") != bridge.CHARACTER_STRENGTH
+                ))
             ):
                 raise ValueError("FLUX_DRAFT_CHARACTER_SCOPE_MISMATCH")
         for entry in proof["references"]:
@@ -245,6 +258,7 @@ def collect_character_batch(batch_dir: Path, output_root: Path, batch: dict) -> 
         raise ValueError("FLUX_DRAFT_CHARACTER_EMBEDDED_GRAPH_MISMATCH")
     return {
         "schema": "picotoo.flux-character-master-result.v1",
+        **({"style_first": True} if batch.get("style_first") is True else {}),
         "character_request_sha256": batch["character_request_sha256"],
         "batch_manifest_sha256": _hash(batch_dir / "batch_manifest.json"),
         "output_relative_path": (Path(batch["runner_output_directory"]) / path).as_posix(),

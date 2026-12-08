@@ -24,13 +24,15 @@ def build(job, seed, ref_names):
     #     prompt/seed/model/LoadImage/SaveImage values without GPU.
     g = {
         "4": {"class_type": "CLIPTextEncode", "inputs": {"text": job["prompt"]}},
-        "6": {"class_type": "LoraLoaderModelOnly", "inputs": {
-            "strength_model": job["lora"]["strength"]}},
+        "24": {"class_type": "CFGGuider", "inputs": {"model": ["6" if job.get("lora") else "1", 0]}},
         "20": {"class_type": "EmptyFlux2LatentImage", "inputs": {"width": job["w"], "height": job["h"]}},
         "21": {"class_type": "Flux2Scheduler", "inputs": {"width": job["w"], "height": job["h"], "steps": 4}},
         "23": {"class_type": "RandomNoise", "inputs": {"noise_seed": seed}},
         "27": {"class_type": "SaveImage", "inputs": {"filename_prefix": "PTV2_" + job["id"]}},
     }
+    if job.get("lora"):
+        g["6"] = {"class_type": "LoraLoaderModelOnly", "inputs": {
+            "strength_model": job["lora"]["strength"]}}
     for i, name in enumerate(ref_names):
         g[str(100+10*i)] = {"class_type": "LoadImage", "inputs": {"image": name}}
     return g
@@ -533,6 +535,58 @@ class ExistingFluxBoardHandoffTests(unittest.TestCase):
         self.request.write_text(json.dumps(request), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "CHARACTER_MASTER_REQUEST_INVALID"):
             prepare(self.root / "bad-prompt")
+
+    def test_style_first_omits_old_master_and_lora_entirely(self):
+        # 01. Same pinned-builder seam; one selected visual reference only.
+        from run_existing_flux_board_batch import stage_inputs, collect_character_batch
+        from prepare_local_keyframe_batch import canonical_bytes
+        from test_collect_local_keyframe_outputs import png
+        import struct
+        import zlib
+        style = self.root / "refs" / "style_first.png"
+        style.write_bytes(b"synthetic selected style frame")
+        digest = _sha(style.read_bytes())
+        request = {"schema": module.STYLE_FIRST_REQUEST_SCHEMA,
+                   "references": [{"role": "style_reference", "relative_path": "refs/style_first.png",
+                                   "sha256": digest}],
+                   "target_reference_source": "synthetic style source"}
+        self.request.write_text(json.dumps(request), encoding="utf-8")
+        preview = self.root / "style-first-preview"
+        with patch.object(module, "STYLE_FIRST_REFERENCE_SHA256", digest):
+            batch = module.prepare_character_batch(request_file=self.request, runner_file=self.runner,
+                                                    lora_file=self.lora, output_dir=preview)
+            folder = preview / "character"
+            graph = json.loads((folder / "flux_board_candidate_api_graph.json").read_bytes())
+            handoff = json.loads((folder / "flux_board_handoff_manifest.json").read_bytes())
+            job = json.loads((preview / "flux_board_jobs.json").read_bytes())["jobs"][0]
+            self.assertTrue(batch["style_first"])
+            self.assertNotIn("lora", job)
+            self.assertNotIn("6", graph)
+            self.assertEqual(graph["24"]["inputs"]["model"], ["1", 0])
+            self.assertEqual(graph["4"]["inputs"]["text"], module.STYLE_FIRST_PROMPT)
+            self.assertEqual(graph["100"]["inputs"]["image"], "PTV2_style_first.png")
+            self.assertNotIn("110", graph)
+            self.assertIsNone(handoff["character_master_sha256"])
+            self.assertIsNone(handoff["lora_v2_sha256"])
+            stage, inputs, out = (self.root / name for name in ("sf-stage", "sf-inputs", "sf-out"))
+            for directory in (stage, inputs, out):
+                directory.mkdir()
+            stage_inputs(batch_dir=preview, runner=self.runner, stage=stage, comfy_input=inputs)
+            # 02. Exact embedded graph verification still applies.
+            meta = b"prompt\x00" + canonical_bytes(graph)
+            chunk = (struct.pack(">I", len(meta)) + b"tEXt" + meta
+                     + struct.pack(">I", zlib.crc32(b"tEXt" + meta) & 0xffffffff))
+            plain = png(832, 480)
+            (out / batch["shots"][0]["runner_output_filename"]).write_bytes(plain[:-12] + chunk + plain[-12:])
+            receipt = collect_character_batch(preview, out, batch)
+            self.assertTrue(receipt["style_first"])
+            self.assertFalse(receipt["reference_approved"])
+            # 03. Old MASTER cannot be mislabeled as a style reference.
+            request["references"][0] = {**self.value["references"][0], "role": "style_reference"}
+            self.request.write_text(json.dumps(request), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "STYLE_FIRST_REFERENCE_MISMATCH"):
+                module.prepare_character_batch(request_file=self.request, runner_file=self.runner,
+                                                lora_file=self.lora, output_dir=self.root / "bad-style-first")
 
     def test_landscape_frozen_kit_prepares_and_collects_exact_draft_geometry(self):
         # 01. Use the existing signed-package reader and draft-only boundary.

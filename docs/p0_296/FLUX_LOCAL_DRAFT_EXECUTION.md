@@ -141,3 +141,24 @@ The existing GPU lock, HOLD, idle Journal, port checks and durable marker
 are unchanged. Result schema and filename character-master-result.json
 are independent of E01; no automatic import into approval. One image only;
 no repeat, scene design, video production, install or model download.
+
+
+## Style-first character design (after the legacy-conditioned attempts)
+
+Use the same character-only commands with a NEW request schema
+`picotoo.flux-style-first-character-request.v1` and exactly ONE reference
+of role `style_reference`: the already measured
+V03_F01498_body_profile.png (SHA256
+`1dc1f01b70fbd7adf6d93f3e3af014b6de80989dd205c460249ba089090d8b56`).
+Retain the private source note. The original identity MASTER is not a
+reference. The fixed style-first prompt describes original Maotai identity
+facts and proportions in text, with a neutral backdrop. No old story.
+The existing --lora argument still identifies and verifies the installed
+legacy file for compatibility; the new jobs JSON omits the lora field,
+and the actual graph must contain no LoRA node and connect CFGGuider
+directly to the base UNET. This is not a zero-strength LoRA.
+Prepare one candidate, report exact preview hash, obtain Owner consent,
+then execute once using the existing gated character-only runner.
+Retain all old results unchanged. Do not promote this candidate until
+visual style and identity are reviewed; subsequent identity correction
+is separate work.
