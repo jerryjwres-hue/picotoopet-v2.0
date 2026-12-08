@@ -467,6 +467,73 @@ class ExistingFluxBoardHandoffTests(unittest.TestCase):
             prepare("old-map-extra-style", 0, False)
         self.assertFalse((self.root / "old-map-extra-style").exists())
 
+    def test_independent_character_master_does_not_inherit_scene_or_approval(self):
+        # 01. Use the same synthetic builder and real PNG evidence reader.
+        from run_existing_flux_board_batch import stage_inputs, collect_character_batch
+        from collect_local_keyframe_outputs import collect_flux_batch
+        from prepare_local_keyframe_batch import canonical_bytes
+        from test_collect_local_keyframe_outputs import png
+        import struct
+        import zlib
+
+        style = self.root / "refs" / "character_style.png"
+        style.write_bytes(b"synthetic artistic reference")
+        refs = [self.value["references"][0], {
+            "role": "style_reference", "relative_path": "refs/character_style.png",
+            "sha256": _sha(style.read_bytes()),
+        }]
+        request = {"schema": module.CHARACTER_REQUEST_SCHEMA, "references": refs,
+                   "target_reference_source": "synthetic test frame"}
+        self.request.write_text(json.dumps(request), encoding="utf-8")
+        before = self.request.read_bytes()
+        batch_dir = self.root / "character-preview"
+
+        def prepare(out):
+            return module.prepare_character_batch(request_file=self.request, runner_file=self.runner,
+                                                  lora_file=self.lora, output_dir=out)
+
+        batch = prepare(batch_dir)
+        self.assertEqual(batch["schema"], module.CHARACTER_BATCH_SCHEMA)
+        self.assertNotIn("creative_package_sha256", batch)
+        self.assertEqual(self.request.read_bytes(), before)
+        folder = batch_dir / "character"
+        graph = json.loads((folder / "flux_board_candidate_api_graph.json").read_bytes())
+        self.assertEqual(graph["6"]["inputs"]["strength_model"], 0.35)
+        self.assertEqual(graph["4"]["inputs"]["text"], module.CHARACTER_PROMPT)
+        self.assertNotIn("mtai_dog", graph["4"]["inputs"]["text"])
+        self.assertEqual(graph["100"]["inputs"]["image"], "PTV2_synthetic_C8B.png")
+        self.assertEqual(graph["110"]["inputs"]["image"], "PTV2_character_style.png")
+        self.assertNotIn("120", graph)
+        stage, inputs, out = (self.root / name for name in ("stage-character", "inputs-character", "out-character"))
+        for directory in (stage, inputs, out):
+            directory.mkdir()
+        self.assertEqual(stage_inputs(batch_dir=batch_dir, runner=self.runner,
+                                     stage=stage, comfy_input=inputs), batch)
+        # 02. Check the same actual embedded graph binding used in S01.
+        for index, ref in enumerate(refs):
+            graph[str(100 + index * 10)]["is_changed"] = [ref["sha256"]]
+        meta = b"prompt\x00" + canonical_bytes(graph)
+        chunk = (struct.pack(">I", len(meta)) + b"tEXt" + meta
+                 + struct.pack(">I", zlib.crc32(b"tEXt" + meta) & 0xffffffff))
+        plain = png(832, 480)
+        output = out / batch["shots"][0]["runner_output_filename"]
+        output.write_bytes(plain[:-12] + chunk + plain[-12:])
+        receipt = collect_character_batch(batch_dir, out, batch)
+        self.assertEqual(receipt["schema"], "picotoo.flux-character-master-result.v1")
+        self.assertFalse(receipt["reference_approved"])
+        self.assertTrue(receipt["embedded_prompt_graph_verified"])
+        with self.assertRaises(ValueError):
+            collect_flux_batch(batch_dir, None, out)
+        # 03. Reject an attempted scene or arbitrary prompt in this mode.
+        request["references"] = [refs[0], self.value["references"][1]]
+        self.request.write_text(json.dumps(request), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "REFERENCE_ORDER_INVALID"):
+            prepare(self.root / "bad-character")
+        request["prompt"] = "unreviewed prompt"
+        self.request.write_text(json.dumps(request), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "CHARACTER_MASTER_REQUEST_INVALID"):
+            prepare(self.root / "bad-prompt")
+
     def test_landscape_frozen_kit_prepares_and_collects_exact_draft_geometry(self):
         # 01. Use the existing signed-package reader and draft-only boundary.
         #     Landscape is explicit source intent, never a portrait conversion.

@@ -108,3 +108,36 @@ E01 approval manifest. No automatic production import or style promotion.
 The new source scripts may be used side-by-side with the installed release;
 no Windows or Mac update is required for this limited pilot. Real inputs and
 actual runner support remain local verification requirements.
+
+
+## Independent character master candidate
+
+After the real S01 style comparison, do not sweep more LoRA weights. This
+bounded route makes one original character design with the same pinned FLUX
+runner, C8B identity reference and one existing private style reference.
+There is no A1 scene, prop, E01 package, old prompt or production approval.
+Weight 0.35 is the identity-preserving starting choice from the real pilot,
+not a validated style optimum. Geometry is 832x480 for a full-body view.
+
+Create an independent JSON request:
+
+```json
+{
+  "schema": "picotoo.flux-character-master-request.v1",
+  "references": [
+    {"role": "character_master", "relative_path": "<existing MASTER relative path>", "sha256": "<exact MASTER SHA>"},
+    {"role": "style_reference", "relative_path": "<existing SFP reference relative path>", "sha256": "<exact reference SHA>"}
+  ],
+  "target_reference_source": "V03_F01498_body_profile.png, 49.933s, private user-provided research"
+}
+```
+
+Use the existing exact runner and LoRA paths. Prepare with
+`prepare_existing_flux_board_shot.py --character-request <request> --runner <runner> --lora <lora> --output-dir <fresh CPU preview directory>`.
+Inspect the exact graph and prompt; record batch_manifest.json SHA256.
+Only with explicit Owner consent, execute
+`run_existing_flux_board_batch.py --character-request <request> --runner <runner> --lora <lora> --run-dir <fresh run directory> --pilot-batch-sha256 <CPU preview SHA> --execute`.
+The existing GPU lock, HOLD, idle Journal, port checks and durable marker
+are unchanged. Result schema and filename character-master-result.json
+are independent of E01; no automatic import into approval. One image only;
+no repeat, scene design, video production, install or model download.

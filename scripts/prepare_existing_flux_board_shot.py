@@ -35,6 +35,31 @@ MANIFEST_SCHEMA = "picotoo.existing-flux-board-handoff.v1"
 STYLE_PILOT_MAP = "picotoo.flux-style-pilot-reference-map.v1"
 STYLE_PILOT_STRENGTHS = {9000: 0.0, 9001: 0.35}
 
+# 02. One independent character design candidate, no frozen story/scene.
+CHARACTER_REQUEST_SCHEMA = "picotoo.flux-character-master-request.v1"
+CHARACTER_BATCH_SCHEMA = "picotoo.flux-character-master-batch.v1"
+CHARACTER_HANDOFF_SCHEMA = "picotoo.flux-character-master-handoff.v1"
+CHARACTER_STRENGTH = 0.35
+CHARACTER_SEED = 6486021636106108353
+CHARACTER_PROMPT = (
+    "Design an original stylized 3D animated Maotai character master, one adult "
+    "Alaskan malamute only, three-quarter standing full body, all four paws visible, "
+    "tail and ears entirely within frame, clean readable silhouette, generous margin. "
+    "First reference supplies identity ONLY: preserve the exact black, cream and white "
+    "facial markings, nose pigmentation, distinctive coat markings and green neck scarf; "
+    "do not preserve its former rendering style or slim proportions. "
+    "Second reference supplies general artistic treatment ONLY, not its character, "
+    "markings, pose or environment. Redesign the anatomy as a broad, compact, sturdy "
+    "malamute: fuller cheeks and chest, broad soft muzzle, thick short-looking limbs, "
+    "wide rounded paws, natural canine anatomy, plush coherent layered fur masses "
+    "rather than excessively sharp individual strands. Expressive relaxed eyelids, "
+    "subtle eyebrow attitude and curious understated comic personality. "
+    "Original high-end stylized animated-film sculpture and soft warm studio lighting, "
+    "gentle shadows, simple neutral matte backdrop, no furniture, food, bowl, room, "
+    "extra animals, lettering or logo. Not a felt doll, not photorealistic, not a "
+    "fox or shiba, no oversized cartoon head, no human anatomy."
+)
+
 # 01. Source profile selects a closed draft geometry, not arbitrary dimensions.
 CORE_DRAFT_PROFILES = {
     "video.vertical.v1": ("flux2.still.864x1536.v1", 864, 1536),
@@ -113,6 +138,7 @@ def prepare(
     lora_file: Path,
     output_dir: Path,
     pilot_strength: float | None = None,
+    character_only: bool = False,
 ) -> dict:
     """Create one verified legacy jobs JSON and exact-node graph, with no GPU."""
     # 04. The *original* source is SHA pinned, so import may not silently
@@ -123,21 +149,39 @@ def prepare(
     if runner_file.name != "run_flux_board.py":
         raise _bad("RUNNER_NAME_INVALID")
 
-    spec = _read_json(request_file)
-    if spec.get("schema") != REQUEST_SCHEMA:
+    request_raw = _read_regular(request_file, max_bytes=256_000)
+    spec = json.loads(request_raw.decode("utf-8-sig"), object_pairs_hook=_json_pairs)
+    if not isinstance(spec, dict):
         raise _bad("REQUEST_SCHEMA_INVALID")
-    # 01. Core packages and old StoryPacks are distinct input identities.
-    core_source = "creative_package_sha256" in spec
+    character_sha = _sha(request_raw) if character_only else None
+    if character_only:
+        # 01. Closed request schema: no caller prompt, scene, package, or graph.
+        source_note = spec.get("target_reference_source")
+        if (
+            pilot_strength is not None
+            or set(spec) != {"schema", "references", "target_reference_source"}
+            or spec["schema"] != CHARACTER_REQUEST_SCHEMA
+            or not isinstance(source_note, str) or not 1 <= len(source_note.strip()) <= 500
+            or any(ord(ch) < 32 for ch in source_note)
+        ):
+            raise _bad("CHARACTER_MASTER_REQUEST_INVALID")
+        spec = {**spec, "shot_id": "CHARACTER_MASTER", "seed": CHARACTER_SEED,
+                "prompt": CHARACTER_PROMPT, "source_output_profile": "character.master.v1"}
+    elif spec.get("schema") != REQUEST_SCHEMA:
+        raise _bad("REQUEST_SCHEMA_INVALID")
+    # 02. Core packages, legacy StoryPacks and independent character designs
+    #     have distinct evidence identities. Never invent a package digest.
+    core_source = not character_only and "creative_package_sha256" in spec
     if core_source:
         _validate_sha(spec.get("creative_package_sha256"))
         _validate_sha(spec.get("keyframe_kit_digest"))
         if "source_storypack_sha256" in spec:
             raise _bad("SOURCE_SCOPE_CONFLICT")
-    else:
+    elif not character_only:
         _validate_sha(spec.get("source_storypack_sha256"))
     shot_id = spec.get("shot_id")
     if not isinstance(shot_id, str) or (
-        not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", shot_id) if core_source
+        not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", shot_id) if (core_source or character_only)
         else SHOT_PATTERN.fullmatch(shot_id) is None
     ):
         raise _bad("SHOT_ID_INVALID")
@@ -153,7 +197,9 @@ def prepare(
         or pilot_strength != STYLE_PILOT_STRENGTHS[spec["variant"]]
     ):
         raise _bad("STYLE_PILOT_SCOPE_INVALID")
-    strength = 0.9 if pilot_strength is None else pilot_strength
+    strength = CHARACTER_STRENGTH if character_only else (
+        0.9 if pilot_strength is None else pilot_strength
+    )
     seed = spec.get("seed")
     if type(seed) is not int or not 0 <= seed < 2**64:
         raise _bad("SEED_INVALID")
@@ -162,30 +208,38 @@ def prepare(
         raise _bad("PROMPT_TRIGGER_INVALID")
     # 01b. Legacy identity conditioning remains mandatory. Both pilot
     #      weights deliberately omit the old trigger to isolate LoRA strength.
-    if pilot_strength is None:
+    if pilot_strength is None and not character_only:
         if "mtai_dog" not in prompt.split(","):
             raise _bad("PROMPT_TRIGGER_INVALID")
     elif re.search(r"\bmtai_dog\b", prompt, flags=re.IGNORECASE):
         raise _bad("STYLE_PILOT_TRIGGER_PRESENT")
     source_profile = spec.get("source_output_profile")
-    if source_profile not in (tuple(CORE_DRAFT_PROFILES) if core_source else ("p0_landscape", "design_portrait")):
+    if not character_only and source_profile not in (
+        tuple(CORE_DRAFT_PROFILES) if core_source else ("p0_landscape", "design_portrait")
+    ):
         raise _bad("SOURCE_PROFILE_UNKNOWN")
 
     # 05. A frozen Core package selects its exact draft geometry. Historical
     #     standalone StoryPack requests retain their portrait draft semantics.
     #     Neither route certifies rendered pixels or grants production rights.
     draft_profile, width, height = CORE_DRAFT_PROFILES[
-        source_profile if core_source else "video.vertical.v1"
+        "video.landscape.v1" if character_only else (
+            source_profile if core_source else "video.vertical.v1"
+        )
     ]
     references = spec.get("references")
     if not isinstance(references, list) or not 2 <= len(references) <= 4:
+        raise _bad("REFERENCE_COUNT_INVALID")
+    if character_only and len(references) != 2:
         raise _bad("REFERENCE_COUNT_INVALID")
     if pilot_strength is not None and (
         len(references) < 3 or not isinstance(references[-1], dict)
         or references[-1].get("role") != "style_reference"
     ):
         raise _bad("STYLE_PILOT_REFERENCE_REQUIRED")
-    expected_roles = ("character_master", "scene_master")
+    expected_roles = ("character_master", "style_reference") if character_only else (
+        "character_master", "scene_master"
+    )
     observed: list[dict] = []
     legacy_refs: list[str] = []
     for index, entry in enumerate(references):
@@ -246,8 +300,10 @@ def prepare(
     job = {
         # 02. Per-package, shot and variant output prefixes prevent a reroll
         #     from overwriting or being confused with another candidate.
-        "id": (f"P0_{spec['creative_package_sha256'][:16]}_S{spec['order']:02d}_v{spec['variant']:05d}"
-               if core_source else "P0_" + shot_id),
+        "id": ("CM_" + character_sha[:24] if character_only else (
+            f"P0_{spec['creative_package_sha256'][:16]}_S{spec['order']:02d}_v{spec['variant']:05d}"
+            if core_source else "P0_" + shot_id
+        )),
         "refs": legacy_refs,
         "seeds": [seed],
         "prompt": prompt,
@@ -262,7 +318,7 @@ def prepare(
         or graph["4"]["inputs"].get("text") != prompt
         or graph["20"]["inputs"].get("width") != width
         or graph["20"]["inputs"].get("height") != height
-        or (source_profile == "video.landscape.v1" and (
+        or ((character_only or source_profile == "video.landscape.v1") and (
             graph.get("21", {}).get("class_type") != "Flux2Scheduler"
             or graph["21"]["inputs"].get("width") != width
             or graph["21"]["inputs"].get("height") != height))
@@ -288,21 +344,29 @@ def prepare(
         for name, value in files.items()
     }
     manifest = {
-        "schema": MANIFEST_SCHEMA,
+        "schema": CHARACTER_HANDOFF_SCHEMA if character_only else MANIFEST_SCHEMA,
         "runner_source_sha256": RUNNER_SHA256,
-        **({"creative_package_sha256": spec["creative_package_sha256"],
-            "keyframe_kit_digest": spec["keyframe_kit_digest"],
-            "order": spec["order"], "variant": spec["variant"]}
-           if core_source else {"source_storypack_sha256": spec["source_storypack_sha256"]}),
+        **({"character_request_sha256": character_sha,
+            "target_reference_source_operator_note": spec["target_reference_source"],
+            "target_attribution_verified": False}
+           if character_only else (
+               {"creative_package_sha256": spec["creative_package_sha256"],
+                "keyframe_kit_digest": spec["keyframe_kit_digest"],
+                "order": spec["order"], "variant": spec["variant"]}
+               if core_source else {"source_storypack_sha256": spec["source_storypack_sha256"]}
+           )),
         "source_output_profile": source_profile,
         "draft_still_profile": draft_profile,
         "source_profile_conversion_performed": False,
         "target_geometry_verified": False,
         "character_master_sha256": C8B_MASTER_SHA256,
-        "scene_source_sha256": observed[1]["sha256"],
-        "scene_local_bytes_verified": True,
-        "scene_core_artifact_binding_verified": False,
-        "scene_owner_approval_verified": False,
+        **({"style_reference_sha256": observed[1]["sha256"]}
+           if character_only else {
+               "scene_source_sha256": observed[1]["sha256"],
+               "scene_local_bytes_verified": True,
+               "scene_core_artifact_binding_verified": False,
+               "scene_owner_approval_verified": False,
+           }),
         "lora_v2_sha256": LORA_V2_SHA256,
         "lora_strength": strength,
         **({"style_pilot": True} if pilot_strength is not None else {}),
@@ -653,11 +717,58 @@ def prepare_package_batch(*, package_file: Path, package_sha: str,
     return manifest
 
 
+def prepare_character_batch(*, request_file: Path, runner_file: Path,
+                            lora_file: Path, output_dir: Path) -> dict:
+    """Prepare one isolated, unapproved character image; no scene or story."""
+    # 01. Reuse the exact builder, reference checks and atomic staging.
+    if output_dir.exists() or output_dir.is_symlink() or not output_dir.parent.is_dir():
+        raise _bad("OUTPUT_DIR_MUST_BE_NEW")
+    with tempfile.TemporaryDirectory(prefix=".character-master-", dir=output_dir.parent) as tmp:
+        payload = Path(tmp) / "batch"
+        payload.mkdir()
+        folder = payload / "character"
+        folder.mkdir()
+        proof = prepare(request_file=request_file, runner_file=runner_file,
+                        lora_file=lora_file, output_dir=folder, character_only=True)
+        job = _read_json(folder / "flux_board_single_job.json")["jobs"][0]
+        runner_out = "character_master_" + proof["character_request_sha256"][:24]
+        if (runner_file.parent / runner_out).exists() or (runner_file.parent / runner_out).is_symlink():
+            raise _bad("RUNNER_OUTPUT_ALREADY_EXISTS")
+        jobs_raw = json.dumps({"out": runner_out, "jobs": [job]}, sort_keys=True,
+                              ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
+        (payload / "flux_board_jobs.json").write_bytes(jobs_raw)
+        # 02. The internal staging list has one record, not a production shot.
+        batch = {
+            "schema": CHARACTER_BATCH_SCHEMA,
+            "character_pilot": True,
+            "character_request_sha256": proof["character_request_sha256"],
+            "runner_output_directory": runner_out,
+            "runner_jobs_sha256": _sha(jobs_raw),
+            "shots": [{
+                "relative_directory": folder.name,
+                "runner_output_filename": job["id"] + "_v1.png",
+                "applied_prompt_sha256": _sha(job["prompt"].encode("utf-8")),
+                "api_graph_sha256": proof["api_graph_sha256"],
+                "graph_canonical_sha256": proof["graph_canonical_sha256"],
+                "handoff_manifest_sha256": _sha((folder / "flux_board_handoff_manifest.json").read_bytes()),
+            }],
+            "production_authorized": False, "owner_approved": False, "gpu_post": 0,
+        }
+        (payload / "batch_manifest.json").write_bytes(
+            json.dumps(batch, sort_keys=True, ensure_ascii=False,
+                       separators=(",", ":")).encode("utf-8") + b"\n")
+        if output_dir.exists() or output_dir.is_symlink():
+            raise _bad("OUTPUT_DIR_MUST_BE_NEW")
+        payload.rename(output_dir)
+    return batch
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="CPU-only FLUX.2 legacy board handoff")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--request", type=Path)
     source.add_argument("--package", type=Path)
+    source.add_argument("--character-request", type=Path)
     parser.add_argument("--package-sha256")
     parser.add_argument("--reference-map", type=Path)
     parser.add_argument("--variant", type=int, default=0)
@@ -667,7 +778,14 @@ def main() -> int:
     parser.add_argument("--lora", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
-    if args.package is not None:
+    if args.character_request is not None:
+        if args.package_sha256 is not None or args.reference_map is not None or args.shot is not None or args.variant != 0 or args.style_pilot:
+            parser.error("character request cannot use package options")
+        result = prepare_character_batch(request_file=args.character_request, runner_file=args.runner,
+                                         lora_file=args.lora, output_dir=args.output_dir)
+        print("FLUX_CHARACTER_MASTER=CREATIVE_DRAFT_ONLY")
+        print("BATCH_SHA256=" + _sha((args.output_dir / "batch_manifest.json").read_bytes()))
+    elif args.package is not None:
         if args.package_sha256 is None or args.reference_map is None:
             parser.error("--package requires --package-sha256 and --reference-map")
         result = prepare_package_batch(package_file=args.package, package_sha=args.package_sha256,
