@@ -269,11 +269,15 @@ def collect(preview: dict, history: dict, pid: str, output_root: Path) -> tuple[
     if len(outputs) != 1:
         raise ValueError("QWEN_EDIT_OUTPUT_COUNT_INVALID")
     item = outputs[0]
+    # 08a. Windows Comfy returns backslashes; normalize separators only.
+    #      Exact expected scope and the existing safe path checks still apply.
+    subfolder = item["subfolder"].replace("\\", "/")
     if (item["node_id"] != preview["save_node"]
-        or item["subfolder"] != preview["output_subfolder"]
+        or subfolder != preview["output_subfolder"]
         or not re.fullmatch(r"candidate_[0-9]+_\.png", item["filename"])):
         raise ValueError("QWEN_EDIT_OUTPUT_SCOPE_MISMATCH")
-    _path, pixels, dimensions = verified_output(output_root, item["subfolder"], item["filename"])
+    _safe_path(output_root / subfolder / item["filename"])
+    _path, pixels, dimensions = verified_output(output_root, subfolder, item["filename"])
     embedded, evidence = recover_embedded_png(pixels, item["filename"])
     digest = _sha(pixels)
     if (_sha(_without_exact_load_image_input_hashes(embedded, refs)) != preview["graph_sha256"]
@@ -397,9 +401,11 @@ def execute(*, template: Path, request: Path, asset: Path, runner: Path,
                     if process.poll() is not None or time.monotonic() >= deadline:
                         raise ValueError("QWEN_EDIT_RESULT_UNCERTAIN")
                     time.sleep(1)
+                # 11a. Preserve exact history BEFORE collection, even if
+                #      a platform-specific output check rejects the result.
+                _write_new(target / "history.json", canonical_bytes(history))
                 receipt, pixels = collect(preview, history, pid, output_root)
                 _queue_empty()
-                _write_new(target / "history.json", canonical_bytes(history))
                 _write_new(target / "candidate.png", pixels)
                 _write_new(target / "asset-edit-result.json", canonical_bytes(receipt))
             finally:
@@ -416,6 +422,111 @@ def execute(*, template: Path, request: Path, asset: Path, runner: Path,
     return target / "asset-edit-result.json"
 
 
+def recover_existing(*, template: Path, request: Path, asset: Path, runner: Path,
+                     run_dir: Path, expected_preview: str, expected_png: str) -> Path:
+    """Offline reconciliation, never a new GPU submission or production grant.
+
+    The original failed collector did not persist history before validating.
+    A recovered PNG is not retroactively certified as successful history.
+    """
+    if sys.platform != "win32":
+        raise ValueError("QWEN_EDIT_WINDOWS_REQUIRED")
+    bridge._validate_sha(expected_preview)
+    bridge._validate_sha(expected_png)
+    preview, graph, _source = build_preview(template=template, request=request, asset=asset)
+    if _sha(canonical_bytes(preview)) != expected_preview:
+        raise ValueError("QWEN_EDIT_PREVIEW_CHANGED")
+    local = os.environ.get("LOCALAPPDATA")
+    if not local:
+        raise ValueError("QWEN_EDIT_JOURNAL_REQUIRED")
+    journal = _safe_path(Path(local) / "PicotooPetV2" / "MediaWorker" / "v1")
+    target = _safe_path(run_dir)
+    runner_raw = _read(runner, 128_000)
+    if runner.name != "run_flux_board.py" or _sha(runner_raw) != bridge.RUNNER_SHA256:
+        raise ValueError("QWEN_EDIT_INSTALLATION_SOURCE_MISMATCH")
+    comfy, _python = map(_safe_path, runner_installation_paths(runner_raw))
+    output_root = _safe_path(comfy / "output")
+    marker = journal / "flux-draft-in-progress.json"
+    gate = journal / "three-shot-acceptance.json"
+    # 13. Reuse both locks. Exact marker, intent, prompt ID, preview and graph
+    #     must all belong to this failed edit, not another draft or job.
+    with ExitStack() as stack:
+        stack.enter_context(_windows_handle(journal / "gpu.lock", write=True, create=True, share=0))
+        hold = stack.enter_context(_windows_handle(gate, write=False, create=False, share=1))
+        if (parse_history(hold.read(1025)) != {"schema_version": "1.0", "mode": "hold"}
+            or not _safe_path(Path(str(gate) + ".armed")).is_file()):
+            raise ValueError("QWEN_EDIT_HOLD_REQUIRED")
+        stack.enter_context(_windows_handle(journal / "journal.lock", write=True, create=True, share=0))
+        _require_idle_journal(journal)
+        _require_ports_idle()
+        marker_raw = _read(marker, 32_000)
+        if parse_history(marker_raw) != {
+            "schema": "picotoo.flux-draft-in-progress.v1",
+            "batch_sha256": expected_preview, "asset_edit_request_sha256": preview["request_sha256"],
+        }:
+            raise ValueError("QWEN_EDIT_RECOVERY_MARKER_MISMATCH")
+        if (_read(target / "preview.json", MAX_GRAPH) != canonical_bytes(preview)
+            or _read(target / "graph.json", MAX_GRAPH) != canonical_bytes(graph)
+            or parse_history(_read(target / "submission-intent.json", 32_000))
+                != {"preview_sha256": expected_preview}):
+            raise ValueError("QWEN_EDIT_RECOVERY_SCOPE_MISMATCH")
+        submission = parse_history(_read(target / "submission-receipt.json", 32_000))
+        if set(submission) != {"prompt_id"}:
+            raise ValueError("QWEN_EDIT_RECOVERY_SUBMISSION_INVALID")
+        pid = prompt_identity(submission["prompt_id"])
+        # 14. Only the exact unique output folder and original PNG are
+        #     accepted. No search by recency or copying a Drive thumbnail.
+        folder = _safe_path(output_root / preview["output_subfolder"])
+        entries = list(folder.iterdir())
+        if len(entries) != 1 or not re.fullmatch(r"candidate_[0-9]+_\.png", entries[0].name):
+            raise ValueError("QWEN_EDIT_RECOVERY_OUTPUT_COUNT_INVALID")
+        name = entries[0].name
+        _safe_path(entries[0])
+        _path, pixels, dimensions = verified_output(output_root, preview["output_subfolder"], name)
+        embedded, evidence = recover_embedded_png(pixels, name)
+        if (_sha(pixels) != expected_png or evidence["source_image_sha256"] != expected_png
+            or _sha(_without_exact_load_image_input_hashes(
+                embedded, {preview["input_name"]: preview["source_sha256"]})) != preview["graph_sha256"]):
+            raise ValueError("QWEN_EDIT_RECOVERY_PNG_MISMATCH")
+        # 15. If history was actually persisted, validate it. Otherwise
+        #     retain the narrower embedded-PNG-only evidence classification.
+        history_path = target / "history.json"
+        history_verified = history_path.exists()
+        if history_verified:
+            history_receipt, history_pixels = collect(
+                preview, parse_history(_read(history_path, MAX_HISTORY_BYTES)), pid, output_root)
+            if history_pixels != pixels or not history_receipt["history_verified"]:
+                raise ValueError("QWEN_EDIT_RECOVERY_HISTORY_MISMATCH")
+        receipt = {
+            "schema": "picotoo.local-qwen-asset-edit-recovery.v1",
+            "preview_sha256": expected_preview, "prompt_id": pid,
+            "source_sha256": preview["source_sha256"], "graph_sha256": preview["graph_sha256"],
+            "output_sha256": expected_png, "dimensions": list(dimensions), "bytes": len(pixels),
+            "embedded_graph_verified": True, "history_verified": history_verified,
+            "model_bytes_reverified": False, "marker_sha256": _sha(marker_raw),
+            "visual_review": "UNREVIEWED", "reference_approved": False,
+            "production_authorized": False, "new_gpu_post": 0,
+        }
+        # 16. Create-only recovery evidence, including a byte-identical
+        #     archived marker; allow only identical files on recovery resume.
+        #     Copy + verify works even when journal and run are on different drives.
+        for path, raw in (
+            (target / "recovered-candidate.png", pixels),
+            (target / "asset-edit-recovery.json", canonical_bytes(receipt)),
+            (target / "flux-draft-in-progress.archived.json", marker_raw),
+        ):
+            if path.exists():
+                if _read(path, MAX_PNG) != raw:
+                    raise ValueError("QWEN_EDIT_RECOVERY_EXISTING_FILE_CHANGED")
+            else:
+                _write_new(path, raw)
+        _require_ports_idle()
+        if _read(marker, 32_000) != marker_raw:
+            raise ValueError("QWEN_EDIT_RECOVERY_MARKER_CHANGED")
+        marker.unlink()
+    return target / "asset-edit-recovery.json"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--template-zip", type=Path, required=True)
@@ -424,17 +535,30 @@ def main() -> int:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--runner", type=Path)
     parser.add_argument("--preview-sha256")
-    parser.add_argument("--execute", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--execute", action="store_true")
+    modes.add_argument("--recover-existing", action="store_true")
+    parser.add_argument("--expected-png-sha256")
     args = parser.parse_args()
     common = dict(template=args.template_zip, request=args.request, asset=args.asset, output=args.output_dir)
-    if args.execute:
+    if args.recover_existing:
+        if args.runner is None or args.preview_sha256 is None or args.expected_png_sha256 is None:
+            parser.error("recovery requires exact preview and PNG hashes, runner and existing run directory")
+        result = recover_existing(template=args.template_zip, request=args.request, asset=args.asset,
+                                  runner=args.runner, run_dir=args.output_dir,
+                                  expected_preview=args.preview_sha256, expected_png=args.expected_png_sha256)
+        print("QWEN_ASSET_EDIT_RECOVERY=" + str(result))
+        print("NEW_GPU_POST=0")
+    elif args.execute:
+        if args.expected_png_sha256 is not None:
+            parser.error("PNG hash is recovery-only")
         if args.runner is None or args.preview_sha256 is None:
             parser.error("execute requires --runner and --preview-sha256 after separate Owner consent")
         result = execute(**common, runner=args.runner, expected_preview=args.preview_sha256)
         print("QWEN_ASSET_EDIT_RESULT=" + str(result))
     else:
-        if args.runner is not None or args.preview_sha256 is not None:
-            parser.error("runner and preview hash are execution-only")
+        if args.runner is not None or args.preview_sha256 is not None or args.expected_png_sha256 is not None:
+            parser.error("runner and hashes are execution/recovery-only")
         print("QWEN_ASSET_EDIT_PREVIEW_SHA256=" + prepare(**common))
         print("GPU_POST=0; PRODUCTION_AUTHORIZED=FALSE")
     return 0

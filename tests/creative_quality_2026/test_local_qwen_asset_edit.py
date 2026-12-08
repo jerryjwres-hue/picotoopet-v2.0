@@ -104,6 +104,15 @@ class LocalQwenAssetEditTests(unittest.TestCase):
         receipt, data = edit.collect(preview, history, pid, root)
         self.assertEqual(receipt["output_sha256"], edit._sha(data))
         self.assertFalse(receipt["reference_approved"])
+        # 03a. Windows reports backslashes. Accept only separator normalization,
+        #      never a different or traversing output folder.
+        item = history[pid]["outputs"]["22"]["images"][0]
+        item["subfolder"] = preview["output_subfolder"].replace("/", "\\")
+        self.assertEqual(edit.collect(preview, history, pid, root)[0], receipt)
+        item["subfolder"] = preview["output_subfolder"] + "/../other"
+        with self.assertRaisesRegex(ValueError, "OUTPUT_SCOPE_MISMATCH"):
+            edit.collect(preview, history, pid, root)
+        item["subfolder"] = preview["output_subfolder"]
         graph["10"]["is_changed"] = ["0" * 64]
         with self.assertRaises(ValueError):
             edit.collect(preview, history, pid, root)

@@ -65,3 +65,24 @@ models, stop at the concrete blocker; do not substitute the GGUF graph or
 download models. Model compatibility and artistic result require real local
 verification. The existing CI test is CPU-only with a synthetic template.
 No installer, Core/Worker approval schema or existing FLUX behavior is changed.
+
+## Offline recovery of an already generated edit
+
+For the existing successful PNG with a failed collector, do not rerender or
+restart Comfy to obtain history. Only after explicit operator reconciliation
+consent, confirm the original renderer is stopped and no other GPU work is
+running. Use the original template, request and input, exact preview hash,
+full original PNG SHA256, pinned runner and EXISTING failed run directory:
+
+~~~text
+python scripts/run_local_qwen_asset_edit.py --template-zip <original ZIP> --request <original request> --asset <original source PNG> --output-dir <existing failed run> --runner <pinned run_flux_board.py> --preview-sha256 <original preview SHA> --expected-png-sha256 <original output SHA> --recover-existing
+~~~
+
+Recovery acquires GPU and journal locks, checks HOLD/ports, exact marker and
+submission receipts, unique expected output PNG and exact embedded graph.
+It saves a separate recovery receipt and byte-identical marker archive
+before releasing the marker. No GPU POST, no formal approval. If history was
+not persisted, the receipt explicitly records history_verified=false; it
+does not fabricate a normal execution receipt. Any mismatch leaves the
+marker intact. Windows separator normalization fixes the output comparison,
+and future execution preserves history before attempting collection.
