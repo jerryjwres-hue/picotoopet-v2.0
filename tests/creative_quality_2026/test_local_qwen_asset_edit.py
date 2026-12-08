@@ -136,6 +136,77 @@ class LocalQwenAssetEditTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "NOT_SINGLE_IMAGE"):
             self.build()
 
+    def test_recover_existing_keeps_marker_on_mismatch_then_archives_exact_evidence(self):
+        # 06. Simulate the real failed-collector layout, not a new inference.
+        #     Locks are mocked for portable CPU tests; no Windows handle claim.
+        import io
+        from contextlib import contextmanager
+
+        preview, graph, _ = self.build()
+        # The template digest is patched consistently with the synthetic ZIP.
+        template_sha = edit._sha(self.archive.read_bytes())
+        preview_sha = edit._sha(canonical_bytes(preview))
+        local = self.root / "local"
+        journal = local / "PicotooPetV2" / "MediaWorker" / "v1"
+        journal.mkdir(parents=True)
+        gate = journal / "three-shot-acceptance.json"
+        gate.write_bytes(canonical_bytes({"schema_version": "1.0", "mode": "hold"}))
+        Path(str(gate) + ".armed").write_bytes(b"armed")
+        marker = journal / "flux-draft-in-progress.json"
+        marker_raw = canonical_bytes({
+            "schema": "picotoo.flux-draft-in-progress.v1",
+            "batch_sha256": preview_sha, "asset_edit_request_sha256": preview["request_sha256"],
+        })
+        marker.write_bytes(marker_raw)
+        run = self.root / "failed-run"
+        run.mkdir()
+        (run / "preview.json").write_bytes(canonical_bytes(preview))
+        (run / "graph.json").write_bytes(canonical_bytes(graph))
+        (run / "submission-intent.json").write_bytes(canonical_bytes({"preview_sha256": preview_sha}))
+        pid = "00000000-0000-4000-8000-000000000002"
+        (run / "submission-receipt.json").write_bytes(canonical_bytes({"prompt_id": pid}))
+        runner = self.root / "run_flux_board.py"
+        runner.write_bytes(b"synthetic source")
+        comfy = self.root / "comfy"
+        folder = comfy / "output" / preview["output_subfolder"]
+        folder.mkdir(parents=True)
+        meta = b"prompt\x00" + canonical_bytes(graph)
+        chunk = (struct.pack(">I", len(meta)) + b"tEXt" + meta
+                 + struct.pack(">I", zlib.crc32(b"tEXt" + meta) & 0xffffffff))
+        plain = png(832, 480)
+        pixels = plain[:-12] + chunk + plain[-12:]
+        (folder / "candidate_00001_.png").write_bytes(pixels)
+
+        @contextmanager
+        def fake_handle(path, **_kwargs):
+            yield io.BytesIO(gate.read_bytes() if path == gate else b"")
+
+        common = dict(template=self.archive, request=self.request, asset=self.asset,
+                      runner=runner, run_dir=run, expected_preview=preview_sha)
+        with patch.object(edit, "TEMPLATE_SHA256", template_sha), \
+             patch.object(edit.bridge, "RUNNER_SHA256", edit._sha(runner.read_bytes())), \
+             patch.object(edit, "runner_installation_paths", return_value=(comfy, runner)), \
+             patch.object(edit, "_windows_handle", fake_handle), \
+             patch.object(edit, "_require_ports_idle"), \
+             patch.object(edit.sys, "platform", "win32"), \
+             patch.dict(edit.os.environ, {"LOCALAPPDATA": str(local)}), \
+             patch.object(edit.subprocess, "Popen", side_effect=AssertionError("GPU denied")), \
+             patch.object(edit, "_api", side_effect=AssertionError("network denied")):
+            with self.assertRaisesRegex(ValueError, "RECOVERY_PNG_MISMATCH"):
+                edit.recover_existing(**common, expected_png="0" * 64)
+            self.assertEqual(marker.read_bytes(), marker_raw)
+            self.assertFalse((run / "asset-edit-recovery.json").exists())
+            receipt_path = edit.recover_existing(**common, expected_png=edit._sha(pixels))
+            receipt = json.loads(receipt_path.read_bytes())
+            self.assertFalse(receipt["history_verified"])
+            self.assertFalse(receipt["production_authorized"])
+            self.assertFalse(receipt["model_bytes_reverified"])
+            self.assertEqual(receipt["new_gpu_post"], 0)
+            self.assertEqual((run / "recovered-candidate.png").read_bytes(), pixels)
+            self.assertEqual((run / "flux-draft-in-progress.archived.json").read_bytes(), marker_raw)
+            self.assertFalse(marker.exists())
+            self.assertFalse((run / "asset-edit-result.json").exists())
+
     def test_cpu_preview_is_exact_and_never_launches_gpu(self):
         # 05. Prepare needs no renderer or model installation; output is new.
         with patch.object(edit, "TEMPLATE_SHA256", edit._sha(self.archive.read_bytes())), \
