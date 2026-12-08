@@ -150,11 +150,21 @@ public sealed partial class MacCoreClient
     }
 
     // 04. Submit scoped creative intent, never production authorization.
+    // Preserve the legacy call signature while keeping cancellation last in both overloads.
+    public Task<string> SubmitScopedStoryGoalAsync(
+        JsonElement storyPack, string projectId, string characterRef, string characterSha,
+        string subjectKey, string reviewedPacketDigest, string subjectDigest,
+        string storyPackDigest, string motionDigest,
+        CancellationToken cancellationToken = default) =>
+        SubmitScopedStoryGoalAsync(storyPack, projectId, characterRef, characterSha,
+            subjectKey, reviewedPacketDigest, subjectDigest, storyPackDigest, motionDigest,
+            null, cancellationToken);
+
     public async Task<string> SubmitScopedStoryGoalAsync(
         JsonElement storyPack, string projectId, string characterRef, string characterSha,
         string subjectKey, string reviewedPacketDigest, string subjectDigest,
         string storyPackDigest, string motionDigest,
-        CancellationToken cancellationToken = default, string? guidancePreset = null)
+        string? guidancePreset, CancellationToken cancellationToken = default)
     {
         RequireScope(projectId, characterRef, subjectKey, characterSha);
         if (!IsScopeDigest(reviewedPacketDigest) || !IsScopeDigest(subjectDigest)

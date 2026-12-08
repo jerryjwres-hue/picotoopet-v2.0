@@ -45,11 +45,19 @@ public sealed partial class ControlCenterSession
         }).ConfigureAwait(false);
     }
 
+    // Legacy callers omit guidance; cancellation remains the final parameter.
     public Task<string> SubmitScopedStoryGoalAsync(
         JsonElement storyPack, string projectId, string characterRef, string characterSha,
         string subjectKey, string packetDigest, string subjectDigest, string storyPackDigest,
-        string motionDigest, CancellationToken cancellationToken, string? guidancePreset = null) =>
+        string motionDigest, CancellationToken cancellationToken) =>
+        SubmitScopedStoryGoalAsync(storyPack, projectId, characterRef, characterSha,
+            subjectKey, packetDigest, subjectDigest, storyPackDigest, motionDigest, null, cancellationToken);
+
+    public Task<string> SubmitScopedStoryGoalAsync(
+        JsonElement storyPack, string projectId, string characterRef, string characterSha,
+        string subjectKey, string packetDigest, string subjectDigest, string storyPackDigest,
+        string motionDigest, string? guidancePreset, CancellationToken cancellationToken) =>
         WithScopedStudioClientAsync(client => client.SubmitScopedStoryGoalAsync(
             storyPack, projectId, characterRef, characterSha, subjectKey, packetDigest,
-            subjectDigest, storyPackDigest, motionDigest, cancellationToken, guidancePreset));
+            subjectDigest, storyPackDigest, motionDigest, guidancePreset, cancellationToken));
 }

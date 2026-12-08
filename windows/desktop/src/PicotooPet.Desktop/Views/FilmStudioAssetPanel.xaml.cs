@@ -160,7 +160,7 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
             var id = await session.SubmitScopedStoryGoalAsync(
                 pack, project.ProjectId, scope.CharacterRef, scope.CharacterSha, subject,
                 packetDigest, scope.SubjectDigest, scope.StoryDigest, scope.MotionDigest,
-                CancellationToken.None, preset);
+                preset, CancellationToken.None);
             status = "已创建/复用本地动态创意 Goal：" + id
                 + "。下一步在 Mac 完成正式主人结构化审核；GPU 未放行。";
         }
