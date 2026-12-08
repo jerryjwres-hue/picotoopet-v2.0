@@ -1,4 +1,6 @@
+using System.IO;
 using System.Text.Json;
+using PicotooPet.Desktop.Services;
 using System.Text.Json.Nodes;
 using PicotooPet.Desktop.Core.Contracts;
 using PicotooPet.Desktop.ViewModels;
@@ -10,6 +12,30 @@ internal static class StudioStoryPackPanelSmokeTests
 {
     public static void Run()
     {
+        // 持久化测试使用临时目录，验证跨实例恢复和角色/项目/宠物/风格隔离。
+        var root = Path.Combine(Path.GetTempPath(), "picotoo-style-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new StudioStyleAssetStore(root);
+            var a = "asset-" + new string('a', 64);
+            var b = "asset-" + new string('b', 64);
+            SmokeAssert.True(store.TrySave("project-a", "pet:maotai", 0, "character", a), "save A");
+            SmokeAssert.True(store.TrySave("project-a", "pet:maotai", 1, "character", b), "save B");
+            var reopened = new StudioStyleAssetStore(root);
+            SmokeAssert.Equal(a, reopened.Read("project-a", "pet:maotai", 0, "character"), "restore A");
+            SmokeAssert.Equal(b, reopened.Read("project-a", "pet:maotai", 1, "character"), "restore B");
+            SmokeAssert.True(reopened.Read("project-b", "pet:maotai", 0, "character") is null
+                && reopened.Read("project-a", "pet:other", 0, "character") is null
+                && reopened.Read("project-a", "pet:maotai", 0, "scene") is null, "no scope leak");
+            SmokeAssert.True(!reopened.TrySave("project-a", "pet:maotai", 0, "character", "invalid")
+                && !reopened.TrySave("project-a", "pet:maotai", 0, "../style", a), "reject invalid index");
+            SmokeAssert.Equal(a, reopened.Read("project-a", "pet:maotai", 0, "character"), "old index retained");
+            foreach (var path in Directory.GetFiles(root, "*.ref", SearchOption.AllDirectories))
+                File.WriteAllText(path, "corrupt");
+            SmokeAssert.True(reopened.Read("project-a", "pet:maotai", 1, "character") is null, "reject corruption");
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+
         var vm = CreativeIntelligencePanelViewModel.CreateForSmokeTest(
             Array.Empty<CreativeEligibleSourceRecord>());
         SmokeAssert.True(!vm.CanPreviewStoryPack, "空 StoryPack 不应允许预览");

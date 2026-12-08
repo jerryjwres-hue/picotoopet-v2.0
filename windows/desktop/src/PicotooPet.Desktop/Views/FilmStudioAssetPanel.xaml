@@ -16,7 +16,7 @@
             <ComboBoxItem Content="B · Soft CGI（独立素材）" />
           </ComboBox>
         </WrapPanel>
-        <TextBlock Text="分别保留本次会话草稿。新风格单独选择角色、场景和风格锁；不替换原版资产。"
+        <TextBlock Text="分别保留会话草稿，并按项目、宠物和风格保存已登记素材引用。恢复后仍需 Core 核验；不替换另一风格资产。"
                    TextWrapping="Wrap" Margin="0,0,0,6" />
         <Button x:Name="LoadDynamicPilotButton" Content="载入茅台动态三镜示例（发现 → 接近 → 进食）"
                 HorizontalAlignment="Left" Click="LoadDynamicPilot_Click" Margin="0,0,0,5" />
@@ -26,6 +26,7 @@
                     AutomationProperties.Name="影视素材所属项目" />
           <Button x:Name="RefreshAssetProjectsButton" Content="读取已有项目"
                   Click="RefreshProjects_Click" />
+          <Button Content="恢复本风格素材" Click="RestoreStyleAssets_Click" Margin="8,0,0,0" />
         </WrapPanel>
         <WrapPanel>
           <Button x:Name="ImportCharacterButton" Tag="character" Content="选择角色图片"

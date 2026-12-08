@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using PicotooPet.Desktop.Core.Contracts;
 using PicotooPet.Desktop.Core.Networking;
 using PicotooPet.Desktop.ViewModels;
+using PicotooPet.Desktop.Services;
 using WpfButton = System.Windows.Controls.Button;
 using WpfMessageBox = System.Windows.MessageBox;
 
@@ -15,6 +16,9 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
 {
     // 固定动态三镜事件序列，复用数组避免重复分配。
     private static readonly string[] DynamicEvents = ["NOTICE_BOWL", "APPROACH_BOWL", "BEGIN_EATING"];
+
+    // 本地索引只负责复用；所有 Core 审核和 GPU 门禁保持原样。
+    private readonly StudioStyleAssetStore _styleAssets = StudioStyleAssetStore.CreateDefault();
 
     public FilmStudioAssetPanel()
     {
@@ -63,7 +67,46 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
             model.Creative.LoadDynamicDinnerPilotDraft();
             // 用户主动载入指定的茅台示例；仅选择键，不生成事实或授权。
             model.Creative.StoryOwnerSubjectKey = "pet:maotai";
+            if (AssetProjectSelector.SelectedItem is ProjectRecord { Status: "Active" } project)
+                RestoreStyleAssets(model, project, replaceExisting: false);
         }
+    }
+
+    private void RestoreStyleAssets_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is FilmStudioPageViewModel model && AssetControls.IsEnabled
+            && AssetProjectSelector.SelectedItem is ProjectRecord { Status: "Active" } project)
+            RestoreStyleAssets(model, project, replaceExisting: true);
+    }
+
+    // 02. 自动载入示例只补空缺；显式恢复允许替换同一草稿的已有角色引用。
+    private void RestoreStyleAssets(FilmStudioPageViewModel model, ProjectRecord project, bool replaceExisting)
+    {
+        var vm = model.Creative;
+        if (vm.IsStoryPackPreviewBusy || !vm.TryBeginAssetImport(vm.StoryPackJson)) return;
+        var count = 0;
+        try
+        {
+            foreach (var role in new[] { "character", "scene", "style" })
+            {
+                var id = _styleAssets.Read(project.ProjectId, vm.StoryOwnerSubjectKey, vm.StoryStyleIndex, role);
+                if (id is null) continue;
+                var draft = vm.StoryPackJson;
+                if (string.IsNullOrWhiteSpace(draft)) break;
+                using var json = JsonDocument.Parse(draft);
+                if (!replaceExisting && json.RootElement.ValueKind == JsonValueKind.Object
+                    && json.RootElement.TryGetProperty(role + "_ref", out var current)
+                    && current.ValueKind == JsonValueKind.String
+                    && current.GetString()!.StartsWith("asset-", StringComparison.Ordinal)) continue;
+                if (vm.TryBindImportedAsset(draft, role, id)) count++;
+            }
+            AssetStatus.Text = $"已恢复 {count} 项当前项目、宠物及风格的素材引用；请重新核验 Core。未恢复审批或 GPU 授权。";
+        }
+        catch (JsonException)
+        {
+            AssetStatus.Text = "草稿 JSON 无效；请载入有效剧本后恢复素材。";
+        }
+        finally { vm.EndAssetImport(); }
     }
 
     private async void SubmitScopedStory_Click(object sender, RoutedEventArgs e)
@@ -307,6 +350,8 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
         }
 
         var originalDraft = model.Creative.StoryPackJson;
+        var assetStyle = model.Creative.StoryStyleIndex;
+        var assetSubject = model.Creative.StoryOwnerSubjectKey;
         if (string.IsNullOrWhiteSpace(originalDraft))
         {
             AssetStatus.Text = "请先在下方载入示例或打开自己的 StoryPack JSON，再选择素材。";
@@ -390,6 +435,10 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
                 : $"{roleLabel}已登记，但草稿已变化或无法绑定；未覆盖草稿。再次选择同一文件可幂等重试。\n{id}";
             if (bound)
             {
+                // 已核验的登记 ID 才可持久化；会话变化时不串用其他宠物或风格。
+                var saved = assetStyle == model.Creative.StoryStyleIndex
+                    && string.Equals(assetSubject, model.Creative.StoryOwnerSubjectKey, StringComparison.Ordinal)
+                    && _styleAssets.TrySave(project.ProjectId, assetSubject, assetStyle, role, id);
                 // 05. 登记完成仍未批准。必须第二次明确确认，才请求
                 //     现有审批中心创建 Pending；不自动点击 Owner 批准。
                 var digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(data));
@@ -399,6 +448,7 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
                 {
                     AssetStatus.Text = approval;
                 }
+                if (!saved) AssetStatus.Text += "\n素材已绑定，但本地风格索引未保存；请核对宠物身份键及本地存储。";
             }
         }
         catch (Exception)
