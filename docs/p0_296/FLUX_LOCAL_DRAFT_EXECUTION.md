@@ -88,7 +88,9 @@ attribution or rights. Never change the old GUI map or installed #695 files.
 
 Run the existing CPU preparation command with additional `--style-pilot`
 and the exact first shot ID, reserving variants 9000 (LoRA strength zero) and
-9001 (0.35). Both have the same seed and prompt. The pinned model remains
+9001 (0.35). Both have the same seed and prompt, with the legacy
+`mtai_dog` trigger removed from both to isolate the weight comparison. The
+ordinary legacy path still requires the trigger. The pinned model remains
 present even at zero weight; the actual builder must preserve the specified
 strength and exact reference nodes or fail before GPU. Strength 0.35 is an
 exploratory choice, not a calibrated optimum. Keep both preview manifests and

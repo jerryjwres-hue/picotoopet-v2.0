@@ -158,9 +158,15 @@ def prepare(
     if type(seed) is not int or not 0 <= seed < 2**64:
         raise _bad("SEED_INVALID")
     prompt = spec.get("prompt")
-    if (not isinstance(prompt, str) or not 10 <= len(prompt) <= 10_000
-        or "mtai_dog" not in prompt.split(",")):
+    if not isinstance(prompt, str) or not 10 <= len(prompt) <= 10_000:
         raise _bad("PROMPT_TRIGGER_INVALID")
+    # 01b. Legacy identity conditioning remains mandatory. Both pilot
+    #      weights deliberately omit the old trigger to isolate LoRA strength.
+    if pilot_strength is None:
+        if "mtai_dog" not in prompt.split(","):
+            raise _bad("PROMPT_TRIGGER_INVALID")
+    elif re.search(r"\bmtai_dog\b", prompt, flags=re.IGNORECASE):
+        raise _bad("STYLE_PILOT_TRIGGER_PRESENT")
     source_profile = spec.get("source_output_profile")
     if source_profile not in (tuple(CORE_DRAFT_PROFILES) if core_source else ("p0_landscape", "design_portrait")):
         raise _bad("SOURCE_PROFILE_UNKNOWN")
@@ -570,8 +576,14 @@ def prepare_package_batch(*, package_file: Path, package_sha: str,
                 if "mtai_dog" not in prompt.split(","):
                     prompt = "mtai_dog, " + prompt
             if pilot:
-                # 03a. Keep story/identity/layout constraints; explicitly
-                #      supersede only the earlier artistic rendering treatment.
+                # 03a. Remove the legacy trigger from BOTH pilot variants.
+                #      Keep identity facts and all other prompt text identical.
+                #      The old guidance path itself remains byte-compatible.
+                prompt = re.sub(r"\bmtai_dog\b\s*,\s*", "", prompt,
+                                flags=re.IGNORECASE)
+                prompt = re.sub(r"\bmtai_dog\b", "", prompt,
+                                flags=re.IGNORECASE).strip(" ,")
+                #      Supersede only the earlier artistic rendering treatment.
                 prompt += (
                     "; the last reference guides artistic treatment only; "
                     "apply the selected visual style instead of the earlier rendering style; "

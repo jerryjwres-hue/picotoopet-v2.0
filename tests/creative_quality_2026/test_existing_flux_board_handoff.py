@@ -438,6 +438,7 @@ class ExistingFluxBoardHandoffTests(unittest.TestCase):
             self.assertEqual(graph["6"]["inputs"]["strength_model"], strength)
             self.assertEqual(graph["120"]["inputs"]["image"], "PTV2_pilot_style_ref.png")
             self.assertIn("artistic treatment only", graph["4"]["inputs"]["text"])
+            self.assertNotIn("mtai_dog", graph["4"]["inputs"]["text"].lower())
             self.assertFalse(batch["production_authorized"])
             stage = self.root / (name + "-stage")
             stage.mkdir()
