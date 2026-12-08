@@ -381,6 +381,91 @@ class ExistingFluxBoardHandoffTests(unittest.TestCase):
         for name in ("bad-style", "bad-side", "bad-motion"):
             self.assertFalse((self.root / name).exists())
 
+    def test_style_pilot_two_weights_same_seed_and_separate_review_schema(self):
+        # 01. One exploratory shot, real frozen-kit reader, synthetic assets.
+        from test_prepare_local_keyframe_batch import fixture, PACKAGE_ID
+        from prepare_local_keyframe_batch import canonical_bytes
+        from run_existing_flux_board_batch import stage_inputs
+        from collect_local_keyframe_outputs import collect_flux_batch
+        from test_collect_local_keyframe_outputs import png
+
+        _, _, _, package = fixture()
+        archive = self.root / "style-source.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr(f"{PACKAGE_ID}/creative-package.json", canonical_bytes(package))
+        frozen = archive.read_bytes()
+        digest = _sha(frozen)
+        style = self.root / "style.txt"
+        style.write_bytes(b"Original stylized proportions and surface treatment.")
+        ref = self.root / "refs" / "pilot_style_ref.png"
+        ref.write_bytes(b"synthetic private research reference")
+        mapping = {
+            "schema": module.STYLE_PILOT_MAP,
+            "creative_package_sha256": digest,
+            "shots": {"shot-1": [*self.value["references"], {
+                "role": "style_reference", "relative_path": "refs/pilot_style_ref.png",
+                "sha256": _sha(ref.read_bytes()),
+            }]},
+            "draft_guidance": {
+                "schema": "picotoo.flux-draft-guidance.v1",
+                "style": {"relative_path": "style.txt", "sha256": _sha(style.read_bytes())},
+            },
+            "target_reference_source": "operator-selected synthetic research fixture",
+        }
+        mapfile = self.root / "pilot-map.json"
+
+        def prepare(name, variant, pilot=True):
+            mapfile.write_text(json.dumps(mapping), encoding="utf-8")
+            return module.prepare_package_batch(
+                package_file=archive, package_sha=digest, bindings_file=mapfile,
+                runner_file=self.runner, lora_file=self.lora, output_dir=self.root / name,
+                variant=variant, selected_shot="shot-1", style_pilot=pilot,
+            )
+
+        with self.assertRaisesRegex(ValueError, "CORE_REFERENCE_MAP_INVALID"):
+            prepare("legacy-denied", 9000, False)
+        with self.assertRaisesRegex(ValueError, "STYLE_PILOT_SCOPE_INVALID"):
+            prepare("wrong-variant", 0)
+        a, b = prepare("pilot-a", 9000), prepare("pilot-b", 9001)
+        self.assertEqual(a["shots"][0]["seed"], b["shots"][0]["seed"])
+        self.assertEqual(a["shots"][0]["applied_prompt_sha256"], b["shots"][0]["applied_prompt_sha256"])
+        self.assertEqual(archive.read_bytes(), frozen)
+        self.assertNotEqual(a["runner_output_directory"], b["runner_output_directory"])
+        for name, batch, strength in (("pilot-a", a, 0.0), ("pilot-b", b, 0.35)):
+            prepared = self.root / name
+            shot = batch["shots"][0]
+            graph = json.loads((prepared / "shot-01" / "flux_board_candidate_api_graph.json").read_bytes())
+            self.assertEqual(graph["6"]["inputs"]["strength_model"], strength)
+            self.assertEqual(graph["120"]["inputs"]["image"], "PTV2_pilot_style_ref.png")
+            self.assertIn("artistic treatment only", graph["4"]["inputs"]["text"])
+            self.assertFalse(batch["production_authorized"])
+            stage = self.root / (name + "-stage")
+            stage.mkdir()
+            inputs = self.root / (name + "-inputs")
+            inputs.mkdir()
+            self.assertEqual(stage_inputs(batch_dir=prepared, runner=self.runner,
+                                         stage=stage, comfy_input=inputs), batch)
+            out = self.root / (name + "-output")
+            out.mkdir()
+            (out / "frame.png").write_bytes(png(832, 480))
+            prompt_id = "00000000-0000-4000-8000-000000000002"
+            history = {prompt_id: {
+                "status": {"status_str": "success", "completed": True},
+                "prompt": [0, prompt_id, graph, {}, ["27"]],
+                "outputs": {"27": {"images": [{"filename": "frame.png", "subfolder": "", "type": "output"}]}},
+            }}
+            result = collect_flux_batch(prepared, history, out)
+            self.assertEqual(result["schema"], "picotoo.flux-style-pilot-result.v1")
+            self.assertEqual(result["style_pilot"]["lora_strength"], strength)
+            self.assertFalse(result["reference_approved"])
+
+        # 02. Research references are never silently added to old maps.
+        mapping["schema"] = "picotoo.flux-board-reference-map.v1"
+        mapping.pop("target_reference_source")
+        with self.assertRaisesRegex(ValueError, "REFERENCE_ROLE_INVALID"):
+            prepare("old-map-extra-style", 0, False)
+        self.assertFalse((self.root / "old-map-extra-style").exists())
+
     def test_landscape_frozen_kit_prepares_and_collects_exact_draft_geometry(self):
         # 01. Use the existing signed-package reader and draft-only boundary.
         #     Landscape is explicit source intent, never a portrait conversion.

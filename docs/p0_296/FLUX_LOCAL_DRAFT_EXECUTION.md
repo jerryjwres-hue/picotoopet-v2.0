@@ -69,3 +69,40 @@ against the actual prepared graph before execution. Every output remains an
 unapproved draft. This rendering projection does not change the formal video
 motion plan; resolve any remaining production-plan ambiguity through its
 normal reviewed production boundary before video execution.
+
+
+## Isolated original short-form style pilot (no installer required)
+
+Use only after preserving the existing E01 output. This is one S01 exploratory
+comparison, not a production asset, approved style or general profile editor.
+Use the exact frozen E01 package and existing original runner and LoRA bytes.
+Copy a private target style reference into a unique ASCII-named file beneath the
+runner directory. Derive a style text from actual visual evidence; do not reuse
+the old CGI text. Copy the legacy per-package reference map to a **separate**
+file; change its schema to `picotoo.flux-style-pilot-reference-map.v1`, retain
+only the exact first shot key, append one final reference role
+`style_reference` with exact relative path and SHA256, retain the reviewed bowl
+clarification, replace only the style text binding, and add a nonempty
+`target_reference_source` operator provenance note. The note does not verify
+attribution or rights. Never change the old GUI map or installed #695 files.
+
+Run the existing CPU preparation command with additional `--style-pilot`
+and the exact first shot ID, reserving variants 9000 (LoRA strength zero) and
+9001 (0.35). Both have the same seed and prompt. The pinned model remains
+present even at zero weight; the actual builder must preserve the specified
+strength and exact reference nodes or fail before GPU. Strength 0.35 is an
+exploratory choice, not a calibrated optimum. Keep both preview manifests and
+SHA256. Inspect actual reference and prompt content before approval.
+
+Only after explicit Owner draft consent, run the existing Windows execution
+command with `--style-pilot --pilot-batch-sha256 <exact prepared batch SHA256>`,
+`--shot <first shot ID>`, the matching variant, and a fresh run directory
+outside the ordinary app-managed FluxDrafts runs tree. Execution rebuilds and
+compares the exact preview manifest before the original runner starts. Shared
+GPU lock, HOLD, idle journal, port checks and durable marker remain unchanged.
+Never execute both concurrently or retry an uncertain submission. Outputs use
+`style-pilot-result.json` with a distinct research schema, not the ordinary
+E01 approval manifest. No automatic production import or style promotion.
+The new source scripts may be used side-by-side with the installed release;
+no Windows or Mac update is required for this limited pilot. Real inputs and
+actual runner support remain local verification requirements.

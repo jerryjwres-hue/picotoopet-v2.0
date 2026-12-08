@@ -30,6 +30,11 @@ FILENAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,120}\Z")
 REQUEST_SCHEMA = "picotoo.existing-flux-board-shot.v1"
 MANIFEST_SCHEMA = "picotoo.existing-flux-board-handoff.v1"
 
+# 01. A bounded one-shot visual experiment, not another production profile.
+#     Reserve two variants; the old UI and map contract never select this mode.
+STYLE_PILOT_MAP = "picotoo.flux-style-pilot-reference-map.v1"
+STYLE_PILOT_STRENGTHS = {9000: 0.0, 9001: 0.35}
+
 # 01. Source profile selects a closed draft geometry, not arbitrary dimensions.
 CORE_DRAFT_PROFILES = {
     "video.vertical.v1": ("flux2.still.864x1536.v1", 864, 1536),
@@ -107,6 +112,7 @@ def prepare(
     runner_file: Path,
     lora_file: Path,
     output_dir: Path,
+    pilot_strength: float | None = None,
 ) -> dict:
     """Create one verified legacy jobs JSON and exact-node graph, with no GPU."""
     # 04. The *original* source is SHA pinned, so import may not silently
@@ -139,6 +145,15 @@ def prepare(
         or type(spec.get("order")) is not int or not 1 <= spec["order"] <= 3
         or type(spec.get("variant")) is not int or not 0 <= spec["variant"] <= 10000):
         raise _bad("SHOT_VARIANT_INVALID")
+    # 01a. Pilot opt-in is a function argument from the bounded batch path,
+    #      never an untrusted request-file override of the legacy contract.
+    if pilot_strength is not None and (
+        not core_source or spec["order"] != 1
+        or spec["variant"] not in STYLE_PILOT_STRENGTHS
+        or pilot_strength != STYLE_PILOT_STRENGTHS[spec["variant"]]
+    ):
+        raise _bad("STYLE_PILOT_SCOPE_INVALID")
+    strength = 0.9 if pilot_strength is None else pilot_strength
     seed = spec.get("seed")
     if type(seed) is not int or not 0 <= seed < 2**64:
         raise _bad("SEED_INVALID")
@@ -159,6 +174,11 @@ def prepare(
     references = spec.get("references")
     if not isinstance(references, list) or not 2 <= len(references) <= 4:
         raise _bad("REFERENCE_COUNT_INVALID")
+    if pilot_strength is not None and (
+        len(references) < 3 or not isinstance(references[-1], dict)
+        or references[-1].get("role") != "style_reference"
+    ):
+        raise _bad("STYLE_PILOT_REFERENCE_REQUIRED")
     expected_roles = ("character_master", "scene_master")
     observed: list[dict] = []
     legacy_refs: list[str] = []
@@ -168,7 +188,10 @@ def prepare(
         role = entry.get("role")
         if index < 2 and role != expected_roles[index]:
             raise _bad("REFERENCE_ORDER_INVALID")
-        if index >= 2 and role not in ("prop", "layout"):
+        if index >= 2 and role not in ("prop", "layout") and not (
+            pilot_strength is not None and index == len(references) - 1
+            and role == "style_reference"
+        ):
             raise _bad("REFERENCE_ROLE_INVALID")
         relative = entry.get("relative_path")
         path = _resolve_ref(runner_file.parent, relative)
@@ -222,14 +245,14 @@ def prepare(
         "refs": legacy_refs,
         "seeds": [seed],
         "prompt": prompt,
-        "lora": {"name": lora_file.name, "strength": 0.9},
+        "lora": {"name": lora_file.name, "strength": strength},
         "w": width,
         "h": height,
     }
     node_refs = ["PTV2_" + Path(item).name for item in legacy_refs]
     graph = module.build(job, seed, node_refs)
     if (not isinstance(graph, dict) or graph.get("6", {}).get("class_type") != "LoraLoaderModelOnly"
-        or graph["6"]["inputs"].get("strength_model") != 0.9
+        or graph["6"]["inputs"].get("strength_model") != strength
         or graph["4"]["inputs"].get("text") != prompt
         or graph["20"]["inputs"].get("width") != width
         or graph["20"]["inputs"].get("height") != height
@@ -275,7 +298,8 @@ def prepare(
         "scene_core_artifact_binding_verified": False,
         "scene_owner_approval_verified": False,
         "lora_v2_sha256": LORA_V2_SHA256,
-        "lora_strength": 0.9,
+        "lora_strength": strength,
+        **({"style_pilot": True} if pilot_strength is not None else {}),
         "references": observed,
         "shot_id": shot_id,
         "seed": seed,
@@ -457,7 +481,8 @@ def _apply_draft_guidance(frame: dict, style: str, proof: dict) -> str:
 
 def prepare_package_batch(*, package_file: Path, package_sha: str,
                           bindings_file: Path, runner_file: Path, lora_file: Path,
-                          output_dir: Path, variant: int, selected_shot: str | None = None) -> dict:
+                          output_dir: Path, variant: int, selected_shot: str | None = None,
+                          style_pilot: bool = False) -> dict:
     """Prepare a frozen Core Keyframe Kit with the existing FLUX builder.
 
     Default is all three shots; a specific shot reroll preserves all others.
@@ -474,11 +499,19 @@ def prepare_package_batch(*, package_file: Path, package_sha: str,
         raise _bad("CORE_DRAFT_PROFILE_UNSUPPORTED")
     kit_digest, frames = keyframes(package, allow_vertical_guidance=True, allow_i2v_guidance=True)
     bindings = _read_json(bindings_file)
-    if (set(bindings) not in (
+    # 01a. An independent map cannot be accidentally consumed by the
+    #      installed legacy UI. Only an explicit local pilot flag admits it.
+    allowed_maps = (
+        ({"schema", "creative_package_sha256", "shots", "draft_guidance",
+          "target_reference_source"},)
+        if style_pilot else (
             {"schema", "creative_package_sha256", "shots"},
             {"schema", "creative_package_sha256", "shots", "draft_guidance"},
         )
-        or bindings["schema"] != "picotoo.flux-board-reference-map.v1"
+    )
+    if (set(bindings) not in allowed_maps
+        or bindings["schema"] != (STYLE_PILOT_MAP if style_pilot
+                                  else "picotoo.flux-board-reference-map.v1")
         or bindings["creative_package_sha256"] != package_sha
         or not isinstance(bindings["shots"], dict)
         or not set(bindings["shots"]).issubset({frame["shot_id"] for frame in frames})):
@@ -493,6 +526,29 @@ def prepare_package_batch(*, package_file: Path, package_sha: str,
         style, guidance = _resolve_draft_guidance(
             package, bindings["draft_guidance"], runner_file.parent,
         )
+    pilot = None
+    if style_pilot:
+        # 01b. Hold composition, all input bytes and seed fixed; vary only
+        #      the influence of the existing pinned LoRA across two runs.
+        #      The reference attribution is an operator note, not verified rights.
+        source_note = bindings["target_reference_source"]
+        if (
+            selected_shot is None or len(wanted) != 1 or wanted[0]["order"] != 1
+            or set(bindings["shots"]) != {selected_shot}
+            or variant not in STYLE_PILOT_STRENGTHS or not style
+            or not isinstance(source_note, str) or not 1 <= len(source_note.strip()) <= 500
+            or any(ord(ch) < 32 for ch in source_note)
+        ):
+            raise _bad("STYLE_PILOT_SCOPE_INVALID")
+        pilot = {
+            "schema": "picotoo.flux-style-pilot.v1",
+            "profile": "SHORTFORM_ORIGINAL_PILOT",
+            "lora_strength": STYLE_PILOT_STRENGTHS[variant],
+            "reference_map_sha256": _sha(_read_regular(bindings_file, max_bytes=256_000)),
+            "target_reference_source_operator_note": source_note,
+            "target_attribution_verified": False,
+            "production_authorized": False,
+        }
     records, jobs = [], []
     # 02. Stage the entire batch privately. Missing or changed references in
     #     shot 3 must not publish a partial shot 1/2 export.
@@ -502,8 +558,9 @@ def prepare_package_batch(*, package_file: Path, package_sha: str,
         payload.mkdir()
         for frame in wanted:
             shot_id, order = frame["shot_id"], frame["order"]
+            seed_scope = "shortform-style-pilot-v1" if pilot else str(variant)
             seed = int.from_bytes(hashlib.sha256(
-                f"{package_sha}|{shot_id}|{variant}".encode("utf-8")).digest()[:8], "big") & ((1 << 63) - 1)
+                f"{package_sha}|{shot_id}|{seed_scope}".encode("utf-8")).digest()[:8], "big") & ((1 << 63) - 1)
             # 03. Legacy maps keep their exact prompt behavior. An explicit
             #     draft-guidance map records a separate rendering projection.
             if guidance:
@@ -512,6 +569,17 @@ def prepare_package_batch(*, package_file: Path, package_sha: str,
                 prompt = frame["still_prompt"]
                 if "mtai_dog" not in prompt.split(","):
                     prompt = "mtai_dog, " + prompt
+            if pilot:
+                # 03a. Keep story/identity/layout constraints; explicitly
+                #      supersede only the earlier artistic rendering treatment.
+                prompt += (
+                    "; the last reference guides artistic treatment only; "
+                    "apply the selected visual style instead of the earlier rendering style; "
+                    "preserve Maotai's identity, original scene layout, props and opening action; "
+                    "do not copy the reference character or its scene"
+                )
+                if len(prompt) > 5000:
+                    raise _bad("DRAFT_GUIDANCE_PROMPT_TOO_LONG")
             request = {
                 "schema": REQUEST_SCHEMA, "creative_package_sha256": package_sha,
                 "keyframe_kit_digest": kit_digest, "source_output_profile": source_profile,
@@ -523,7 +591,8 @@ def prepare_package_batch(*, package_file: Path, package_sha: str,
             folder = payload / f"shot-{order:02d}"
             folder.mkdir()
             result = prepare(request_file=request_path, runner_file=runner_file,
-                             lora_file=lora_file, output_dir=folder)
+                             lora_file=lora_file, output_dir=folder,
+                             pilot_strength=pilot["lora_strength"] if pilot else None)
             # 03b. The original runner main() accepts one jobs file, loops
             #      through jobs sequentially, and copies each output as id_v1.png.
             single = _read_json(folder / "flux_board_single_job.json")
@@ -560,6 +629,7 @@ def prepare_package_batch(*, package_file: Path, package_sha: str,
             "source_output_profile": source_profile,
             "variant": variant, "selected_shot": selected_shot, "shots": records,
             **({"draft_guidance": guidance} if guidance else {}),
+            **({"style_pilot": pilot} if pilot else {}),
             "production_authorized": False, "owner_approved": False, "gpu_post": 0,
         }
         (payload / "batch_manifest.json").write_bytes(
@@ -580,6 +650,7 @@ def main() -> int:
     parser.add_argument("--reference-map", type=Path)
     parser.add_argument("--variant", type=int, default=0)
     parser.add_argument("--shot")
+    parser.add_argument("--style-pilot", action="store_true")
     parser.add_argument("--runner", type=Path, required=True)
     parser.add_argument("--lora", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
@@ -589,11 +660,12 @@ def main() -> int:
             parser.error("--package requires --package-sha256 and --reference-map")
         result = prepare_package_batch(package_file=args.package, package_sha=args.package_sha256,
             bindings_file=args.reference_map, runner_file=args.runner, lora_file=args.lora,
-            output_dir=args.output_dir, variant=args.variant, selected_shot=args.shot)
+            output_dir=args.output_dir, variant=args.variant, selected_shot=args.shot,
+            style_pilot=args.style_pilot)
         print("FLUX_P0_6_HANDOFF=CREATIVE_DRAFT_BATCH_ONLY")
         print("SHOT_COUNT=" + str(len(result["shots"])))
     else:
-        if args.package_sha256 is not None or args.reference_map is not None or args.shot is not None or args.variant != 0:
+        if args.package_sha256 is not None or args.reference_map is not None or args.shot is not None or args.variant != 0 or args.style_pilot:
             parser.error("package options require --package")
         result = prepare(request_file=args.request, runner_file=args.runner,
                          lora_file=args.lora, output_dir=args.output_dir)

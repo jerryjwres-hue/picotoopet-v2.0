@@ -161,6 +161,19 @@ def stage_inputs(*, batch_dir: Path, runner: Path, stage: Path, comfy_input: Pat
                 or graph.get("4", {}).get("inputs", {}).get("text") != prompt
             ):
                 raise ValueError("FLUX_DRAFT_GUIDANCE_PROMPT_MISMATCH")
+        if "style_pilot" in batch:
+            # 06a. The alternative graph and runner job must agree on the
+            #      pinned model and the explicitly chosen pilot strength.
+            strength = batch["style_pilot"]["lora_strength"]
+            if (
+                strength != bridge.STYLE_PILOT_STRENGTHS.get(batch["variant"])
+                or proof.get("style_pilot") is not True
+                or proof.get("lora_strength") != strength
+                or job.get("lora") != {"name": "maotai_lora_v2.safetensors", "strength": strength}
+                or graph.get("6", {}).get("inputs", {}).get("strength_model") != strength
+                or proof["references"][-1].get("role") != "style_reference"
+            ):
+                raise ValueError("FLUX_DRAFT_STYLE_PILOT_MISMATCH")
         for entry in proof["references"]:
             relative = entry["relative_path"]
             original = _safe_path(bridge._resolve_ref(runner.parent, relative))
@@ -193,6 +206,15 @@ def stage_inputs(*, batch_dir: Path, runner: Path, stage: Path, comfy_input: Pat
 def execute(args: argparse.Namespace) -> Path:
     if sys.platform != "win32":
         raise ValueError("FLUX_DRAFT_WINDOWS_REQUIRED")
+    # 01. An explicit CPU-preview hash is mandatory for pilot execution.
+    style_pilot = getattr(args, "style_pilot", False)
+    expected_pilot = getattr(args, "pilot_batch_sha256", None)
+    if style_pilot:
+        if args.reference_map is None:
+            raise ValueError("FLUX_DRAFT_STYLE_PILOT_MAP_REQUIRED")
+        bridge._validate_sha(expected_pilot)
+    elif expected_pilot is not None:
+        raise ValueError("FLUX_DRAFT_STYLE_PILOT_SCOPE_INVALID")
     # 07. Explicit standalone creative draft, only while the existing
     #     acceptance gate is HOLD. Never modify the gate or a Core job.
     local = os.environ.get("LOCALAPPDATA")
@@ -253,7 +275,10 @@ def execute(args: argparse.Namespace) -> Path:
                 package_file=_safe_path(args.package), package_sha=args.package_sha256,
                 bindings_file=binding_file, runner_file=_safe_path(args.runner),
                 lora_file=lora, output_dir=batch_dir, variant=args.variant, selected_shot=args.shot,
+                style_pilot=style_pilot,
             )
+            if style_pilot and _hash(batch_dir / "batch_manifest.json") != expected_pilot:
+                raise ValueError("FLUX_DRAFT_STYLE_PILOT_PREVIEW_CHANGED")
             batch = stage_inputs(batch_dir=batch_dir, runner=args.runner, stage=stage,
                                  comfy_input=comfy_input)
             # 09. Durable marker before starting any GPU process. On timeout,
@@ -285,7 +310,9 @@ def execute(args: argparse.Namespace) -> Path:
             for shot in candidates["shots"]:
                 for candidate in shot["candidates"]:
                     candidate["output_relative_path"] = prefix + "/" + candidate["output_relative_path"]
-            report = stage / "keyframe-candidates.json"
+            # 10a. Experimental pixels must never appear in the existing
+            #      frozen E01 candidate-approval entry automatically.
+            report = stage / ("style-pilot-result.json" if style_pilot else "keyframe-candidates.json")
             _write_new(report, json.dumps(candidates, ensure_ascii=False, sort_keys=True).encode())
             marker.unlink()
             return report
@@ -303,6 +330,8 @@ def main() -> int:
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--variant", type=int, default=0)
     parser.add_argument("--shot")
+    parser.add_argument("--style-pilot", action="store_true")
+    parser.add_argument("--pilot-batch-sha256")
     parser.add_argument("--execute", action="store_true", help="explicit local GPU draft consent")
     args = parser.parse_args()
     if not args.execute:
