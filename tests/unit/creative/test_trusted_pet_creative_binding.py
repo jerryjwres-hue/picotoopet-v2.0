@@ -132,7 +132,7 @@ def test_missing_commitment_needs_human_before_any_model_call(
         (JOB_ID,),
     )
     job = CreativeRepository(review_database).get_job(JOB_ID)
-    payload = SimpleNamespace(
+    payload = CreativeTaskPayload(
         creative_job_id=JOB_ID,
         source_set_digest=job.source_set_digest,
         creative_profile=job.creative_profile,
@@ -312,7 +312,7 @@ def _run_full(
             return self.responses.pop(0)
 
     adapter = SyntheticAdapter()
-    payload = SimpleNamespace(
+    payload = CreativeTaskPayload(
         creative_job_id=JOB_ID,
         source_set_digest=job.source_set_digest,
         creative_profile=job.creative_profile,
@@ -432,7 +432,7 @@ def test_goal_job_missing_goal_snapshot_stops_before_any_model_call(
     )
     job = CreativeRepository(review_database).get_job(JOB_ID)
     assert job.project_key.startswith("goal-")
-    payload = SimpleNamespace(
+    payload = CreativeTaskPayload(
         creative_job_id=JOB_ID,
         source_set_digest=job.source_set_digest,
         creative_profile=job.creative_profile,

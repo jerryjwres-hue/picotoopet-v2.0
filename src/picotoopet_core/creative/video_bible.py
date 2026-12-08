@@ -138,9 +138,15 @@ class ProductIdentity(_Strict):
 
 class SceneSpec(_Strict):
     scene_id: str = Field(pattern=_ID, max_length=80)
-    environment_phrase: str = Field(min_length=1, max_length=COMPOSED_SCENE_MAX_CHARS)
+    environment_phrase: str = Field(min_length=1, max_length=300)
     lighting_phrase: str = Field(min_length=1, max_length=200)
     palette: list[str] = Field(min_length=1, max_length=6)
+
+
+class CompiledSceneSpec(SceneSpec):
+    """Core-only lossless dynamic projection, not a legacy model input schema."""
+
+    environment_phrase: str = Field(min_length=1, max_length=COMPOSED_SCENE_MAX_CHARS)
 
 
 class CameraRules(_Strict):
@@ -193,11 +199,18 @@ class PetOnlyVideoBibleDraft(VideoBibleDraft):
     product: None = None
 
 
+class DynamicPetOnlyVideoBibleDraft(PetOnlyVideoBibleDraft):
+    """Used exclusively by the deterministic, Owner-bound dynamic projection."""
+
+    scenes: list[CompiledSceneSpec] = Field(min_length=1, max_length=8)
+
+
 class VideoBible(VideoBibleDraft):
     """Sealed, source-bound Bible persisted as ``stage_results["video_bible.v1"]``."""
 
     # Legacy product narratives retain their exact bytes; the new pet-only mode seals null.
     product: ProductIdentity | None = None
+    scenes: list[CompiledSceneSpec] = Field(min_length=1, max_length=8)
     bible_id: str = Field(pattern=_ID, max_length=80)
     goal_id: str = Field(min_length=1, max_length=120)
     source_set_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -206,6 +219,15 @@ class VideoBible(VideoBibleDraft):
 
     @model_validator(mode="after")
     def _digest_matches_content(self) -> VideoBible:
+        # The long compiled environment is legal only for the dynamic pet branch.
+        # A sealed legacy product/static Bible retains the original 300-char limit.
+        if any(len(scene.environment_phrase) > 300 for scene in self.scenes):
+            markers = [
+                note for note in self.global_continuity_notes
+                if re.fullmatch(r"dynamic_motion_digest=[0-9a-f]{64}", note)
+            ]
+            if self.product is not None or len(markers) != 1:
+                raise ValueError("COMPILED_SCENE_REQUIRES_DYNAMIC_PET")
         if self.bible_digest != compute_bible_digest(self.model_dump(mode="json")):
             raise ValueError("bible_digest does not match content")
         return self

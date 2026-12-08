@@ -22,8 +22,8 @@ from .video_bible import (
     Featured,
     Handoff,
     NegativeConcept,
-    PetOnlyVideoBibleDraft,
-    SceneSpec,
+    DynamicPetOnlyVideoBibleDraft,
+    CompiledSceneSpec,
     ShotBible,
     SubjectIdentity,
 )
@@ -212,8 +212,8 @@ def bind_dynamic_bible_proposal(
     pack: StoryPackV1,
     script: CreativeScriptResult,
     subject: SubjectIdentity,
-    scene: SceneSpec,
-) -> PetOnlyVideoBibleDraft:
+    scene: CompiledSceneSpec,
+) -> DynamicPetOnlyVideoBibleDraft:
     """Project to the existing Bible draft; deliberately impossible to auto-pass.
 
     Identity/scene text must eventually be resolved from canonical structured
@@ -245,7 +245,7 @@ def bind_dynamic_bible_proposal(
         )
         for index, (item, beat) in enumerate(zip(review["shots"], script.beats, strict=True))
     ]
-    return PetOnlyVideoBibleDraft(
+    return DynamicPetOnlyVideoBibleDraft(
         subject=subject,
         scenes=[scene],
         camera_rules=CameraRules(

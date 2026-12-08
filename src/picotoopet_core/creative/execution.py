@@ -77,7 +77,7 @@ from .video_bible import (
     KeyframeKitError,
     VideoBible,
     build_keyframe_kit,
-    SceneSpec,
+    CompiledSceneSpec,
     SubjectIdentity,
     derive_shot_plan,
     shot_plan_integrity_findings,
@@ -696,6 +696,7 @@ class CreativeIntelligenceCoordinator:
                                 stage_kind=stage_kind, profile=profile, source_set=source_set,
                                 previous_stages=previous, raw_result=expected,
                                 objective=job.creative_objective,
+                                dynamic_projection=True,
                             )
                             if (decision.outcome is not CreativeQualityOutcome.PASS
                                 or parsed is None
@@ -1129,7 +1130,7 @@ class CreativeIntelligenceCoordinator:
                 distinguishing_marks=subject.distinguishing_marks,
                 identity_phrase=_identity_phrase(facts),
             ),
-            SceneSpec(
+            CompiledSceneSpec(
                 scene_id=scene.scene_lock_id, environment_phrase=environment,
                 lighting_phrase=scene.lighting, palette=["source-locked"],
             ),
@@ -1151,6 +1152,7 @@ class CreativeIntelligenceCoordinator:
                 stage_kind=stage_definition.stage_kind, profile=profile,
                 source_set=source_set, previous_stages=previous, raw_result=raw,
                 objective=context.get("creative_objective"),
+                dynamic_projection=True,
             )
             reasons = decision.reasons
         except (KeyError, ValueError, TypeError):

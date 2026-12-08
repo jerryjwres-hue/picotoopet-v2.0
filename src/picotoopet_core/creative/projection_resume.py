@@ -153,6 +153,7 @@ def _preflight(services, job, binding, failed) -> DynamicProjectionResumeV1:
         decision, parsed = quality.evaluate(
             stage_kind=kind, profile=profile, source_set=source,
             previous_stages=previous, raw_result=raw, objective=job.creative_objective,
+            dynamic_projection=True,
         )
         if decision.outcome is not CreativeQualityOutcome.PASS or parsed is None:
             raise ValueError("CREATIVE_PROJECTION_PREFLIGHT_QUALITY_REJECTED")

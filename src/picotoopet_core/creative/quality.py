@@ -41,6 +41,7 @@ from .video_bible import (
     VideoBible,
     VideoBibleDraft,
     PetOnlyVideoBibleDraft,
+    DynamicPetOnlyVideoBibleDraft,
     correction_for,
     evaluate_video_bible,
     seal_bible,
@@ -71,11 +72,12 @@ class CreativeQualityGate:
         previous_stages: dict[str, dict[str, Any]],
         raw_result: dict[str, Any],
         objective: str | None = None,
+        dynamic_projection: bool = False,
     ) -> tuple[CreativeQualityDecision, BaseModel | None]:
         directives = parse_goal_directives(objective)
         # A pet-only draft is legal solely under the explicit original Goal directive.
         model = (
-            PetOnlyVideoBibleDraft
+            (DynamicPetOnlyVideoBibleDraft if dynamic_projection else PetOnlyVideoBibleDraft)
             if stage_kind is CreativeStageKind.VIDEO_BIBLE and directives.pet_only
             else self._MODELS[stage_kind]
         )
