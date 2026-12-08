@@ -35,3 +35,37 @@ A package-specific map remains an explicit override. For repetitive stories usin
 ## Native landscape draft profile
 
 Frozen `video.landscape.v1` Creative Packages use the same original runner and LoRA v2 at 832×480. Frozen `video.vertical.v1` packages retain 864×1536. Historical standalone StoryPack handoffs remain portrait drafts; no automatic profile conversion occurs. The existing FLUX batch and per-shot actions use the same explicit local confirmation, GPU lock, durable marker, and HOLD checks. Landscape candidate manifests bind `flux2.still.832x480.v1` to their source profile and exact PNG geometry. Picking landscape candidates never invokes the portrait one-click LTX path: the three distinct images require explicit preview/rights consent, separate reference approval, and the existing landscape production plan and execution gates. CPU tests and synthetic WPF tests do not certify actual rendering or scene identity.
+
+
+## Explicit draft-only style and fixed bowl clarification
+
+An existing per-package reference map may include an optional `draft_guidance`
+object (schema `picotoo.flux-draft-guidance.v1`). No reusable catalog or old map
+needs to change. Copy the exact already-selected UTF-8 style text under the
+pinned runner directory and rehash it; the local map does not prove Core
+approval. The optional bowl clarification is restricted to the exact frozen
+Bible's `fixed bowl position:` anchor and dynamic motion digest, with a fixed
+frame side consistent with the reviewed camera axis. No free-form prompt
+replacement, motion rewrite, source package mutation, or automatic approval.
+
+Example shape (replace all illustrative values with actual verified local data):
+
+```json
+{
+  "schema": "picotoo.flux-draft-guidance.v1",
+  "style": {"relative_path": "refs_real/style.txt", "sha256": "<exact style SHA256>"},
+  "bowl_location": {
+    "motion_digest": "<frozen motion digest>",
+    "source": "<exact fixed bowl position anchor text>",
+    "frame_side": "RIGHT"
+  }
+}
+```
+
+CPU preparation and the normal FLUX GUI batch and reroll actions use the same
+adapter. The batch manifest retains the original still prompt hash, separate
+applied prompt hash and verified style-byte hash. The jobs prompt is checked
+against the actual prepared graph before execution. Every output remains an
+unapproved draft. This rendering projection does not change the formal video
+motion plan; resolve any remaining production-plan ambiguity through its
+normal reviewed production boundary before video execution.

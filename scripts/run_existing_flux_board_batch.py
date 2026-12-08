@@ -146,6 +146,21 @@ def stage_inputs(*, batch_dir: Path, runner: Path, stage: Path, comfy_input: Pat
         proof = json.loads(proof_raw, object_pairs_hook=bridge._json_pairs)
         if job["refs"] != [entry["relative_path"] for entry in proof["references"]]:
             raise ValueError("FLUX_DRAFT_REFERENCE_SCOPE_MISMATCH")
+        if "draft_guidance" in batch:
+            # The pinned runner consumes the jobs file, not a caller-edited
+            # candidate graph. Both must carry the same reviewed draft text.
+            graph_raw = bridge._read_regular(
+                _safe_path(folder / "flux_board_candidate_api_graph.json"),
+            )
+            graph = json.loads(graph_raw, object_pairs_hook=bridge._json_pairs)
+            prompt = job.get("prompt")
+            if (
+                not isinstance(prompt, str)
+                or bridge._sha(prompt.encode("utf-8")) != record.get("applied_prompt_sha256")
+                or bridge._sha(graph_raw) != record.get("api_graph_sha256")
+                or graph.get("4", {}).get("inputs", {}).get("text") != prompt
+            ):
+                raise ValueError("FLUX_DRAFT_GUIDANCE_PROMPT_MISMATCH")
         for entry in proof["references"]:
             relative = entry["relative_path"]
             original = _safe_path(bridge._resolve_ref(runner.parent, relative))

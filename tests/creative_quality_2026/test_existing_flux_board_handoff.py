@@ -276,6 +276,111 @@ class ExistingFluxBoardHandoffTests(unittest.TestCase):
         self.assertFalse((self.root / "missing").exists())
 
 
+    def test_explicit_draft_guidance_preserves_package_and_applies_exact_style_and_location(self):
+        # Synthetic package only: the real private E01 ZIP stays on the device.
+        from test_prepare_local_keyframe_batch import fixture, PACKAGE_ID
+        from prepare_local_keyframe_batch import canonical_bytes
+        from run_existing_flux_board_batch import stage_inputs
+
+        _, _, _, package = fixture()
+        stages = package["stage_results"]
+        bible = stages["video_bible.v1"]
+        motion_digest = "a" * 64
+        source_location = "image right of the pet"
+        bible.update(
+            continuity_anchors=[f"fixed bowl position: {source_location}"],
+            global_continuity_notes=[f"dynamic_motion_digest={motion_digest}"],
+            camera_rules={"screen_direction": "LEFT_TO_RIGHT"},
+        )
+        bible["bible_digest"] = _sha(canonical_bytes({
+            k: v for k, v in bible.items() if k != "bible_digest"
+        }))
+        stages["dynamic_story_review.v1"] = {
+            "policy": "dynamic-pet-feeding-v1.0.0", "motion_digest": motion_digest,
+        }
+        kit = stages["keyframe_kit.v1"]
+        kit["bible_digest"] = bible["bible_digest"]
+        for frame in kit["keyframes"]:
+            frame["still_prompt"] += f"; fixed bowl at {source_location}"
+        kit["kit_digest"] = _sha(canonical_bytes({
+            **{k: v for k, v in kit.items() if k != "bible_digest"}, "kit_digest": None,
+        }))
+        archive = self.root / "guided.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr(f"{PACKAGE_ID}/creative-package.json", canonical_bytes(package))
+        frozen = archive.read_bytes()
+        digest = _sha(frozen)
+        style = self.runner.parent / "style.txt"
+        style.write_bytes(b"Stylized 3D CGI, layered soft fur.\n")
+        mapping = {
+            "schema": "picotoo.flux-board-reference-map.v1",
+            "creative_package_sha256": digest,
+            "shots": {f"shot-{i}": self.value["references"] for i in range(1, 4)},
+            "draft_guidance": {
+                "schema": "picotoo.flux-draft-guidance.v1",
+                "style": {"relative_path": "style.txt", "sha256": _sha(style.read_bytes())},
+                "bowl_location": {
+                    "motion_digest": motion_digest, "source": source_location, "frame_side": "RIGHT",
+                },
+            },
+        }
+        bindings = self.root / "guided-map.json"
+
+        def prepare(name, variant=0, shot=None):
+            bindings.write_text(json.dumps(mapping), encoding="utf-8")
+            return module.prepare_package_batch(
+                package_file=archive, package_sha=digest, bindings_file=bindings,
+                runner_file=self.runner, lora_file=self.lora, output_dir=self.root / name,
+                variant=variant, selected_shot=shot,
+            )
+
+        result = prepare("guided")
+        self.assertEqual(archive.read_bytes(), frozen)
+        self.assertFalse(result["production_authorized"])
+        self.assertEqual(result["draft_guidance"]["style_sha256"], _sha(style.read_bytes()))
+        self.assertFalse(result["draft_guidance"]["owner_approval_verified"])
+        for row, frame in zip(result["shots"], kit["keyframes"], strict=True):
+            graph = json.loads((self.root / "guided" / row["relative_directory"] /
+                                "flux_board_candidate_api_graph.json").read_bytes())
+            prompt = graph["4"]["inputs"]["text"]
+            self.assertEqual(row["still_prompt_sha256"], _sha(frame["still_prompt"].encode()))
+            self.assertEqual(row["applied_prompt_sha256"], _sha(prompt.encode()))
+            self.assertIn("fixed floor position on frame right", prompt)
+            self.assertIn("Stylized 3D CGI, layered soft fur.", prompt)
+            self.assertNotIn(source_location, prompt)
+            self.assertEqual("all four paws on the floor" in prompt, row["order"] == 3)
+
+        # Single-shot rerolls retain the same guidance, with a distinct seed.
+        reroll = prepare("guided-reroll", 1, "shot-3")
+        self.assertEqual(reroll["draft_guidance"], result["draft_guidance"])
+        self.assertEqual(reroll["shots"][0]["applied_prompt_sha256"],
+                         result["shots"][2]["applied_prompt_sha256"])
+        self.assertNotEqual(reroll["shots"][0]["seed"], result["shots"][2]["seed"])
+        stage = self.root / "guided-exec"
+        stage.mkdir()
+        inputs = self.root / "guided-input"
+        inputs.mkdir()
+        self.assertEqual(stage_inputs(batch_dir=self.root / "guided", runner=self.runner,
+                                     stage=stage, comfy_input=inputs), result)
+
+        # Changed text bytes, a reversed camera side, or a stale motion digest
+        # fail before publishing a partial batch or starting the runner.
+        original = style.read_bytes()
+        style.write_bytes(original + b"changed")
+        with self.assertRaisesRegex(ValueError, "DRAFT_STYLE_SHA_MISMATCH"):
+            prepare("bad-style")
+        style.write_bytes(original)
+        mapping["draft_guidance"]["bowl_location"]["frame_side"] = "LEFT"
+        with self.assertRaisesRegex(ValueError, "DRAFT_BOWL_LOCATION_SCOPE_MISMATCH"):
+            prepare("bad-side")
+        mapping["draft_guidance"]["bowl_location"]["frame_side"] = "RIGHT"
+        mapping["draft_guidance"]["bowl_location"]["motion_digest"] = "b" * 64
+        with self.assertRaisesRegex(ValueError, "DRAFT_BOWL_LOCATION_SCOPE_MISMATCH"):
+            prepare("bad-motion")
+        self.assertEqual(archive.read_bytes(), frozen)
+        for name in ("bad-style", "bad-side", "bad-motion"):
+            self.assertFalse((self.root / name).exists())
+
     def test_landscape_frozen_kit_prepares_and_collects_exact_draft_geometry(self):
         # 01. Use the existing signed-package reader and draft-only boundary.
         #     Landscape is explicit source intent, never a portrait conversion.

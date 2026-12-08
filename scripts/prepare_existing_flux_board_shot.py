@@ -365,6 +365,96 @@ def resolve_reusable_bindings(package_file: Path, package_sha: str,
             "creative_package_sha256": package_sha, "shots": mapped}
 
 
+def _resolve_draft_guidance(package: dict, value: object, runner_dir: Path) -> tuple[str, dict]:
+    """Resolve explicitly selected local draft guidance, never a production grant.
+
+    The frozen package and its reviewed motion digest remain unchanged. The only
+    supported text operations are the verified style suffix and an exact
+    bowl-location disambiguation bound to the existing dynamic motion.
+    """
+    if not isinstance(value, dict) or value.get("schema") != "picotoo.flux-draft-guidance.v1":
+        raise _bad("DRAFT_GUIDANCE_SCHEMA_INVALID")
+    if not set(value) <= {"schema", "style", "bowl_location"} or len(value) < 2:
+        raise _bad("DRAFT_GUIDANCE_SCHEMA_INVALID")
+    style_text = ""
+    proof = {
+        "schema": value["schema"], "scope": "CREATIVE_DRAFT_ONLY",
+        "owner_approval_verified": False, "production_authorized": False,
+    }
+    if "style" in value:
+        style = value["style"]
+        if not isinstance(style, dict) or set(style) != {"relative_path", "sha256"}:
+            raise _bad("DRAFT_STYLE_SCHEMA_INVALID")
+        style_sha = _validate_sha(style["sha256"])
+        style_bytes = _read_regular(
+            _resolve_ref(runner_dir, style["relative_path"]), max_bytes=4096,
+        )
+        if _sha(style_bytes) != style_sha:
+            raise _bad("DRAFT_STYLE_SHA_MISMATCH")
+        try:
+            style_text = style_bytes.decode("utf-8-sig").strip()
+        except UnicodeDecodeError as exc:
+            raise _bad("DRAFT_STYLE_TEXT_INVALID") from exc
+        if (not 1 <= len(style_text) <= 2000
+            or any(ord(ch) < 32 and ch not in "\n\r\t" for ch in style_text)):
+            raise _bad("DRAFT_STYLE_TEXT_INVALID")
+        proof["style_sha256"] = style_sha
+
+    if "bowl_location" in value:
+        location = value["bowl_location"]
+        if (not isinstance(location, dict)
+            or set(location) != {"motion_digest", "source", "frame_side"}):
+            raise _bad("DRAFT_BOWL_LOCATION_SCHEMA_INVALID")
+        digest = _validate_sha(location["motion_digest"])
+        source = location["source"]
+        side = location["frame_side"]
+        stages = package["stage_results"]
+        bible = stages["video_bible.v1"]
+        marker = stages.get("dynamic_story_review.v1")
+        direction = bible.get("camera_rules", {}).get("screen_direction")
+        # 01. Never allow a free-form rewrite, a static-story substitution,
+        #     or a direction change. The local operator selects the exact
+        #     already-reviewed anchor and fixed camera-space side.
+        if (
+            not isinstance(marker, dict)
+            or marker.get("policy") != "dynamic-pet-feeding-v1.0.0"
+            or marker.get("motion_digest") != digest
+            or f"dynamic_motion_digest={digest}" not in bible.get("global_continuity_notes", [])
+            or not isinstance(source, str) or not 1 <= len(source) <= 80
+            or f"fixed bowl position: {source}" not in bible.get("continuity_anchors", [])
+            or (side, direction) not in (
+                ("RIGHT", "LEFT_TO_RIGHT"), ("LEFT", "RIGHT_TO_LEFT"),
+            )
+        ):
+            raise _bad("DRAFT_BOWL_LOCATION_SCOPE_MISMATCH")
+        proof["bowl_location"] = {
+            "motion_digest": digest, "source": source,
+            "rendered": f"the fixed floor position on frame {side.lower()}",
+            "frame_side": side,
+        }
+    return style_text, proof
+
+
+def _apply_draft_guidance(frame: dict, style: str, proof: dict) -> str:
+    """Derive one review-only render prompt, without modifying the Core kit."""
+    prompt = frame["still_prompt"]
+    location = proof.get("bowl_location")
+    if location is not None:
+        if location["source"] not in prompt:
+            raise _bad("DRAFT_BOWL_LOCATION_NOT_IN_FROZEN_PROMPT")
+        prompt = prompt.replace(location["source"], location["rendered"])
+        if frame["order"] == 3:
+            prompt += "; the pet stands beside the stationary bowl, all four paws on the floor"
+    if style and style not in prompt:
+        prompt += "; visual style: " + style
+    if "mtai_dog" not in prompt.split(","):
+        prompt = "mtai_dog, " + prompt
+    # 02. Keep the existing Core still-prompt envelope; do not truncate locks.
+    if len(prompt) > 5000:
+        raise _bad("DRAFT_GUIDANCE_PROMPT_TOO_LONG")
+    return prompt
+
+
 def prepare_package_batch(*, package_file: Path, package_sha: str,
                           bindings_file: Path, runner_file: Path, lora_file: Path,
                           output_dir: Path, variant: int, selected_shot: str | None = None) -> dict:
@@ -384,7 +474,10 @@ def prepare_package_batch(*, package_file: Path, package_sha: str,
         raise _bad("CORE_DRAFT_PROFILE_UNSUPPORTED")
     kit_digest, frames = keyframes(package, allow_vertical_guidance=True, allow_i2v_guidance=True)
     bindings = _read_json(bindings_file)
-    if (set(bindings) != {"schema", "creative_package_sha256", "shots"}
+    if (set(bindings) not in (
+            {"schema", "creative_package_sha256", "shots"},
+            {"schema", "creative_package_sha256", "shots", "draft_guidance"},
+        )
         or bindings["schema"] != "picotoo.flux-board-reference-map.v1"
         or bindings["creative_package_sha256"] != package_sha
         or not isinstance(bindings["shots"], dict)
@@ -395,6 +488,11 @@ def prepare_package_batch(*, package_file: Path, package_sha: str,
         raise _bad("CORE_SHOT_REFERENCES_MISSING")
     if output_dir.exists() or output_dir.is_symlink() or not output_dir.parent.is_dir():
         raise _bad("OUTPUT_DIR_MUST_BE_NEW")
+    style, guidance = ("", {})
+    if "draft_guidance" in bindings:
+        style, guidance = _resolve_draft_guidance(
+            package, bindings["draft_guidance"], runner_file.parent,
+        )
     records, jobs = [], []
     # 02. Stage the entire batch privately. Missing or changed references in
     #     shot 3 must not publish a partial shot 1/2 export.
@@ -406,11 +504,14 @@ def prepare_package_batch(*, package_file: Path, package_sha: str,
             shot_id, order = frame["shot_id"], frame["order"]
             seed = int.from_bytes(hashlib.sha256(
                 f"{package_sha}|{shot_id}|{variant}".encode("utf-8")).digest()[:8], "big") & ((1 << 63) - 1)
-            # 03. Preserve the complete frozen still prompt; add only the
-            #     known trained LoRA trigger if it is not already the first token.
-            prompt = frame["still_prompt"]
-            if "mtai_dog" not in prompt.split(","):
-                prompt = "mtai_dog, " + prompt
+            # 03. Legacy maps keep their exact prompt behavior. An explicit
+            #     draft-guidance map records a separate rendering projection.
+            if guidance:
+                prompt = _apply_draft_guidance(frame, style, guidance)
+            else:
+                prompt = frame["still_prompt"]
+                if "mtai_dog" not in prompt.split(","):
+                    prompt = "mtai_dog, " + prompt
             request = {
                 "schema": REQUEST_SCHEMA, "creative_package_sha256": package_sha,
                 "keyframe_kit_digest": kit_digest, "source_output_profile": source_profile,
@@ -436,6 +537,7 @@ def prepare_package_batch(*, package_file: Path, package_sha: str,
                 "graph_canonical_sha256": result["graph_canonical_sha256"],
                 "handoff_manifest_sha256": _sha((folder / "flux_board_handoff_manifest.json").read_bytes()),
                 "still_prompt_sha256": _sha(frame["still_prompt"].encode("utf-8")),
+                **({"applied_prompt_sha256": _sha(prompt.encode("utf-8"))} if guidance else {}),
                 "review_checklist": frame["review_checklist"],
             })
         # 04. Unique batch destination under the original runner directory.
@@ -457,6 +559,7 @@ def prepare_package_batch(*, package_file: Path, package_sha: str,
             #     remain portrait-only in the existing collector.
             "source_output_profile": source_profile,
             "variant": variant, "selected_shot": selected_shot, "shots": records,
+            **({"draft_guidance": guidance} if guidance else {}),
             "production_authorized": False, "owner_approved": False, "gpu_post": 0,
         }
         (payload / "batch_manifest.json").write_bytes(
