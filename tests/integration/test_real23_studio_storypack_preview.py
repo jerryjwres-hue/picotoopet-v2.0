@@ -467,11 +467,12 @@ def scoped_story(studio):
 
 
 @pytest.mark.parametrize(
-    ("dynamic", "model_declares_human", "portrait"),
-    [(False, False, False), (True, False, False), (True, True, False), (True, False, True)],
+    ("dynamic", "model_declares_human", "portrait", "preset"),
+    [(False, False, False, False), (True, False, False, False),
+     (True, True, False, False), (True, False, True, False), (True, False, True, True)],
 )
 def test_scoped_goal_pins_exact_existing_packet_and_local_workflow(
-    studio, scoped_story, dynamic, model_declares_human, portrait,
+    studio, scoped_story, dynamic, model_declares_human, portrait, preset,
 ):
     from picotoopet_core.autonomous.discovery import ContentDiscoveryCoordinator
     from picotoopet_core.autonomous.evidence_ledger import CanonicalEvidenceLedger
@@ -489,7 +490,9 @@ def test_scoped_goal_pins_exact_existing_packet_and_local_workflow(
 
     # One existing dynamic case also exercises the future-episode guidance input.
     # The recovered legacy path has its own distinct regression below.
-    if dynamic and portrait:
+    if preset:
+        scoped_story["research_guidance_preset"] = "shortform.soft_cgi.v1"
+    elif dynamic and portrait:
         scoped_story["research_guidance"] = {
             "rules": [{
                 "rule_id": "synthetic-framing", "category": "camera",
@@ -517,6 +520,14 @@ def test_scoped_goal_pins_exact_existing_packet_and_local_workflow(
     assert len(binding["owner_evidence"]) == 3
     assert binding["subject_sha256"] == scoped_story["confirmed_subject_sha256"]
     assert set(binding["assets"]) == {"character", "scene", "style"}
+    if preset:
+        from picotoopet_core.creative.research_guidance import shortform_soft_cgi_guidance
+        assert binding["research_guidance"] == shortform_soft_cgi_guidance().model_dump(mode="json")
+        # 01. Reject ambiguous input without creating a second Goal.
+        ambiguous = {**scoped_story, "research_guidance": binding["research_guidance"]}
+        assert studio.post(SCOPED_ROUTE, json=ambiguous, headers=headers).status_code == 422
+    elif not (dynamic and portrait):
+        assert "research_guidance" not in binding
     workflow = services.workflows.get_workflow(created["workflow_id"])
     step = next(item for item in workflow.steps if item.step_key == "research-evidence")
     assert step.payload["owner_review_packet_sha256"] == scoped_story["reviewed_packet_sha256"]

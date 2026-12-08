@@ -8,14 +8,17 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from picotoopet_core.autonomous.goal_recovery import verified_owner_recovery
 from picotoopet_core.autonomous.owner_subject_evidence import OwnerSubjectEvidencePacket
 from picotoopet_core.creative.director import parse_goal_directives
 from picotoopet_core.creative.dynamic_pet_story import build_dynamic_motion_proposal
-from picotoopet_core.creative.research_guidance import ResearchGuidanceV1
+from picotoopet_core.creative.research_guidance import (
+    ResearchGuidanceV1, shortform_soft_cgi_guidance,
+)
 from picotoopet_core.domain.storypack import StoryPackV1, storypack_preview
 from picotoopet_core.domain.storypack_assets import inspect_recorded_asset_refs
 from picotoopet_core.domain.storypack_goal_intake import build_storypack_goal_intake
@@ -31,6 +34,14 @@ class ScopedStoryGoalRequest(BaseModel):
     reviewed_packet_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     confirmed_subject_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     research_guidance: ResearchGuidanceV1 | None = None
+    # 00. Opt-in only; resolve to the existing digest-bound advice contract.
+    research_guidance_preset: Literal["shortform.soft_cgi.v1"] | None = None
+
+    @model_validator(mode="after")
+    def exclusive_guidance(self) -> ScopedStoryGoalRequest:
+        if self.research_guidance is not None and self.research_guidance_preset is not None:
+            raise ValueError("STORY_GOAL_GUIDANCE_AMBIGUOUS")
+        return self
 
 
 def prepare_scoped_story_goal(payload: ScopedStoryGoalRequest, services) -> tuple[dict, dict]:
@@ -121,10 +132,12 @@ def prepare_scoped_story_goal(payload: ScopedStoryGoalRequest, services) -> tupl
         motion = build_dynamic_motion_proposal(pack)
         binding["dynamic_storypack"] = pack.model_dump(mode="json")
         binding["dynamic_motion_digest"] = motion["motion_digest"]
-    if payload.research_guidance is not None:
-        # Fresh episodes reuse the same local, non-authoritative guidance contract.
-        # The existing source digest seals this binding; Owner review is still mandatory.
-        binding["research_guidance"] = payload.research_guidance.model_dump(mode="json")
+    guidance = (shortform_soft_cgi_guidance() if payload.research_guidance_preset is not None
+                else payload.research_guidance)
+    if guidance is not None:
+        # Seal expanded rules, not a mutable preset name. Existing Goal replay
+        # and Owner confirmation continue to use the exact guidance digest.
+        binding["research_guidance"] = guidance.model_dump(mode="json")
     return proposal, binding
 
 
