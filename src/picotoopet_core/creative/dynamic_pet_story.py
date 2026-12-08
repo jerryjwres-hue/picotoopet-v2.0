@@ -24,6 +24,7 @@ from .video_bible import (
     NegativeConcept,
     DynamicPetOnlyVideoBibleDraft,
     CompiledSceneSpec,
+    SceneSpec,
     ShotBible,
     SubjectIdentity,
 )
@@ -212,7 +213,7 @@ def bind_dynamic_bible_proposal(
     pack: StoryPackV1,
     script: CreativeScriptResult,
     subject: SubjectIdentity,
-    scene: CompiledSceneSpec,
+    scene: SceneSpec | CompiledSceneSpec,
 ) -> DynamicPetOnlyVideoBibleDraft:
     """Project to the existing Bible draft; deliberately impossible to auto-pass.
 
@@ -247,8 +248,9 @@ def bind_dynamic_bible_proposal(
     ]
     return DynamicPetOnlyVideoBibleDraft(
         subject=subject,
-        # Accept the original short SceneSpec at the pure preview boundary as well.
-        scenes=[CompiledSceneSpec.model_validate(scene.model_dump(mode="json"))],
+        # Preserve the original short-scene type and exact bytes; only the
+        # deterministic compiled branch needs the expanded scene bound.
+        scenes=[scene],
         camera_rules=CameraRules(
             screen_direction=motion.screen_direction,
             allowed_movements=[CameraMovement.STATIC],

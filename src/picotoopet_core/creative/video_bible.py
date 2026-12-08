@@ -202,7 +202,7 @@ class PetOnlyVideoBibleDraft(VideoBibleDraft):
 class DynamicPetOnlyVideoBibleDraft(PetOnlyVideoBibleDraft):
     """Used exclusively by the deterministic, Owner-bound dynamic projection."""
 
-    scenes: list[CompiledSceneSpec] = Field(min_length=1, max_length=8)
+    scenes: list[SceneSpec | CompiledSceneSpec] = Field(min_length=1, max_length=8)
 
 
 class VideoBible(VideoBibleDraft):
@@ -210,7 +210,7 @@ class VideoBible(VideoBibleDraft):
 
     # Legacy product narratives retain their exact bytes; the new pet-only mode seals null.
     product: ProductIdentity | None = None
-    scenes: list[CompiledSceneSpec] = Field(min_length=1, max_length=8)
+    scenes: list[SceneSpec | CompiledSceneSpec] = Field(min_length=1, max_length=8)
     bible_id: str = Field(pattern=_ID, max_length=80)
     goal_id: str = Field(min_length=1, max_length=120)
     source_set_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
