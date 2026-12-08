@@ -33,6 +33,9 @@ MIN_SHOT_SECONDS = 2.0
 MAX_BIBLE_SHOTS = 24
 # Conservative bound under ProductionTaskPlan.positive_prompt (5000).
 PROMPT_BUDGET_CHARS = 4500
+# Compiled scene is copied verbatim into ShotPlanItem.environment (1200).
+# The Owner-authored base scene remains capped at 300 in StateFactsV1.
+COMPOSED_SCENE_MAX_CHARS = 1200
 _ID = r"^[A-Za-z0-9_.-]+$"
 _Phrase = Annotated[str, Field(min_length=1, max_length=200)]
 
@@ -135,7 +138,7 @@ class ProductIdentity(_Strict):
 
 class SceneSpec(_Strict):
     scene_id: str = Field(pattern=_ID, max_length=80)
-    environment_phrase: str = Field(min_length=1, max_length=300)
+    environment_phrase: str = Field(min_length=1, max_length=COMPOSED_SCENE_MAX_CHARS)
     lighting_phrase: str = Field(min_length=1, max_length=200)
     palette: list[str] = Field(min_length=1, max_length=6)
 

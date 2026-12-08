@@ -902,6 +902,7 @@ def test_dynamic_motion_uses_existing_bible_and_shot_plan_but_stays_unapproved()
 
 def _verify_dynamic_creative_and_production_gate(
     studio, created, binding, job, source, *, model_declares_human=False, portrait=False,
+    resume_projection=False, monkeypatch=None,
 ):
     """Real SQLite owner review and canonical durable Creative stages, CPU model fixture only.
 
@@ -953,6 +954,15 @@ def _verify_dynamic_creative_and_production_gate(
         "camera_lock.allowed_framings": [item["framing"] for item in motion["shots"]],
         "allowed_events": [item["event"] for item in motion["shots"]],
     }
+    if resume_projection:
+        # Legal base scene, but the old composition exceeded 300 characters.
+        values["scene_lock.environment"] = (
+            "dining room doorway and corner; warm wooden cabinets and fixed countertop; "
+            "open floor path between the pet and the dinner bowl; pale walls and "
+            "stationary furniture with consistent placement in every view; "
+            "low camera axis with unchanged doorway and floor geometry"
+        )
+        assert len(values["scene_lock.environment"]) <= 300
     body = {
         "goal_id": created["goal_id"],
         "review_actor_id": principal.actor_id,
@@ -1043,7 +1053,69 @@ def _verify_dynamic_creative_and_production_gate(
         "creative_job_id": job.creative_job_id, "source_set_digest": job.source_set_digest,
         "creative_profile": job.creative_profile.value,
     })
-    outcome = coordinator.handler(task)
+    if resume_projection:
+        from picotoopet_core.autonomous.owner_structured_review import OwnerDynamicProjectionResumeRequest
+        from picotoopet_core.creative.models import CreativeStageKind
+
+        # Exercise the real durable stage loop with the historical 300-char limit.
+        original_projection = CreativeIntelligenceCoordinator._dynamic_stage_payload
+
+        def old_projection(kind, binding, source, previous):
+            result = original_projection(kind, binding, source, previous)
+            if kind is CreativeStageKind.VIDEO_BIBLE:
+                assert len(result["scenes"][0]["environment_phrase"]) > 300
+                raise ValueError("historical 300 character scene constraint")
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(CreativeIntelligenceCoordinator, "_dynamic_stage_payload",
+                          staticmethod(old_projection))
+            failed = coordinator.handler(task)
+        assert failed.summary["status"] == "NeedsHuman"
+        assert model.calls == ["idea_ranking.v1", "creative_brief.v1"]
+        assert services.creative.get_package(job.creative_job_id) is None
+        failed_stage = services.creative_repository.get_stage(
+            job.creative_job_id, CreativeStageKind.VIDEO_BIBLE,
+        )
+        assert failed_stage.failure_code == "CREATIVE_DYNAMIC_PROJECTION_REJECTED"
+        prior = {
+            kind: services.creative_repository.get_stage(job.creative_job_id, kind)
+            for kind in (CreativeStageKind.IDEA_RANKING, CreativeStageKind.CREATIVE_BRIEF,
+                         CreativeStageKind.SCRIPT)
+        }
+        parent = db.fetchone("SELECT task_id FROM tasks WHERE resource_tag=?",
+                             (f"creative:{job.creative_job_id}",))
+        # Fixture invokes the handler directly; record the terminal queue state
+        # that a real Worker commits after receiving the handler summary.
+        db.execute("UPDATE tasks SET status='Completed' WHERE task_id=?", (parent["task_id"],))
+        request = OwnerDynamicProjectionResumeRequest(
+            creative_job_id=job.creative_job_id, commitment_id=trusted.commitment_id,
+            source_set_digest=job.source_set_digest,
+        )
+        before = db.scalar("SELECT COUNT(*) FROM canonical_evidence")
+        with pytest.raises(OwnerStructuredReviewError):
+            review.resume_dynamic_projection(
+                created["goal_id"], request.model_copy(update={"commitment_id": "wrong"}), principal,
+            )
+        with pytest.raises(OwnerStructuredReviewError):
+            review.resume_dynamic_projection(
+                created["goal_id"], request, principal.model_copy(update={"actor_id": "wrong"}),
+            )
+        resume = review.resume_dynamic_projection(created["goal_id"], request, principal)
+        assert review.resume_dynamic_projection(created["goal_id"], request, principal) == resume
+        assert resume.parent_task_id == parent["task_id"]
+        assert resume.failed_stage_run_id == failed_stage.stage_run_id
+        assert resume.new_model_calls_authorized is False and resume.gpu_post_authorized is False
+        assert db.scalar("SELECT COUNT(*) FROM canonical_evidence") == before
+        assert db.scalar("SELECT COUNT(*) FROM tasks WHERE resource_tag=?",
+                         (f"creative:{job.creative_job_id}",)) == 2
+        task = services.queue.get(resume.task_id)
+        assert task.payload["projection_resume"]["failed_stage"] == failed_stage.model_dump(mode="json")
+        outcome = coordinator.handler(task)
+        assert {kind: services.creative_repository.get_stage(job.creative_job_id, kind)
+                for kind in prior} == prior
+    else:
+        outcome = coordinator.handler(task)
     assert outcome.summary["status"] == "creative_ready", (
         outcome.summary, services.creative.get_job(job.creative_job_id)
     )
@@ -1057,6 +1129,12 @@ def _verify_dynamic_creative_and_production_gate(
         assert stages["research_guidance_review.v1"]["guidance_digest"] == proposal.research_guidance.digest
         assert stages["research_guidance_review.v1"]["render_authorized"] is False
     assert len(stages["keyframe_kit.v1"]["keyframes"]) == 3
+    if resume_projection:
+        scene = stages["video_bible.v1"]["scenes"][0]["environment_phrase"]
+        assert len(scene) > 300
+        assert values["scene_lock.environment"] in scene
+        assert all(scene in item["still_prompt"] for item in stages["keyframe_kit.v1"]["keyframes"])
+        assert all(item["environment"] == scene for item in stages["shot_plan.v1"]["shots"])
     assert stages["creative_brief.v1"]["output_profile_id"] == (
         "video.vertical.v1" if portrait else "video.landscape.v1"
     )
@@ -1418,4 +1496,5 @@ def test_legacy_dynamic_recovery_preserves_frozen_job_and_uses_guidance(
     # 04. Exercise the real Owner commit, model adapter, package and production reference gate.
     _verify_dynamic_creative_and_production_gate(
         studio, {"goal_id": goal.goal_id}, expected_binding, job, frozen,
+        resume_projection=legacy_search, monkeypatch=monkeypatch,
     )

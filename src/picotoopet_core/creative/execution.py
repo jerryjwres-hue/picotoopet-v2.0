@@ -30,6 +30,7 @@ from .dynamic_pet_story import (
     DYNAMIC_PET_POLICY,
     bind_dynamic_bible_proposal,
     build_dynamic_motion_proposal,
+    compose_dynamic_environment,
 )
 from .models import (
     CreativeBriefResult,
@@ -40,6 +41,7 @@ from .models import (
     CreativeQualityOutcome,
     CreativeScriptResult,
     CreativeStageKind,
+    CreativeStageRunRecord,
 )
 from .package import CreativePackageFinalizer
 from .profiles import (
@@ -92,12 +94,25 @@ class _Adapter(Protocol):
     ) -> dict[str, Any]: ...
 
 
+# Explicit continuation archives the exact failed row and prior stage hashes.
+# It changes neither a Goal nor the production permission boundary.
+class DynamicProjectionResumeV1(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    commitment_id: str
+    failed_stage: CreativeStageRunRecord
+    prior_stage_record_digests: dict[str, str]
+
+
 class CreativeTaskPayload(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     creative_job_id: str
     source_set_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     creative_profile: CreativeProfile
+    projection_resume: DynamicProjectionResumeV1 | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
     @classmethod
     def from_task(cls, task: TaskRecord) -> CreativeTaskPayload:
@@ -575,6 +590,21 @@ class CreativeIntelligenceCoordinator:
                     job.creative_job_id, CreativeStageKind.VIDEO_BIBLE,
                     "TRUSTED_DYNAMIC_OWNER_COMMITMENT_CHANGED",
                 )
+        resume = payload.projection_resume
+        if resume is not None:
+            # CPU-only continuation never falls back to fresh model stages.
+            from .projection_resume import verify_resume_stage_records, verify_resume_task
+
+            if (
+                trusted_pet is None or trusted_pet.dynamic_pack is None
+                or trusted_pet.commitment_id != resume.commitment_id
+                or not verify_resume_task(self.database, task, job, resume)
+                or not verify_resume_stage_records(self.repository, job, resume)
+            ):
+                return self._fail_closed_reused_stage(
+                    job.creative_job_id, CreativeStageKind.VIDEO_BIBLE,
+                    "CREATIVE_PROJECTION_RESUME_STALE",
+                )
         previous: dict[str, dict[str, Any]] = {}
         for stage_definition in profile.stages:
             stage_kind = stage_definition.stage_kind
@@ -643,6 +673,15 @@ class CreativeIntelligenceCoordinator:
                 input_digest=input_digest,
                 template_version=stage_definition.template_version,
             )
+            if resume is not None and stage_kind.value in resume.prior_stage_record_digests:
+                if (
+                    stage.status != "Completed" or stage.result is None
+                    or canonical_sha256(stage.model_dump(mode="json"))
+                    != resume.prior_stage_record_digests[stage_kind.value]
+                ):
+                    return self._fail_closed_reused_stage(
+                        job.creative_job_id, stage_kind, "CREATIVE_PROJECTION_RESUME_STALE",
+                    )
             if stage.status == "Completed" and stage.result is not None:
                 problem = self._completed_stage_problem(
                     stage_kind, stage.result, previous, source_set, profile.profile_id
@@ -1079,12 +1118,9 @@ class CreativeIntelligenceCoordinator:
             raise ValueError("CREATIVE_DYNAMIC_BINDING_REQUIRED")
         # Include the same bowl geometry, floor support and layout in every still;
         # existing KeyframeKit only carries the environment phrase, not all anchors.
-        environment = (
-            f"{scene.environment}; {authored.bowl_description} fixed at "
-            f"{authored.bowl_location} on {authored.support_surface}"
+        environment = compose_dynamic_environment(
+            scene.environment, scene.temporary_accessories, authored,
         )
-        if scene.temporary_accessories:
-            environment += "; accessories: " + ", ".join(scene.temporary_accessories)
         draft = bind_dynamic_bible_proposal(
             pack, script,
             SubjectIdentity(

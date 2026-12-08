@@ -97,3 +97,19 @@ ledger collisions, and foreign pet evidence fail closed. Search aliases remain
 unverified research inference: no synthetic ledger inserts, no change to original
 source bytes, no Owner facts or authorization from search output. This is a
 Core-only additive recovery fix; the Owner API wire shape is unchanged.
+
+
+### E01 deterministic projection continuation
+
+Owner-reviewed scene text stays capped at 300 characters. The lossless compiled
+scene (fixed bowl, floor, location and accessories) now matches the existing
+ShotPlan environment bound of 1200 and unchanged total prompt budget. Owner
+preview checks the composed-scene bound before commitment. Explicit loopback
+Owner-authenticated `POST /api/v1/owner-structured-reviews/goals/{goal_id}/resume-projection`
+accepts the original Job, source digest and commitment ID. It admits only the
+terminal legacy scene-overflow failure, revalidates source, assets, prior stage
+inputs and quality, and preflights Bible, ShotPlan and keyframe prompts without
+calling a model. One idempotent child task preserves the original task and
+failed-stage snapshot in its payload; three completed stages are reused.
+No new facts, Goal, Job, reference approval or render authorization are created.
+Both Core and Worker must support this contract.

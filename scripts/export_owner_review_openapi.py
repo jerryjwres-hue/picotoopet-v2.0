@@ -58,6 +58,7 @@ def merge_owner_review_contract(
     expected_paths = {
         _PATH_PREFIX + "goals/{goal_id}/proposal",
         _PATH_PREFIX + "goals/{goal_id}/recover-subject",
+        _PATH_PREFIX + "goals/{goal_id}/resume-projection",
         _PATH_PREFIX + "preview",
         _PATH_PREFIX + "commit",
     }

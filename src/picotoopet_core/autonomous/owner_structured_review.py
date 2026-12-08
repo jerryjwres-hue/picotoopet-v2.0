@@ -20,7 +20,8 @@ from picotoopet_core.autonomous.evidence_ledger import (
 )
 from picotoopet_core.creative.director import parse_goal_directives
 from picotoopet_core.creative.dynamic_pet_story import (
-    DYNAMIC_PET_POLICY, build_dynamic_motion_proposal,
+    DYNAMIC_PET_POLICY, DynamicFeedingV1, build_dynamic_motion_proposal,
+    compose_dynamic_environment,
 )
 from picotoopet_core.domain.storypack_scoped_goal import (
     ScopedStoryGoalRequest,
@@ -316,6 +317,28 @@ class OwnerSubjectRecoveryRequest(_Strict):
     scoped_story: ScopedStoryGoalRequest | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+
+
+class OwnerDynamicProjectionResumeRequest(_Strict):
+    """Same-Job CPU continuation bound to the existing Owner commitment."""
+
+    creative_job_id: str = Field(min_length=1, max_length=100)
+    commitment_id: str = Field(min_length=1, max_length=160)
+    source_set_digest: str = Field(pattern=_DIGEST)
+
+
+class OwnerDynamicProjectionResumeResult(_Strict):
+    goal_id: str
+    creative_job_id: str
+    commitment_id: str
+    task_id: str
+    parent_task_id: str
+    failed_stage_run_id: str
+    previous_failure: Literal["CREATIVE_DYNAMIC_PROJECTION_REJECTED"] = (
+        "CREATIVE_DYNAMIC_PROJECTION_REJECTED"
+    )
+    new_model_calls_authorized: Literal[False] = False
+    gpu_post_authorized: Literal[False] = False
 
 
 class OwnerSubjectRecoveryResult(_Strict):
@@ -623,6 +646,48 @@ class OwnerStructuredReviewService:
                 raise OwnerStructuredReviewError(409, "OWNER_SUBJECT_RECOVERY_STALE")
         return result
 
+    def resume_dynamic_projection(
+        self, goal_id: str, request: OwnerDynamicProjectionResumeRequest,
+        principal: OwnerPrincipal,
+    ) -> OwnerDynamicProjectionResumeResult:
+        """Authorize a continuation, with no new Owner facts or production rights."""
+        from picotoopet_core.creative.execution import load_trusted_pet_creative_binding
+        from picotoopet_core.creative.projection_resume import enqueue_projection_resume
+
+        if self._services is None:
+            raise OwnerStructuredReviewError(409, "CREATIVE_PROJECTION_RESUME_UNAVAILABLE")
+        with self.database.transaction() as connection:
+            snapshot = self._snapshot(goal_id)
+            self._authorize_subject(principal, snapshot.subject_key)
+            if (
+                snapshot.creative_job_id != request.creative_job_id
+                or snapshot.source_set_digest != request.source_set_digest
+            ):
+                raise OwnerStructuredReviewError(409, "CREATIVE_PROJECTION_RESUME_STALE")
+            try:
+                job = self._services.creative_repository.get_job(request.creative_job_id)
+                binding = load_trusted_pet_creative_binding(self.database, job)
+            except (KeyError, ValueError) as error:
+                raise OwnerStructuredReviewError(409, "CREATIVE_PROJECTION_RESUME_STALE") from error
+            self._authorize_actor(principal, binding.review_actor_id)
+            if (
+                binding.goal_id != goal_id or binding.commitment_id != request.commitment_id
+                or binding.dynamic_pack is None
+            ):
+                raise OwnerStructuredReviewError(409, "CREATIVE_PROJECTION_RESUME_STALE")
+            try:
+                task, marker = enqueue_projection_resume(
+                    self._services, connection, job, binding,
+                )
+            except (KeyError, ValueError, OSError) as error:
+                raise OwnerStructuredReviewError(409, "CREATIVE_PROJECTION_RESUME_NOT_ELIGIBLE") from error
+            return OwnerDynamicProjectionResumeResult(
+                goal_id=goal_id, creative_job_id=job.creative_job_id,
+                commitment_id=binding.commitment_id, task_id=task.task_id,
+                parent_task_id=task.parent_task_id,
+                failed_stage_run_id=marker.failed_stage.stage_run_id,
+            )
+
     def proposal(
         self,
         goal_id: str,
@@ -807,6 +872,21 @@ class OwnerStructuredReviewService:
                     reasons=("OWNER_REVIEW_DYNAMIC_POLICY_PREREQUISITES_INVALID",),
                     state_facts=None,
                     story_policy_opt_in=request.story_policy_opt_in,
+                )
+            # Reject over-budget composed text before commitment, without truncating
+            # or changing any Owner-confirmed scene or motion facts.
+            try:
+                compose_dynamic_environment(
+                    state_facts.scene_lock.environment,
+                    state_facts.scene_lock.temporary_accessories,
+                    DynamicFeedingV1.model_validate(details),
+                )
+            except ValueError:
+                return self._preview_result(
+                    proposal=proposal, review_digest=review_digest,
+                    outcome="NEEDS_HUMAN",
+                    reasons=("CREATIVE_DYNAMIC_SCENE_PROJECTION_TOO_LONG",),
+                    state_facts=None, story_policy_opt_in=request.story_policy_opt_in,
                 )
         return self._preview_result(
             proposal=proposal,

@@ -316,6 +316,7 @@ def test_owner_review_openapi_has_frozen_paths_and_examples(tmp_path: Path) -> N
     paths = document["paths"]
 
     assert "/api/v1/owner-structured-reviews/goals/{goal_id}/proposal" in paths
+    assert "/api/v1/owner-structured-reviews/goals/{goal_id}/resume-projection" in paths
     assert "/api/v1/owner-structured-reviews/preview" in paths
     assert "/api/v1/owner-structured-reviews/commit" in paths
     preview_schema = document["components"]["schemas"]["OwnerStructuredReviewPreviewRequest"]

@@ -8,6 +8,8 @@ from fastapi import APIRouter, Depends, Header, Request, status
 
 from picotoopet_core.api.errors import ApiError
 from picotoopet_core.autonomous.owner_structured_review import (
+    OwnerDynamicProjectionResumeRequest,
+    OwnerDynamicProjectionResumeResult,
     OwnerStructuredReviewCommit,
     OwnerStructuredReviewCommitRequest,
     OwnerStructuredReviewError,
@@ -54,6 +56,21 @@ def recover_owner_subject(
         return _service(request).recover_subject(
             goal_id, payload, principal, services=request.app.state.services,
         )
+    except OwnerStructuredReviewError as error:
+        _raise_review_error(error)
+
+
+@router.post(
+    "/owner-structured-reviews/goals/{goal_id}/resume-projection",
+    response_model=OwnerDynamicProjectionResumeResult,
+)
+def resume_owner_dynamic_projection(
+    goal_id: str, payload: OwnerDynamicProjectionResumeRequest,
+    request: Request, principal: OwnerIdentity,
+) -> OwnerDynamicProjectionResumeResult:
+    """Resume a deterministic projection failure under the existing Owner commitment."""
+    try:
+        return _service(request).resume_dynamic_projection(goal_id, payload, principal)
     except OwnerStructuredReviewError as error:
         _raise_review_error(error)
 

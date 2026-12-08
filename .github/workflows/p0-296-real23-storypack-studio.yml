@@ -97,6 +97,9 @@ jobs:
           assert "post" in paths[route]
           assert "OwnerSubjectRecoveryRequest" in schemas
           assert "OwnerSubjectRecoveryResult" in schemas
+          assert "post" in paths["/api/v1/owner-structured-reviews/goals/{goal_id}/resume-projection"]
+          assert "OwnerDynamicProjectionResumeRequest" in schemas
+          assert "OwnerDynamicProjectionResumeResult" in schemas
           for name, fields in {
               "OwnerStructuredReviewProposal": ("research_guidance", "research_guidance_digest"),
               "OwnerStructuredReviewPreviewRequest": ("confirmed_guidance_digest",),

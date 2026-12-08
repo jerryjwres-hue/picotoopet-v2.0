@@ -18,6 +18,7 @@ from .video_bible import (
     BeatRole,
     CameraMovement,
     CameraRules,
+    COMPOSED_SCENE_MAX_CHARS,
     Featured,
     Handoff,
     NegativeConcept,
@@ -190,6 +191,21 @@ def build_dynamic_motion_proposal(pack: StoryPackV1) -> dict:
         "can_queue": False,
         "gpu_post_authorized": False,
     }
+
+
+def compose_dynamic_environment(
+    environment: str, accessories: list[str], motion: DynamicFeedingV1,
+) -> str:
+    """Lossless projection of the reviewed scene and authored spatial anchors."""
+    text = (
+        f"{environment}; {motion.bowl_description} fixed at "
+        f"{motion.bowl_location} on {motion.support_surface}"
+    )
+    if accessories:
+        text += "; accessories: " + ", ".join(accessories)
+    if len(text) > COMPOSED_SCENE_MAX_CHARS:
+        raise ValueError("CREATIVE_DYNAMIC_SCENE_PROJECTION_TOO_LONG")
+    return text
 
 
 def bind_dynamic_bible_proposal(
