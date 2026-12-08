@@ -145,6 +145,7 @@ public sealed partial class CreativeIntelligencePanelViewModel
     /// <summary>新路径复用现有 Human Goal；只有有效最新预览和显式用户点击才可提交。</summary>
     public bool CanCreateStoryGoal =>
         !_isAssetImportBusy && !IsStoryPackPreviewBusy && !_isStoryGoalBusy && _goalDraftObjective is not null
+        && StoryStyleIndex == 0 // B must use the guidance-aware scoped route.
         && IsValidStoryOwnerSubject(StoryOwnerSubjectKey)
         && _goalDraftDigest is not null && _goalDraftRevision == Volatile.Read(ref _storyPackRevision)
         && !string.Equals(_submittedGoalDigest, _goalDraftDigest, StringComparison.Ordinal);

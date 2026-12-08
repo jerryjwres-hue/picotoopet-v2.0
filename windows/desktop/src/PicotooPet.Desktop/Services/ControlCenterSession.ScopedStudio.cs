@@ -48,8 +48,8 @@ public sealed partial class ControlCenterSession
     public Task<string> SubmitScopedStoryGoalAsync(
         JsonElement storyPack, string projectId, string characterRef, string characterSha,
         string subjectKey, string packetDigest, string subjectDigest, string storyPackDigest,
-        string motionDigest, CancellationToken cancellationToken) =>
+        string motionDigest, CancellationToken cancellationToken, string? guidancePreset = null) =>
         WithScopedStudioClientAsync(client => client.SubmitScopedStoryGoalAsync(
             storyPack, projectId, characterRef, characterSha, subjectKey, packetDigest,
-            subjectDigest, storyPackDigest, motionDigest, cancellationToken));
+            subjectDigest, storyPackDigest, motionDigest, cancellationToken, guidancePreset));
 }

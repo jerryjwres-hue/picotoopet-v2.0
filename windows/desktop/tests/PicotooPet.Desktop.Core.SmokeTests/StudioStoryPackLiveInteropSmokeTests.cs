@@ -238,10 +238,12 @@ internal static class StudioStoryPackLiveInteropSmokeTests
             "读取的已有声明必须与已登记摘要一致");
         var goalId = await client.SubmitScopedStoryGoalAsync(
             dynamicPack, project, scope.CharacterRef, scope.CharacterSha, subject,
-            packetDigest, scope.SubjectDigest, scope.StoryDigest, scope.MotionDigest).ConfigureAwait(false);
+            packetDigest, scope.SubjectDigest, scope.StoryDigest, scope.MotionDigest,
+            guidancePreset: MacCoreClient.SoftCgiPreset).ConfigureAwait(false);
         var replayGoal = await client.SubmitScopedStoryGoalAsync(
             dynamicPack, project, scope.CharacterRef, scope.CharacterSha, subject,
-            packetDigest, scope.SubjectDigest, scope.StoryDigest, scope.MotionDigest).ConfigureAwait(false);
+            packetDigest, scope.SubjectDigest, scope.StoryDigest, scope.MotionDigest,
+            guidancePreset: MacCoreClient.SoftCgiPreset).ConfigureAwait(false);
         SmokeAssert.Equal(goalId, replayGoal, "动态 Scoped Goal 重试不能创建重复工作流");
         Console.WriteLine("REAL_CORE_WINDOWS_SCOPED_GOAL_HTTP=PASS; OWNER_PACKET_REUSE=PASS; GPU_POST=0");
     }

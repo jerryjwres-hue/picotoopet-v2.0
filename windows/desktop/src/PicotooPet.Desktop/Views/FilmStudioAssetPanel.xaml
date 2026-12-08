@@ -7,6 +7,17 @@
       <TextBlock Text="先载入剧本，再选择已有项目和素材。Core 登记副本并核验内容；不移动原文件，不批准 Owner、MASTER 或 GPU。"
                  Margin="0,5,0,8" TextWrapping="Wrap" />
       <StackPanel x:Name="AssetControls">
+        <!-- 00. Separate session drafts; no automatic asset approval. -->
+        <WrapPanel Margin="0,0,0,6">
+          <TextBlock Text="制作风格" VerticalAlignment="Center" Margin="0,0,8,0" />
+          <ComboBox x:Name="StoryStyleSelector" Width="255" SelectedIndex="0"
+                    SelectionChanged="StoryStyle_SelectionChanged" AutomationProperties.Name="制作风格">
+            <ComboBoxItem Content="A · 原版 CGI" />
+            <ComboBoxItem Content="B · Soft CGI（独立素材）" />
+          </ComboBox>
+        </WrapPanel>
+        <TextBlock Text="分别保留本次会话草稿。新风格单独选择角色、场景和风格锁；不替换原版资产。"
+                   TextWrapping="Wrap" Margin="0,0,0,6" />
         <Button x:Name="LoadDynamicPilotButton" Content="载入茅台动态三镜示例（发现 → 接近 → 进食）"
                 HorizontalAlignment="Left" Click="LoadDynamicPilot_Click" Margin="0,0,0,5" />
         <WrapPanel>

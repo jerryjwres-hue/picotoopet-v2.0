@@ -21,6 +21,23 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
         InitializeComponent();
     }
 
+    private void StoryStyle_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        // 00. Initialization may fire before the DataContext is assigned.
+        if (DataContext is not FilmStudioPageViewModel model || StoryStyleSelector is null)
+            return;
+        if (!model.Creative.TrySwitchStoryStyle(StoryStyleSelector.SelectedIndex))
+        {
+            StoryStyleSelector.SelectedIndex = model.Creative.StoryStyleIndex;
+            return;
+        }
+        OwnerIdentityInput?.Clear();
+        OwnerSceneInput?.Clear();
+        OwnerIntentInput?.Clear();
+        if (AssetStatus is not null)
+            AssetStatus.Text = "风格草稿已切换；核对本风格素材和声明后再提交。";
+    }
+
     private void Project_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         // 01. 必须选择真实活动项目，不以默认目录或草稿推测项目 ID。
@@ -60,6 +77,7 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
 
         var draft = model.Creative.StoryPackJson;
         var subject = model.Creative.StoryOwnerSubjectKey.Trim();
+        var preset = model.Creative.StoryGuidancePreset;
         if (!model.Creative.TryBeginScopedStorySubmission(draft))
         {
             AssetStatus.Text = "请先载入动态剧本，且避免与其他创意操作同时运行。";
@@ -116,6 +134,7 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
             var answer = WpfMessageBox.Show(
                 Window.GetWindow(this),
                 $"项目：{project.Title}\n宠物：{subject}\n角色字节 SHA256：{scope.CharacterSha}\n\n"
+                + "风格：" + (preset is null ? "A · 原版 CGI" : "B · Soft CGI（专属导演规则）") + "\n\n"
                 + claimSummary + "\n\n本次确定的动态动作：\n" + scope.MotionSummary
                 + "\n\n确认上述真实声明与本次剧本范围？仅登记声明并创建本地创意 Goal；"
                 + "正式主人结构化审核、关键帧批准及 GPU HOLD 仍独立有效。",
@@ -141,7 +160,7 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
             var id = await session.SubmitScopedStoryGoalAsync(
                 pack, project.ProjectId, scope.CharacterRef, scope.CharacterSha, subject,
                 packetDigest, scope.SubjectDigest, scope.StoryDigest, scope.MotionDigest,
-                CancellationToken.None);
+                CancellationToken.None, preset);
             status = "已创建/复用本地动态创意 Goal：" + id
                 + "。下一步在 Mac 完成正式主人结构化审核；GPU 未放行。";
         }

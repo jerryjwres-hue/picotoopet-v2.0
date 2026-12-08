@@ -195,6 +195,25 @@ internal static class StudioStoryPackPanelSmokeTests
             "素材改变必须令原预览与 Goal 准入失效");
         Console.WriteLine("STUDIO_ASSET_DRAFT_BINDING=PASS; STALE_DRAFT_REJECTED=PASS");
 
+        // 04. A/B drafts remain independent, including registered IDs.
+        var originalStyleDraft = vm.StoryPackJson;
+        SmokeAssert.True(vm.TrySwitchStoryStyle(1), "B profile switch");
+        SmokeAssert.Equal(string.Empty, vm.StoryPackJson, "B must not inherit A assets");
+        vm.LoadDynamicDinnerPilotDraft();
+        SmokeAssert.Equal("shortform.soft_cgi.v1", vm.StoryGuidancePreset, "B preset");
+        SmokeAssert.True(!vm.StoryPackJson.Contains(characterId, StringComparison.Ordinal)
+            && !vm.StoryPackJson.Contains(sceneId, StringComparison.Ordinal)
+            && !vm.StoryPackJson.Contains(styleId, StringComparison.Ordinal), "A assets leaked into B");
+        var bDraft = vm.StoryPackJson;
+        SmokeAssert.True(vm.TrySwitchStoryStyle(0), "A profile switch");
+        SmokeAssert.Equal(originalStyleDraft, vm.StoryPackJson, "A draft unchanged");
+        SmokeAssert.True(vm.StoryGuidancePreset is null, "legacy no preset");
+        SmokeAssert.True(vm.TrySwitchStoryStyle(1), "B restore");
+        SmokeAssert.Equal(bDraft, vm.StoryPackJson, "B draft unchanged");
+        SmokeAssert.True(vm.TryBeginAssetImport(bDraft), "freeze during import");
+        SmokeAssert.True(!vm.TrySwitchStoryStyle(0), "busy style change denied");
+        vm.EndAssetImport();
+
         vm.StoryPackJson = string.Empty;
         SmokeAssert.True(!vm.CanPreviewStoryPack, "清空草稿应立即关闭按钮");
     }

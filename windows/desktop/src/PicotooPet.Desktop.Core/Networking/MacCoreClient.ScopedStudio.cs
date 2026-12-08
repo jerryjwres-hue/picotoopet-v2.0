@@ -110,12 +110,51 @@ public sealed partial class MacCoreClient
         }
     }
 
-    // 03. 对冻结剧本与证据范围创建现有 Goal；拒绝任何错误范围或未绑定的回执。
+    // 03. Versioned style; omit the field entirely for existing legacy clients.
+    public const string SoftCgiPreset = "shortform.soft_cgi.v1";
+
+    public static JsonElement WithScopedStoryStyle(JsonElement body, string? preset)
+    {
+        if (preset is null) return body;
+        if (preset != SoftCgiPreset) throw new ArgumentException("Unsupported style preset.");
+        var wrapper = System.Text.Json.Nodes.JsonNode.Parse(body.GetRawText())!.AsObject();
+        wrapper["research_guidance_preset"] = preset;
+        return JsonElement.Parse(wrapper.ToJsonString());
+    }
+
+    public static bool ScopedStoryStyleMatches(JsonElement binding, string? preset)
+    {
+        if (preset is null) return !binding.TryGetProperty("research_guidance", out _);
+        if (preset != SoftCgiPreset
+            || !binding.TryGetProperty("research_guidance", out var guidance)
+            || !AssetStringIs(guidance, "schema_version", "creative.research_guidance.v1")
+            || !AssetStringIs(guidance, "attribution_status", "UNVERIFIED")
+            || !AssetBoolIs(guidance, "local_only", true)
+            || !guidance.TryGetProperty("rules", out var rules)
+            || rules.ValueKind != JsonValueKind.Array || rules.GetArrayLength() != 7)
+            return false;
+        var expected = new[] { "story-hook", "reaction-restraint", "camera-readable",
+            "motion-causal", "scene-coherence", "lighting-soft", "editing-payoff" };
+        for (var i = 0; i < expected.Length; i++)
+        {
+            if (!AssetStringIs(rules[i], "rule_id", expected[i])
+                || !AssetStringIs(rules[i], "source_artifact_sha256",
+                    "80c5b1407fd53df6018e8289c89df4c16d9ea2ad1e61317e404e076eedf06ea3")
+                || !rules[i].TryGetProperty("guidance", out var text)
+                || text.ValueKind != JsonValueKind.String
+                || string.IsNullOrWhiteSpace(text.GetString()))
+                return false;
+        }
+        // Existing formal Owner review binds the complete guidance digest.
+        return true;
+    }
+
+    // 04. Submit scoped creative intent, never production authorization.
     public async Task<string> SubmitScopedStoryGoalAsync(
         JsonElement storyPack, string projectId, string characterRef, string characterSha,
         string subjectKey, string reviewedPacketDigest, string subjectDigest,
         string storyPackDigest, string motionDigest,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, string? guidancePreset = null)
     {
         RequireScope(projectId, characterRef, subjectKey, characterSha);
         if (!IsScopeDigest(reviewedPacketDigest) || !IsScopeDigest(subjectDigest)
@@ -134,6 +173,7 @@ public sealed partial class MacCoreClient
             reviewed_packet_sha256 = reviewedPacketDigest,
             confirmed_subject_sha256 = subjectDigest,
         });
+        body = WithScopedStoryStyle(body, guidancePreset);
         if (JsonSerializer.SerializeToUtf8Bytes(body, JsonOptions).Length > MaxStoryPackRequestBytes)
         {
             throw new ArgumentException("绑定后的剧本超过 128 KiB。");
@@ -159,6 +199,7 @@ public sealed partial class MacCoreClient
             || !AssetStringIs(binding, "subject_sha256", subjectDigest)
             || !AssetStringIs(binding, "storypack_sha256", storyPackDigest)
             || !AssetStringIs(binding, "dynamic_motion_digest", motionDigest)
+            || !ScopedStoryStyleMatches(binding, guidancePreset)
             || !binding.TryGetProperty("assets", out var assets)
             || !assets.TryGetProperty("character", out var character)
             || !AssetStringIs(character, "artifact_id", characterRef)
