@@ -1275,9 +1275,9 @@ def _verify_dynamic_creative_and_production_gate(
         assert round_scope["execution_supported"]
         assert len(round_scope["tasks"]) == 3
         assert len({item["seed"] for item in round_scope["tasks"]}) == 3
-        names = ["character.png", "scene.png"] + (["style.png"] if dynamic == "waiting" else [])
+        names = ["character.png", "scene.png"] + ([] if resume_profile else ["style.png"])
         assert all([asset["name"] for asset in item["assets"]] == names for item in round_scope["tasks"])
-        if dynamic == "waiting-resume":
+        if resume_profile:
             assert draft["style_lock_text"] == "Local style test"
             assert all(draft["style_lock_text"] in item["positive_prompt"] for item in round_scope["tasks"])
         else:
