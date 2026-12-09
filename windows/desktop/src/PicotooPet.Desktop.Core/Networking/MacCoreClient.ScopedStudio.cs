@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using PicotooPet.Desktop.Core.OwnerReview;
 
 namespace PicotooPet.Desktop.Core.Networking;
 
@@ -171,7 +172,9 @@ public sealed partial class MacCoreClient
             || !IsScopeDigest(storyPackDigest) || !IsScopeDigest(motionDigest)
             || !AssetStringIs(storyPack, "character_ref", characterRef)
             || !storyPack.TryGetProperty("dynamic_motion", out var motion)
-            || !AssetStringIs(motion, "policy", "dynamic-pet-feeding-v1.0.0"))
+            // Accept only the two versioned OwnerReview dynamic policies.
+            || !(AssetStringIs(motion, "policy", OwnerReviewWire.DynamicPetStoryPolicy)
+                || AssetStringIs(motion, "policy", OwnerReviewWire.DynamicWaitingStoryPolicy)))
         {
             throw new ArgumentException("无效的动态剧本审核范围。");
         }

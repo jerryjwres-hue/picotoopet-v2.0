@@ -246,5 +246,119 @@ internal static class StudioStoryPackLiveInteropSmokeTests
             guidancePreset: MacCoreClient.SoftCgiPreset).ConfigureAwait(false);
         SmokeAssert.Equal(goalId, replayGoal, "动态 Scoped Goal 重试不能创建重复工作流");
         Console.WriteLine("REAL_CORE_WINDOWS_SCOPED_GOAL_HTTP=PASS; OWNER_PACKET_REUSE=PASS; GPU_POST=0");
+
+        // 03. Exercise waiting through the same real HTTP client and receipt guard.
+        //     This is a synthetic CI-only portrait draft, not the Owner's B assets.
+        var waitingDraft = System.Text.Json.Nodes.JsonNode.Parse("""
+        {
+          "schema": "picotoo.storypack.v1",
+          "episode_id": "ci_waiting_scoped_goal",
+          "title": "Synthetic empty bowl",
+          "output_profile": "design_portrait",
+          "story": {
+            "goal": "The pet notices that the bowl is empty.",
+            "payoff": "The pet sits in place and waits."
+          },
+          "shots": [
+            {
+              "id": "S01",
+              "action": "The pet lowers its head to sniff the empty bowl.",
+              "state_in": "Standing beside the empty bowl.",
+              "state_out": "Standing with nose above the empty bowl.",
+              "because": "The pet checks for food."
+            },
+            {
+              "id": "S02",
+              "action": "The pet raises its head and looks toward the railing.",
+              "state_in": "Standing with nose above the empty bowl.",
+              "state_out": "Standing and looking toward the railing.",
+              "because": "The bowl contains no food.",
+              "depends_on": ["S01"],
+              "handoff": "continuous"
+            },
+            {
+              "id": "S03",
+              "action": "The pet sits in place and waits.",
+              "state_in": "Standing and looking toward the railing.",
+              "state_out": "Sitting and looking toward the railing.",
+              "because": "The pet waits for dinner.",
+              "depends_on": ["S02"],
+              "handoff": "continuous"
+            }
+          ],
+          "dynamic_motion": {
+            "policy": "dynamic-pet-waiting-v1.0.0",
+            "start_location": "beside the bowl",
+            "bowl_location": "beside the pet",
+            "support_surface": "wood floor",
+            "bowl_description": "round empty steel bowl",
+            "screen_direction": "LEFT_TO_RIGHT",
+            "shots": [
+              {"shot_id":"S01","event":"SNIFF_EMPTY_BOWL","framing":"medium full-body shot"},
+              {"shot_id":"S02","event":"LOOK_UP_DISAPPOINTED","framing":"medium full-body shot"},
+              {"shot_id":"S03","event":"SIT_AND_WAIT","framing":"medium full-body shot"}
+            ]
+          }
+        }
+        """)!.AsObject();
+        foreach (var role in new[] { "character_ref", "scene_ref", "style_ref" })
+        {
+            waitingDraft[role] = dynamicPack.GetProperty(role).GetString();
+        }
+        var waitingPack = JsonElement.Parse(waitingDraft.ToJsonString());
+        var waitingPreview = await client.PreviewStudioStoryPackAsync(waitingPack)
+            .ConfigureAwait(false);
+        var waitingScope = FilmStudioAssetPanel.ParseScopedPreview(waitingPack, waitingPreview);
+        SmokeAssert.True(waitingScope.MotionSummary.Contains("sniff the empty bowl",
+            StringComparison.Ordinal), "Waiting preview must preserve the empty-bowl action");
+
+        // 04. Explicitly confirm a distinct synthetic packet, then reuse it for replay.
+        const string waitingSubject = "pet:ci-waiting-fixture";
+        var waitingEvidence = JsonSerializer.SerializeToElement(new
+        {
+            subject_key = waitingSubject,
+            photo_sha256_claim = waitingScope.CharacterSha,
+            claims = new[]
+            {
+                new { kind = "visible_identity", statement = "Synthetic fixture dog wears a green scarf." },
+                new { kind = "visible_scene", statement = "An empty round steel bowl stays on the floor." },
+                new { kind = "creative_intent", statement = "The pet sniffs, looks up and sits to wait." },
+            },
+        });
+        var waitingPacket = await client.PreviewOwnerPacketAsync(waitingEvidence)
+            .ConfigureAwait(false);
+        await client.CommitReviewedOwnerPacketAsync(waitingEvidence, waitingPacket)
+            .ConfigureAwait(false);
+        var waitingGoal = await client.SubmitScopedStoryGoalAsync(
+            waitingPack, project, waitingScope.CharacterRef, waitingScope.CharacterSha,
+            waitingSubject, waitingPacket, waitingScope.SubjectDigest, waitingScope.StoryDigest,
+            waitingScope.MotionDigest, guidancePreset: MacCoreClient.SoftCgiPreset)
+            .ConfigureAwait(false);
+        var waitingReplay = await client.SubmitScopedStoryGoalAsync(
+            waitingPack, project, waitingScope.CharacterRef, waitingScope.CharacterSha,
+            waitingSubject, waitingPacket, waitingScope.SubjectDigest, waitingScope.StoryDigest,
+            waitingScope.MotionDigest, guidancePreset: MacCoreClient.SoftCgiPreset)
+            .ConfigureAwait(false);
+        SmokeAssert.True(!string.IsNullOrWhiteSpace(waitingGoal) && waitingGoal != goalId,
+            "Waiting scoped Goal must have a distinct validated receipt");
+        SmokeAssert.Equal(waitingGoal, waitingReplay, "Waiting scoped Goal replay must be idempotent");
+
+        // 05. Keep the client fail-closed for unknown policy strings.
+        waitingDraft["dynamic_motion"]!.AsObject()["policy"] = "dynamic-pet-unknown-v1.0.0";
+        try
+        {
+            await client.SubmitScopedStoryGoalAsync(
+                JsonElement.Parse(waitingDraft.ToJsonString()), project,
+                waitingScope.CharacterRef, waitingScope.CharacterSha, waitingSubject,
+                waitingPacket, waitingScope.SubjectDigest, waitingScope.StoryDigest,
+                waitingScope.MotionDigest, guidancePreset: MacCoreClient.SoftCgiPreset)
+                .ConfigureAwait(false);
+            throw new InvalidOperationException("Unknown policy unexpectedly accepted");
+        }
+        catch (ArgumentException)
+        {
+            // Expected local policy rejection before HTTP submission.
+        }
+        Console.WriteLine("REAL_CORE_WINDOWS_WAITING_SCOPED_GOAL_HTTP=PASS; REPLAY=PASS; UNKNOWN_POLICY=REJECTED; GPU_POST=0");
     }
 }
