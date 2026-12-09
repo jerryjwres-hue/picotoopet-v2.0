@@ -132,21 +132,78 @@ def _assert_sandbox_scoped_goal(db_path: Path) -> None:
             if (subject, packet, kind, raw_hash) != expected_evidence[evidence_id]:
                 raise RuntimeError("STUDIO_OWNER_PACKET_SCOPE_MISMATCH")
 
-        # 两个工作流都必须存在未执行的任务；禁止其他资源、领取或尝试。
-        workflow_tags = {f"workflow:{row[1]}" for row in goals}
-        seen_tags = set()
-        seen_tasks = set()
-        for task in db.execute("SELECT task_type,resource_tag,attempt_count,lease_owner FROM tasks"):
-            key = (task[0], task[1])
-            if (task[0] not in {"autonomous.discovery.v1", "autonomous.goal_synthesis.v1",
-                                "autonomous.goal_creative.v1"}
-                or task[1] not in workflow_tags or key in seen_tasks
-                or task[2] != 0 or task[3] is not None):
+        # 02. 验证两条持久化工作流及其完整 DAG，而非假定离线 Worker 已领取步骤。
+        #     Core 只有找到健康能力后才物化任务；本沙盒不启动 Worker。
+        workflow_ids = {row[1] for row in goals}
+        runs = db.execute("SELECT workflow_id,name,idempotency_key FROM workflow_runs").fetchall()
+        expected_runs = {
+            (workflow_id, f"human-goal:{goal_id}", f"human-goal-workflow:{goal_id}")
+            for goal_id, workflow_id, _, _ in goals
+        }
+        if len(runs) != 2 or set(runs) != expected_runs:
+            raise RuntimeError("STUDIO_SCOPED_GOAL_WORKFLOW_SCOPE_MISMATCH")
+
+        step_contract = {
+            "research-evidence": ("autonomous.discovery.v1", "content.discovery"),
+            "evidence-synthesis": ("autonomous.goal_synthesis.v1", "local.goal.synthesis"),
+            "local-creative": ("autonomous.goal_creative.v1", "local.goal.creative"),
+        }
+        goal_by_workflow = {row[1]: row for row in goals}
+        steps = db.execute(
+            "SELECT workflow_id,step_key,task_type,required_capability,status,"
+            "task_id,attempt_count,payload_json FROM workflow_steps"
+        ).fetchall()
+        if len(steps) != 6 or {(row[0], row[1]) for row in steps} != {
+            (workflow_id, key) for workflow_id in workflow_ids for key in step_contract
+        }:
+            raise RuntimeError("STUDIO_SCOPED_GOAL_WORKFLOW_STEP_MISMATCH")
+
+        expected_tasks = {}
+        for workflow_id, key, task_type, capability, status, task_id, attempts, raw_payload in steps:
+            if (task_type, capability) != step_contract[key]:
+                raise RuntimeError("STUDIO_SCOPED_GOAL_WORKFLOW_STEP_MISMATCH")
+            goal_id, _, _, raw_constraints = goal_by_workflow[workflow_id]
+            binding = json.loads(raw_constraints)["storypack_binding"]
+            payload = json.loads(raw_payload)
+            if key == "research-evidence":
+                if (payload.get("owner_subject_key") != binding["owner_subject_key"]
+                    or payload.get("owner_review_packet_sha256") != binding["reviewed_packet_sha256"]
+                    or payload.get("read_only") is not True):
+                    raise RuntimeError("STUDIO_SCOPED_GOAL_WORKFLOW_PAYLOAD_MISMATCH")
+                if task_id is None:
+                    if status != "Ready" or attempts != 0:
+                        raise RuntimeError("STUDIO_UNEXPECTED_EXECUTION")
+                else:
+                    # 正常物化仅允许首步绑定未执行的队列任务；不能跳过依赖。
+                    if status != "Running" or task_id in expected_tasks:
+                        raise RuntimeError("STUDIO_UNEXPECTED_EXECUTION")
+                    expected_tasks[task_id] = (task_type, f"workflow:{workflow_id}")
+            elif (payload.get("goal_id") != goal_id or status != "Blocked"
+                  or task_id is not None or attempts != 0):
+                raise RuntimeError("STUDIO_SCOPED_GOAL_WORKFLOW_PAYLOAD_MISMATCH")
+
+        dependencies = db.execute(
+            "SELECT workflow_id,step_key,depends_on_step_key FROM workflow_step_dependencies"
+        ).fetchall()
+        expected_dependencies = {
+            (workflow_id, step, parent)
+            for workflow_id in workflow_ids
+            for step, parent in (
+                ("evidence-synthesis", "research-evidence"),
+                ("local-creative", "evidence-synthesis"),
+            )
+        }
+        if len(dependencies) != 4 or set(dependencies) != expected_dependencies:
+            raise RuntimeError("STUDIO_SCOPED_GOAL_WORKFLOW_DEPENDENCY_MISMATCH")
+
+        tasks = db.execute(
+            "SELECT task_id,task_type,resource_tag,attempt_count,lease_owner FROM tasks"
+        ).fetchall()
+        if len(tasks) != len(expected_tasks) or {row[0] for row in tasks} != set(expected_tasks):
+            raise RuntimeError("STUDIO_UNEXPECTED_EXECUTION")
+        for task_id, task_type, tag, attempts, lease in tasks:
+            if (task_type, tag) != expected_tasks[task_id] or attempts != 0 or lease is not None:
                 raise RuntimeError("STUDIO_UNEXPECTED_EXECUTION")
-            seen_tags.add(task[1])
-            seen_tasks.add(key)
-        if seen_tags != workflow_tags:
-            raise RuntimeError("STUDIO_SCOPED_GOAL_WORKFLOW_TASK_MISSING")
         # 01. 保留原有三份 Core 托管副本，同时精确核对新增的
         #     Windows-only LoRA 摘要声明：不能把它算成第四份 Core 验证文件。
         rows = db.execute(
