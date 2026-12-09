@@ -10,6 +10,7 @@ public static class OwnerReviewWire
     public const string FrozenOpenApiSha256 = "bfcbb89952e0755085597880098ae727600deea141a191df22085aba07e7789a";
     public const string StaticPetStoryPolicy = "static-pet-story-v1.0.0";
     public const string DynamicPetStoryPolicy = "dynamic-pet-feeding-v1.0.0";
+    public const string DynamicWaitingStoryPolicy = "dynamic-pet-waiting-v1.0.0";
     public const string ProposalSchema = "owner_structured_review.proposal.v1";
     public const string PreviewSchema = "owner_structured_review.preview.v1";
     public const string CommitSchema = "owner_structured_review.commit.v1";

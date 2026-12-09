@@ -27,7 +27,7 @@ from picotoopet_core.worker.handlers import HandlerResult
 from .director import director_constraints, parse_goal_directives, story_gate_applies
 from .dynamic_pet_story import (
     DYNAMIC_OUTPUT_PROFILES,
-    DYNAMIC_PET_POLICY,
+    DYNAMIC_WAITING_POLICY,
     bind_dynamic_bible_proposal,
     build_dynamic_motion_proposal,
     compose_dynamic_environment,
@@ -282,7 +282,8 @@ def load_trusted_pet_creative_binding(
             dynamic_pack = load_bound_dynamic_storypack(scope)
     except ValueError as error:
         raise TrustedPetCreativeBindingError("TRUSTED_DYNAMIC_SCOPE_INVALID") from error
-    expected_policy = DYNAMIC_PET_POLICY if dynamic_pack is not None else STATIC_PET_STORY_POLICY
+    expected_policy = (dynamic_pack.dynamic_motion.policy if dynamic_pack is not None
+                       and dynamic_pack.dynamic_motion is not None else STATIC_PET_STORY_POLICY)
     if story_policy != expected_policy:
         raise TrustedPetCreativeBindingError("TRUSTED_STORY_POLICY_NOT_SELECTED")
     if dynamic_pack is not None:
@@ -301,7 +302,10 @@ def load_trusted_pet_creative_binding(
         if (
             motion is None or facts.facts_version != 2 or facts.pose_lock.fixed
             or facts.pose_lock.body_pose.strip().casefold() != "standing"
-            or facts.pose_lock.head_direction.strip().casefold() != "looking away from the bowl"
+            or facts.pose_lock.head_direction.strip().casefold() != (
+                "looking at the bowl" if motion.policy == DYNAMIC_WAITING_POLICY else "looking away from the bowl"
+            )
+            or {item.value for item in facts.allowed_events} != {item.event.value for item in motion.shots}
             or facts.pose_lock.support_surface != motion.support_surface
             or not {item.framing.value for item in motion.shots} <= set(
                 facts.camera_lock.allowed_framings
@@ -830,7 +834,7 @@ class CreativeIntelligenceCoordinator:
                 )
             # Durable marker is a plan review, NOT a reference/production permission.
             previous["dynamic_story_review.v1"] = {
-                "policy": DYNAMIC_PET_POLICY,
+                "policy": trusted_pet.story_policy_opt_in,
                 "motion_digest": build_dynamic_motion_proposal(trusted_pet.dynamic_pack)["motion_digest"],
                 "commitment_id": trusted_pet.commitment_id,
                 "review_digest": trusted_pet.review_digest,
@@ -1061,7 +1065,8 @@ class CreativeIntelligenceCoordinator:
         if (
             trusted_pet is None
             or trusted_pet.dynamic_pack is None
-            or trusted_pet.story_policy_opt_in != DYNAMIC_PET_POLICY
+            or trusted_pet.dynamic_pack.dynamic_motion is None
+            or trusted_pet.story_policy_opt_in != trusted_pet.dynamic_pack.dynamic_motion.policy
             or stage_kind not in {CreativeStageKind.IDEA_RANKING, CreativeStageKind.CREATIVE_BRIEF}
             or not isinstance(raw, dict)
             or raw.get("needs_human") is not True
@@ -1078,7 +1083,8 @@ class CreativeIntelligenceCoordinator:
     ) -> dict[str, Any]:
         """Compile only owner-reviewed immutable motion; no extra model call."""
         pack = binding.dynamic_pack
-        if pack is None or binding.story_policy_opt_in != DYNAMIC_PET_POLICY:
+        if (pack is None or pack.dynamic_motion is None
+            or binding.story_policy_opt_in != pack.dynamic_motion.policy):
             raise ValueError("CREATIVE_DYNAMIC_BINDING_REQUIRED")
         motion = build_dynamic_motion_proposal(pack)
         facts = binding.facts

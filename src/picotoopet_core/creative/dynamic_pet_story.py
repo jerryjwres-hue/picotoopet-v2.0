@@ -33,6 +33,8 @@ if TYPE_CHECKING:
     from picotoopet_core.domain.storypack import StoryPackV1
 
 DYNAMIC_PET_POLICY = "dynamic-pet-feeding-v1.0.0"
+DYNAMIC_WAITING_POLICY = "dynamic-pet-waiting-v1.0.0"
+DYNAMIC_POLICIES = frozenset({DYNAMIC_PET_POLICY, DYNAMIC_WAITING_POLICY})
 # StoryPack geometry -> Creative output profile. Portrait (Owner decision 2026-11-30)
 # matches the verified FLUX runner (864x1536) and LTX validation (704x1280).
 DYNAMIC_OUTPUT_PROFILES = {
@@ -93,6 +95,83 @@ class DynamicFeedingV1(_Strict):
         )):
             raise ValueError("DYNAMIC_SPATIAL_PHRASE_INVALID")
         return self
+
+
+# 05. A separate vocabulary leaves the original feeding model and digest unchanged.
+class WaitingEvent(StrEnum):
+    SNIFF_EMPTY_BOWL = "SNIFF_EMPTY_BOWL"
+    LOOK_UP_DISAPPOINTED = "LOOK_UP_DISAPPOINTED"
+    SIT_AND_WAIT = "SIT_AND_WAIT"
+
+
+class WaitingShot(_Strict):
+    shot_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]*$", max_length=80)
+    event: WaitingEvent
+    framing: MotionFraming
+
+
+class DynamicWaitingV1(_Strict):
+    policy: Literal["dynamic-pet-waiting-v1.0.0"]
+    start_location: _BoundedPhrase
+    bowl_location: _BoundedPhrase
+    support_surface: _BoundedPhrase
+    bowl_description: _BoundedPhrase
+    screen_direction: Literal["LEFT_TO_RIGHT", "RIGHT_TO_LEFT"]
+    shots: tuple[WaitingShot, ...] = Field(min_length=3, max_length=3)
+
+    @model_validator(mode="after")
+    def check_motion(self) -> DynamicWaitingV1:
+        if [s.event for s in self.shots] != list(WaitingEvent):
+            raise ValueError("DYNAMIC_WAITING_EVENT_ORDER_INVALID")
+        if len({s.shot_id.casefold() for s in self.shots}) != 3:
+            raise ValueError("DYNAMIC_SHOT_ID_DUPLICATE")
+        if len({s.framing for s in self.shots}) != 1 or self.shots[0].framing is MotionFraming.CLOSE:
+            raise ValueError("DYNAMIC_WAITING_FIXED_FULL_BODY_REQUIRED")
+        if any("\n" in v or "\r" in v for v in (
+            self.start_location, self.bowl_location, self.support_surface, self.bowl_description,
+        )):
+            raise ValueError("DYNAMIC_SPATIAL_PHRASE_INVALID")
+        return self
+
+
+DynamicMotion = DynamicFeedingV1 | DynamicWaitingV1
+
+
+class WaitingState(_Strict):
+    state_id: Literal["S0", "S1", "S2", "S3"]
+    location: Literal["START"] = "START"
+    posture: Literal["STANDING", "STANDING_HEAD_LOWERED", "SITTING"]
+    gaze: Literal["ON_BOWL", "TOWARD_RAILING"]
+    feeding: Literal["NOT_EATING"] = "NOT_EATING"
+    bowl_state: Literal["EMPTY_STATIONARY"] = "EMPTY_STATIONARY"
+
+
+def _waiting_states() -> tuple[WaitingState, ...]:
+    # 06. Same floor position, same empty bowl, explicit posture and gaze handoffs.
+    return (
+        WaitingState(state_id="S0", posture="STANDING", gaze="ON_BOWL"),
+        WaitingState(state_id="S1", posture="STANDING_HEAD_LOWERED", gaze="ON_BOWL"),
+        WaitingState(state_id="S2", posture="STANDING", gaze="TOWARD_RAILING"),
+        WaitingState(state_id="S3", posture="SITTING", gaze="TOWARD_RAILING"),
+    )
+
+
+def _waiting_state_text(state: WaitingState, motion: DynamicWaitingV1) -> str:
+    posture = {
+        "STANDING": "standing", "STANDING_HEAD_LOWERED": "standing, nose just above bowl rim",
+        "SITTING": "sitting",
+    }[state.posture]
+    gaze = "looking at the bowl" if state.gaze == "ON_BOWL" else "looking toward the offscreen railing side"
+    ears = {"S0": "ears upright", "S1": "ears upright", "S2": "ears half lowered", "S3": "ears upright"}[state.state_id]
+    return f"{posture} at {motion.start_location}, {gaze}, {ears}; empty bowl stationary"
+
+
+def _waiting_action(event: WaitingEvent) -> str:
+    return {
+        WaitingEvent.SNIFF_EMPTY_BOWL: "the pet lowers its head to sniff the empty bowl, paws planted",
+        WaitingEvent.LOOK_UP_DISAPPOINTED: "the pet slowly raises its head toward the railing side, ears drooping, paws planted",
+        WaitingEvent.SIT_AND_WAIT: "the pet sits in place and looks upward, ears perk, tail makes one floor sweep",
+    }[event]
 
 
 class MotionState(_Strict):
@@ -159,16 +238,22 @@ def build_dynamic_motion_proposal(pack: StoryPackV1) -> dict:
     ):
         raise ValueError("DYNAMIC_STORY_P0_SCOPE_INVALID")
 
-    states = _states()
+    waiting = isinstance(motion, DynamicWaitingV1)
+    if waiting and pack.output_profile != "design_portrait":
+        raise ValueError("DYNAMIC_WAITING_PORTRAIT_REQUIRED")
+    states = _waiting_states() if waiting else _states()
     shots = []
     for index, (source, choice) in enumerate(zip(pack.shots, motion.shots, strict=True)):
         shots.append({
             "shot_id": source.id,
             "event": choice.event.value,
             "framing": choice.framing.value,
-            "opening_state": _state_text(states[index], motion),
-            "visible_action": _action_text(choice.event, motion),
-            "closing_state": _state_text(states[index + 1], motion),
+            "opening_state": (_waiting_state_text(states[index], motion)
+                              if waiting else _state_text(states[index], motion)),
+            "visible_action": (_waiting_action(choice.event)
+                               if waiting else _action_text(choice.event, motion)),
+            "closing_state": (_waiting_state_text(states[index + 1], motion)
+                              if waiting else _state_text(states[index + 1], motion)),
             "source_action": source.action,
             "source_state_in": source.state_in,
             "source_state_out": source.state_out,
@@ -187,7 +272,8 @@ def build_dynamic_motion_proposal(pack: StoryPackV1) -> dict:
         **document,
         "motion_digest": canonical_sha256(document),
         "status": "DYNAMIC_PROPOSAL_REQUIRES_OWNER_REVIEW",
-        "planned_payoff": "START_NOT_EATING_TO_AT_BOWL_EATING",
+        "planned_payoff": ("EMPTY_BOWL_TO_SEATED_WAITING" if waiting
+                           else "START_NOT_EATING_TO_AT_BOWL_EATING"),
         "owner_approved": False,
         "can_queue": False,
         "gpu_post_authorized": False,
@@ -195,13 +281,15 @@ def build_dynamic_motion_proposal(pack: StoryPackV1) -> dict:
 
 
 def compose_dynamic_environment(
-    environment: str, accessories: list[str], motion: DynamicFeedingV1,
+    environment: str, accessories: list[str], motion: DynamicMotion,
 ) -> str:
     """Lossless projection of the reviewed scene and authored spatial anchors."""
     text = (
         f"{environment}; {motion.bowl_description} fixed at "
         f"{motion.bowl_location} on {motion.support_surface}"
     )
+    if isinstance(motion, DynamicWaitingV1):
+        text += "; bowl empty throughout, same locked low camera, no extra objects"
     if accessories:
         text += "; accessories: " + ", ".join(accessories)
     if len(text) > COMPOSED_SCENE_MAX_CHARS:
@@ -261,7 +349,10 @@ def bind_dynamic_bible_proposal(
             f"fixed support surface: {motion.support_surface}",
             "same pet identity, lighting and scene throughout",
         ],
-        global_continuity_notes=[f"dynamic_motion_digest={review['motion_digest']}"],
+        global_continuity_notes=[
+            f"dynamic_motion_digest={review['motion_digest']}",
+            *(["dynamic_camera_policy=waiting_fixed_full_body"] if isinstance(motion, DynamicWaitingV1) else []),
+        ],
         arc=[ArcBeat(beat_id=beat.beat_id, role=role) for beat, role in zip(
             script.beats, [BeatRole.HOOK, BeatRole.DEMO, BeatRole.CTA], strict=True
         )],

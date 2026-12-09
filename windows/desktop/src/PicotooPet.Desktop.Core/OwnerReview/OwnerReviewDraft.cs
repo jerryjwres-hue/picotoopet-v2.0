@@ -142,7 +142,7 @@ public sealed class OwnerReviewDraft
         return digest;
     }
 
-    private string? SelectedPolicy => DynamicPetStorySelected ? OwnerReviewWire.DynamicPetStoryPolicy
+    private string? SelectedPolicy => DynamicPetStorySelected ? Proposal.DynamicMotionProposal!.Value.GetProperty("policy").GetString()
         : StaticPetStorySelected ? OwnerReviewWire.StaticPetStoryPolicy : null;
 
     private static string? ReadMotionDigest(JsonElement? candidate)
@@ -151,7 +151,7 @@ public sealed class OwnerReviewDraft
         var value = candidate.Value;
         if (value.ValueKind != JsonValueKind.Object
             || !value.TryGetProperty("policy", out var policy) || policy.ValueKind != JsonValueKind.String
-            || policy.GetString() != OwnerReviewWire.DynamicPetStoryPolicy
+            || policy.GetString() is not (OwnerReviewWire.DynamicPetStoryPolicy or OwnerReviewWire.DynamicWaitingStoryPolicy)
             || !value.TryGetProperty("motion_digest", out var hash) || hash.ValueKind != JsonValueKind.String
             || hash.GetString() is not { Length: 64 } digest
             || !digest.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')

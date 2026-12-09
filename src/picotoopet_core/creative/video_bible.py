@@ -678,6 +678,19 @@ def evaluate_story_storyboard(
     if draft.camera_rules.screen_direction == "NONE":
         add("STORY_SCREEN_DIRECTION_UNSET", detail="fix the subject's screen direction")
 
+    # Only the Core-compiled waiting policy may retain one fixed full-body camera.
+    # Normal model drafts and legacy feeding stories still require progression.
+    fixed_waiting = (
+        isinstance(draft, (DynamicPetOnlyVideoBibleDraft, VideoBible))
+        and not product_required and subject.kind == "PET"
+        and "dynamic_camera_policy=waiting_fixed_full_body" in draft.global_continuity_notes
+        and any(re.fullmatch(r"dynamic_motion_digest=[0-9a-f]{64}", note)
+                for note in draft.global_continuity_notes)
+        and len(shots) == 3
+        and len({shot.camera_framing for shot in shots}) == 1
+        and shots[0].camera_framing in ("wide full-body shot", "medium full-body shot")
+        and all(shot.camera_movement is CameraMovement.STATIC for shot in shots)
+    )
     # Cause and effect: each shot ends exactly where the next begins.
     for index, shot in enumerate(shots[:-1]):
         following = shots[index + 1]
@@ -688,7 +701,8 @@ def evaluate_story_storyboard(
         else:
             add("STORY_STATE_GAP", shot.shot_id, "closing_state must equal next opening_state")
         if (
-            shot.camera_framing.casefold() == following.camera_framing.casefold()
+            not fixed_waiting
+            and shot.camera_framing.casefold() == following.camera_framing.casefold()
             and shot.camera_movement is following.camera_movement
         ):
             add("STORY_CAMERA_NO_PROGRESSION", shot.shot_id, "change framing or movement")

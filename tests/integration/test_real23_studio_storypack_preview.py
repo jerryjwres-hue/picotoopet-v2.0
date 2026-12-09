@@ -784,6 +784,58 @@ def test_dynamic_storypack_projects_motion_without_granting_authority(studio):
     assert _counts(studio) == before
 
 
+def waiting_bowl_pack():
+    pack = dynamic_dinner_pack()
+    pack["output_profile"] = "design_portrait"
+    motion = pack["dynamic_motion"]
+    motion.update(policy="dynamic-pet-waiting-v1.0.0", start_location="beside the bowl",
+                  bowl_location="beside the bowl", bowl_description="empty steel bowl")
+    for shot, event in zip(motion["shots"], (
+        "SNIFF_EMPTY_BOWL", "LOOK_UP_DISAPPOINTED", "SIT_AND_WAIT",
+    ), strict=True):
+        shot.update(event=event, framing="medium full-body shot")
+    return pack
+
+
+def test_waiting_motion_fixed_camera_and_empty_bowl(studio):
+    pack = waiting_bowl_pack()
+    before = _counts(studio)
+    response = studio.post(ROUTE, json=pack)
+    assert response.status_code == 200, response.text
+    motion = response.json()["dynamic_motion_proposal"]
+    assert motion["policy"] == "dynamic-pet-waiting-v1.0.0"
+    assert [s["posture"] for s in motion["states"]] == [
+        "STANDING", "STANDING_HEAD_LOWERED", "STANDING", "SITTING",
+    ]
+    assert {s["location"] for s in motion["states"]} == {"START"}
+    assert {s["bowl_state"] for s in motion["states"]} == {"EMPTY_STATIONARY"}
+    assert {s["feeding"] for s in motion["states"]} == {"NOT_EATING"}
+    assert all(a["closing_state"] == b["opening_state"]
+               for a, b in zip(motion["shots"], motion["shots"][1:]))
+    assert all(motion[key] is False for key in ("owner_approved", "can_queue", "gpu_post_authorized"))
+    assert _counts(studio) == before
+
+
+@pytest.mark.parametrize("case", ["mixed_events", "moving_camera", "close", "landscape", "fake_approval"])
+def test_waiting_motion_rejects_wrong_scope(studio, case):
+    pack = waiting_bowl_pack()
+    motion = pack["dynamic_motion"]
+    if case == "mixed_events":
+        motion["shots"][0]["event"] = "NOTICE_BOWL"
+    elif case == "moving_camera":
+        motion["shots"][1]["framing"] = "wide full-body shot"
+    elif case == "close":
+        for shot in motion["shots"]:
+            shot["framing"] = "close shot of muzzle and bowl"
+    elif case == "landscape":
+        pack["output_profile"] = "p0_landscape"
+    else:
+        motion["owner_approved"] = True
+    before = _counts(studio)
+    assert studio.post(ROUTE, json=pack).status_code == 422
+    assert _counts(studio) == before
+
+
 def test_motion_extension_does_not_change_legacy_digest(studio):
     from picotoopet_core.domain.storypack import StoryPackV1
 

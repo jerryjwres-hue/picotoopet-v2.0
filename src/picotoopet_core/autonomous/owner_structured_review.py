@@ -20,7 +20,8 @@ from picotoopet_core.autonomous.evidence_ledger import (
 )
 from picotoopet_core.creative.director import parse_goal_directives
 from picotoopet_core.creative.dynamic_pet_story import (
-    DYNAMIC_PET_POLICY, DynamicFeedingV1, build_dynamic_motion_proposal,
+    DYNAMIC_POLICIES, DYNAMIC_WAITING_POLICY, DynamicFeedingV1, DynamicWaitingV1,
+    build_dynamic_motion_proposal,
     compose_dynamic_environment,
 )
 from picotoopet_core.domain.storypack_scoped_goal import (
@@ -143,7 +144,7 @@ class OwnerStructuredReviewPreviewRequest(_Strict):
     review_actor_id: str = Field(min_length=1, max_length=80)
     proposal_digest: str = Field(pattern=_DIGEST)
     decisions: list[OwnerStructuredFieldDecision] = Field(max_length=64)
-    story_policy_opt_in: Literal["static-pet-story-v1.0.0", "dynamic-pet-feeding-v1.0.0"] | None = None
+    story_policy_opt_in: Literal["static-pet-story-v1.0.0", "dynamic-pet-feeding-v1.0.0", "dynamic-pet-waiting-v1.0.0"] | None = None
     confirmed_motion_digest: str | None = Field(
         default=None, pattern=_DIGEST, exclude_if=lambda value: value is None,
     )
@@ -226,7 +227,7 @@ class OwnerStructuredReviewPreview(_Strict):
     confirmed_guidance_digest: str | None = Field(
         default=None, pattern=_DIGEST, exclude_if=lambda value: value is None,
     )
-    story_policy_opt_in: Literal["static-pet-story-v1.0.0", "dynamic-pet-feeding-v1.0.0"] | None = None
+    story_policy_opt_in: Literal["static-pet-story-v1.0.0", "dynamic-pet-feeding-v1.0.0", "dynamic-pet-waiting-v1.0.0"] | None = None
 
 
 class OwnerStructuredReviewCommitRequest(_Strict):
@@ -270,7 +271,7 @@ class OwnerStructuredReviewCommit(_Strict):
     preview_digest: str = Field(pattern=_DIGEST)
     facts_id: str
     facts_digest: str = Field(pattern=_DIGEST)
-    story_policy_opt_in: Literal["static-pet-story-v1.0.0", "dynamic-pet-feeding-v1.0.0"] | None = None
+    story_policy_opt_in: Literal["static-pet-story-v1.0.0", "dynamic-pet-feeding-v1.0.0", "dynamic-pet-waiting-v1.0.0"] | None = None
     confirmed_guidance_digest: str | None = Field(
         default=None, pattern=_DIGEST, exclude_if=lambda value: value is None,
     )
@@ -745,12 +746,12 @@ class OwnerStructuredReviewService:
         # A static or missing policy on a dynamic Goal never silently downgrades the story.
         if motion is not None:
             if (
-                request.story_policy_opt_in != DYNAMIC_PET_POLICY
+                request.story_policy_opt_in != motion["policy"]
                 or request.confirmed_motion_digest != motion["motion_digest"]
             ):
                 raise OwnerStructuredReviewError(409, "OWNER_REVIEW_DYNAMIC_MOTION_CONFIRMATION_REQUIRED")
             review_document["confirmed_motion_digest"] = request.confirmed_motion_digest
-        elif request.story_policy_opt_in == DYNAMIC_PET_POLICY or request.confirmed_motion_digest is not None:
+        elif request.story_policy_opt_in in DYNAMIC_POLICIES or request.confirmed_motion_digest is not None:
             raise OwnerStructuredReviewError(409, "OWNER_REVIEW_DYNAMIC_SCOPE_REQUIRED")
         # 01. Select the exact research content; never treat it as an Owner fact.
         expected_guidance = (
@@ -851,15 +852,16 @@ class OwnerStructuredReviewService:
                     story_policy_opt_in=request.story_policy_opt_in,
                 )
         if motion is not None:
-            # Only the exact feeding motion vocabulary and reviewed camera/support
-            # choices can be used; the initial posture must be standing.
+            # Require the exact reviewed vocabulary and camera/support for this policy.
+            waiting = motion["policy"] == DYNAMIC_WAITING_POLICY
             details = motion["motion"]
             if (
                 state_facts.facts_version != 2
                 or state_facts.pose_lock.fixed
                 or state_facts.pose_lock.body_pose.strip().casefold() != "standing"
                 or state_facts.pose_lock.head_direction.strip().casefold()
-                != "looking away from the bowl"
+                != ("looking at the bowl" if waiting else "looking away from the bowl")
+                or {item.value for item in state_facts.allowed_events} != {item["event"] for item in motion["shots"]}
                 or state_facts.pose_lock.support_surface != details["support_surface"]
                 or not {item["framing"] for item in motion["shots"]} <= set(
                     state_facts.camera_lock.allowed_framings
@@ -879,7 +881,7 @@ class OwnerStructuredReviewService:
                 compose_dynamic_environment(
                     state_facts.scene_lock.environment,
                     state_facts.scene_lock.temporary_accessories,
-                    DynamicFeedingV1.model_validate(details),
+                    (DynamicWaitingV1 if waiting else DynamicFeedingV1).model_validate(details),
                 )
             except ValueError:
                 return self._preview_result(
@@ -1715,7 +1717,7 @@ class OwnerStructuredReviewService:
         outcome: Literal["READY", "NEEDS_HUMAN"],
         reasons: tuple[str, ...],
         state_facts: StateFactsV1 | None,
-        story_policy_opt_in: Literal["static-pet-story-v1.0.0", "dynamic-pet-feeding-v1.0.0"] | None,
+        story_policy_opt_in: Literal["static-pet-story-v1.0.0", "dynamic-pet-feeding-v1.0.0", "dynamic-pet-waiting-v1.0.0"] | None,
     ) -> OwnerStructuredReviewPreview:
         document: dict[str, object] = {
             "schema_version": "owner_structured_review.preview.v1",

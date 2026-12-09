@@ -16,6 +16,7 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
 {
     // 固定动态三镜事件序列，复用数组避免重复分配。
     private static readonly string[] DynamicEvents = ["NOTICE_BOWL", "APPROACH_BOWL", "BEGIN_EATING"];
+    private static readonly string[] WaitingEvents = ["SNIFF_EMPTY_BOWL", "LOOK_UP_DISAPPOINTED", "SIT_AND_WAIT"];
 
     // 本地索引只负责复用；所有 Core 审核和 GPU 门禁保持原样。
     private readonly StudioStyleAssetStore _styleAssets = StudioStyleAssetStore.CreateDefault();
@@ -234,7 +235,8 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
         if (CreativeIntelligencePanelViewModel.FormatReadOnlyStoryPackPreview(preview)
             .Contains("UNVERIFIED", StringComparison.Ordinal)
             || !preview.TryGetProperty("dynamic_motion_proposal", out var motion)
-            || !IsString(motion, "policy", "dynamic-pet-feeding-v1.0.0")
+            || !(IsString(motion, "policy", "dynamic-pet-feeding-v1.0.0")
+                || IsString(motion, "policy", "dynamic-pet-waiting-v1.0.0"))
             || !IsString(motion, "status", "DYNAMIC_PROPOSAL_REQUIRES_OWNER_REVIEW")
             || motion.GetProperty("owner_approved").ValueKind != JsonValueKind.False
             || motion.GetProperty("can_queue").ValueKind != JsonValueKind.False
@@ -281,9 +283,17 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
                 characterSha = sha;
             }
         }
+        // 01. Match the response to the exact authored policy, not just an allowed event list.
+        var waiting = IsString(motion, "policy", "dynamic-pet-waiting-v1.0.0");
+        if (waiting && (!draft.TryGetProperty("dynamic_motion", out var authored)
+            || !IsString(authored, "policy", "dynamic-pet-waiting-v1.0.0")
+            || !IsString(draft, "output_profile", "design_portrait")))
+        {
+            throw new InvalidOperationException("等待策略与竖屏草稿不匹配。");
+        }
         var shots = motion.GetProperty("shots").EnumerateArray().ToArray();
         if (shots.Length != 3 || !shots.Select(shot => shot.GetProperty("event").GetString()).SequenceEqual(
-            DynamicEvents))
+            waiting ? WaitingEvents : DynamicEvents))
         {
             throw new InvalidOperationException("不支持的动态故事动作序列。");
         }
