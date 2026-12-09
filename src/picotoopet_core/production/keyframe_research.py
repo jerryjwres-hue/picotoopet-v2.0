@@ -95,6 +95,21 @@ class KeyframeResearchWitness(WorkerWitnessV11):
     task_digest: Sha
     package_sha256: Sha
 
+    @model_validator(mode="after")
+    def _strict_witness_shape(self):
+        # The legacy video witness still requires unique tasks/shots. The
+        # research domain may bind exactly three distinct assets to ONE shot.
+        if len(self.references) == 1:
+            return super()._strict_witness_shape()
+        if (len(self.references) != 3
+                or len({ref.production_task_id for ref in self.references}) != 1
+                or {ref.shot_id for ref in self.references} != {self.task_id}
+                or len({ref.asset_id for ref in self.references}) != 3
+                or len({ref.snapshot_relative_path for ref in self.references}) != 3):
+            raise ValueError("KEYFRAME_WAITING_WITNESS_SCOPE_MISMATCH")
+        WorkerWitnessV11._strict_witness_shape(self.model_copy(update={"references": self.references[:1]}))
+        return self
+
     def signed_payload(self) -> bytes:
         return (b"picotoopet.research.keyframe.worker_witness.v1\n"
                 + _json(self.model_dump(mode="json", exclude={"signature"})).encode())

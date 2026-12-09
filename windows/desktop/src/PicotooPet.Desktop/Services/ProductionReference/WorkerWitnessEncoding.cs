@@ -99,13 +99,23 @@ internal static partial class WorkerWitnessEncoding
         var references = witness.GetProperty("references");
         if (references.ValueKind != JsonValueKind.Array || references.GetArrayLength() is < 1 or > 12) throw Invalid();
         // 02. The current LTX Core contract admits exactly one reference.
-        if ((ltx || keyframe) && references.GetArrayLength() != 1) throw Invalid();
-        HashSet<string> tasks = new(StringComparer.Ordinal), shots = new(StringComparer.Ordinal);
+        var waiting = keyframe && references.GetArrayLength() == 3;
+        if ((ltx || keyframe) && references.GetArrayLength() != 1 && !waiting) throw Invalid();
+        HashSet<string> tasks = new(StringComparer.Ordinal), shots = new(StringComparer.Ordinal), assets = new(StringComparer.Ordinal);
         foreach (var reference in references.EnumerateArray())
         {
             Shape(reference, ReferenceFields);
-            if (!tasks.Add(Text(reference, "production_task_id", 160)) || !shots.Add(Text(reference, "shot_id", 80))) throw Invalid();
-            Text(reference, "asset_id", 160); Text(reference, "approval_id", 160);
+            var taskId = Text(reference, "production_task_id", 160);
+            var shotId = Text(reference, "shot_id", 80);
+            var assetId = Text(reference, "asset_id", 160);
+            if (waiting)
+            {
+                tasks.Add(taskId); shots.Add(shotId);
+                if (tasks.Count != 1 || shots.Count != 1 || !assets.Add(assetId)
+                    || shotId != witness.GetProperty("task_id").GetString()) throw Invalid();
+            }
+            else if (!tasks.Add(taskId) || !shots.Add(shotId)) throw Invalid();
+            Text(reference, "approval_id", 160);
             foreach (var name in new[] { "approval_request_digest", "source_sha256", "snapshot_sha256", "snapshot_receipt_sha256", "graph_digest" }) Hex(reference, name, 64);
             foreach (var name in new[] { "source_bytes", "snapshot_bytes" })
                 if (!reference.GetProperty(name).TryGetInt64(out var count) || count is <= 0 or > 33554432) throw Invalid();
