@@ -1230,6 +1230,37 @@ def _verify_dynamic_creative_and_production_gate(
     assert services.creative.get_package(job.creative_job_id).creative_package_id == package.creative_package_id
     assert services.production.requires_reviewed_references(package)
     assert services.production._verify_dynamic_reference_scope(package)
+    if waiting:
+        # Real Core-owned package, three registered byte-backed assets and Owner review.
+        # Neither a preview nor a mismatched request creates an execution approval.
+        route = "/api/v1/production/keyframe-research/waiting-draft-preview"
+        request = {
+            "creative_package_id": package.creative_package_id,
+            "creative_package_sha256": package.package_digest,
+            "kit_digest": stages["keyframe_kit.v1"]["kit_digest"],
+            "goal_id": created["goal_id"], "commitment_id": commit.commitment_id,
+            "motion_digest": motion["motion_digest"],
+            "assets": {role: {key: item[key] for key in ("artifact_id", "sha256")}
+                       for role, item in binding["assets"].items()},
+        }
+        response = studio.post(route, json=request)
+        assert response.status_code == 200, response.text
+        draft = response.json()
+        assert studio.post(route, json=request).json() == draft
+        assert (draft["width"], draft["height"]) == (864, 1536)
+        assert draft["bowl_anchor"] == "fixed bowl position: beside the bowl"
+        assert [asset["role"] for asset in draft["assets"]] == ["character", "scene", "style"]
+        assert len(draft["shots"]) == 3
+        assert all(shot["candidate_count"] == 1 for shot in draft["shots"])
+        assert all(draft[key] is False for key in (
+            "auto_retry", "execution_authorized", "reference_approved",
+            "render_authorized", "gpu_post_authorized",
+        ))
+        for field in ("creative_package_sha256", "kit_digest", "motion_digest"):
+            assert studio.post(route, json={**request, field: "0" * 64}).status_code == 409
+        bad = copy.deepcopy(request)
+        bad["assets"]["character"] = bad["assets"]["style"]
+        assert studio.post(route, json=bad).status_code == 409
     with pytest.raises(ValueError, match="REVIEWED_REFERENCES_REQUIRED"):
         services.production.create_job(ProductionJobCreateRequest(
             creative_package_id=package.creative_package_id,

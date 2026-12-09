@@ -1,0 +1,139 @@
+"""Read-only candidate scope for an Owner-committed waiting StoryPack.
+
+This is not a graph executor, execution approval, reference approval or video plan.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Annotated
+from zipfile import BadZipFile, ZipFile
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from picotoopet_core.creative.dynamic_pet_story import DYNAMIC_WAITING_POLICY
+from picotoopet_core.creative.execution import load_trusted_pet_creative_binding
+from picotoopet_core.creative.models import CreativeJobStatus, CreativeQualityOutcome
+from picotoopet_core.creative.state_spine import canonical_sha256
+from picotoopet_core.creative.video_bible import KeyframeKit, VideoBible
+from picotoopet_core.domain.storypack_scoped_goal import load_bound_dynamic_storypack
+
+Sha = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+class DraftAsset(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    artifact_id: str = Field(min_length=1, max_length=128)
+    sha256: Sha
+
+
+class WaitingDraftScopeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    creative_package_id: str = Field(min_length=1, max_length=128)
+    creative_package_sha256: Sha
+    kit_digest: Sha
+    goal_id: str = Field(min_length=1, max_length=128)
+    commitment_id: str = Field(min_length=1, max_length=128)
+    motion_digest: Sha
+    assets: dict[str, DraftAsset]
+
+
+def preview_waiting_draft_scope(services, request: WaitingDraftScopeRequest) -> dict:
+    """Project the exact three B references and prompts from verified Core facts."""
+    package = services.creative_repository.get_package(request.creative_package_id)
+    job = services.creative_repository.get_job(package.creative_job_id)
+    if (package.package_digest != request.creative_package_sha256
+        or package.quality_outcome is not CreativeQualityOutcome.PASS
+        or job.status is not CreativeJobStatus.CREATIVE_READY):
+        raise ValueError("WAITING_DRAFT_PACKAGE_NOT_ELIGIBLE")
+
+    # 01. Verify the actual immutable ZIP, not only the digest stored in SQLite.
+    path = services.creative_store.resolve_managed_relative(package.package_relpath)
+    try:
+        if (not path.is_file() or path.stat().st_size > 16 * 1024 * 1024
+            or services.creative_store.sha256_file(path) != package.package_digest):
+            raise ValueError("WAITING_DRAFT_PACKAGE_BYTES_CHANGED")
+        with ZipFile(path) as archive:
+            members = archive.infolist()
+            if (len(members) != 1
+                or members[0].filename != f"{package.creative_package_id}/creative-package.json"
+                or members[0].file_size > 16 * 1024 * 1024):
+                raise ValueError("WAITING_DRAFT_PACKAGE_BYTES_CHANGED")
+            if json.loads(archive.read(members[0])) != package.manifest:
+                raise ValueError("WAITING_DRAFT_PACKAGE_BYTES_CHANGED")
+    except (OSError, BadZipFile) as error:
+        raise ValueError("WAITING_DRAFT_PACKAGE_BYTES_CHANGED") from error
+
+    # 02. Reuse the existing reviewed-reference contract: it verifies current
+    #     Owner commitment, three managed objects, sealed Bible and exact kit.
+    production = services.production
+    if not production._verify_dynamic_reference_scope(package):
+        raise ValueError("WAITING_DRAFT_DYNAMIC_SCOPE_REQUIRED")
+    scope = production._dynamic_scope(package)
+    pack = load_bound_dynamic_storypack(scope)
+    binding = load_trusted_pet_creative_binding(services.database, job)
+    if (pack is None or pack.dynamic_motion is None
+        or pack.dynamic_motion.policy != DYNAMIC_WAITING_POLICY
+        or pack.output_profile != "design_portrait"
+        or binding.goal_id != request.goal_id
+        or binding.commitment_id != request.commitment_id
+        or scope["dynamic_motion_digest"] != request.motion_digest):
+        raise ValueError("WAITING_DRAFT_OWNER_SCOPE_MISMATCH")
+    if set(request.assets) != {"character", "scene", "style"}:
+        raise ValueError("WAITING_DRAFT_ASSET_SCOPE_MISMATCH")
+    refs = []
+    for role in ("character", "scene", "style"):
+        requested = request.assets[role]
+        frozen = scope["assets"][role]
+        if (requested.artifact_id != frozen["artifact_id"]
+            or requested.sha256 != frozen["sha256"]):
+            raise ValueError("WAITING_DRAFT_ASSET_SCOPE_MISMATCH")
+        row = services.database.fetchone(
+            "SELECT size_bytes FROM artifacts WHERE artifact_id=?", (requested.artifact_id,),
+        )
+        if row is None or not 0 < row["size_bytes"] <= 32 * 1024 * 1024:
+            raise ValueError("WAITING_DRAFT_ASSET_SCOPE_MISMATCH")
+        refs.append({"role": role, **requested.model_dump(mode="json"), "bytes": row["size_bytes"]})
+
+    # 03. Read the spatial anchor from the sealed Bible; never use a C8B constant
+    #     or a caller-supplied bowl position, alternate camera or extra image.
+    stages = package.manifest["stage_results"]
+    bible = VideoBible.model_validate(stages["video_bible.v1"])
+    kit = KeyframeKit.model_validate(stages["keyframe_kit.v1"])
+    anchors = [item for item in bible.continuity_anchors if item.startswith("fixed bowl position: ")]
+    if (len(anchors) != 1 or anchors[0] != f"fixed bowl position: {pack.dynamic_motion.bowl_location}"
+        or kit.kit_digest != request.kit_digest or kit.locks.aspect_ratio != "9:16"
+        or stages["creative_brief.v1"]["output_profile_id"] != "video.vertical.v1"
+        or "dynamic_camera_policy=waiting_fixed_full_body" not in bible.global_continuity_notes
+        or len(bible.shots) != 3 or len({shot.camera_framing for shot in bible.shots}) != 1
+        or len({shot.scene_id for shot in bible.shots}) != 1
+        or any(shot.camera_movement.value != "STATIC" for shot in bible.shots)
+        or [frame.shot_id for frame in kit.keyframes] != [shot.shot_id for shot in bible.shots]
+        or [frame.order for frame in kit.keyframes] != [1, 2, 3]
+        or any(frame.approval_status.value != "PENDING_HUMAN_REVIEW" for frame in kit.keyframes)):
+        raise ValueError("WAITING_DRAFT_KIT_SCOPE_MISMATCH")
+
+    # 04. One proposed candidate per shot. The exact graph/model/seed permit
+    #     is a later, separate signed execution scope; this preview cannot run.
+    body = {
+        "schema_version": "waiting.keyframe.draft.scope.v1",
+        "source": request.model_dump(mode="json"),
+        "policy": DYNAMIC_WAITING_POLICY,
+        "bowl_anchor": anchors[0],
+        "assets": refs,
+        "width": 864,
+        "height": 1536,
+        "shots": [{
+            "shot_id": frame.shot_id, "keyframe_id": frame.keyframe_id,
+            "order": frame.order, "still_prompt": frame.still_prompt,
+            "prompt_sha256": hashlib.sha256(frame.still_prompt.encode("utf-8")).hexdigest(),
+            "camera_framing": frame.camera_framing, "candidate_count": 1,
+            "approval_status": "PENDING_HUMAN_REVIEW",
+        } for frame in kit.keyframes],
+        "auto_retry": False,
+        "execution_authorized": False,
+        "reference_approved": False,
+        "render_authorized": False,
+        "gpu_post_authorized": False,
+    }
+    return {**body, "scope_digest": canonical_sha256(body)}
