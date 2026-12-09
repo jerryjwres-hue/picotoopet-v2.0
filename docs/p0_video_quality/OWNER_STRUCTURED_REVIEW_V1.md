@@ -113,3 +113,13 @@ calling a model. One idempotent child task preserves the original task and
 failed-stage snapshot in its payload; three completed stages are reused.
 No new facts, Goal, Job, reference approval or render authorization are created.
 Both Core and Worker must support this contract.
+
+### Owner-bound output geometry and historical Script continuation
+
+For new Owner-committed dynamic jobs, Core locks the validated brief output profile and
+12-second duration to the reviewed StoryPack before quality evaluation. A model cannot
+select a different aspect ratio. The existing Owner-authenticated resume-projection route
+also admits the exact historical Script wrong-profile failure: prior PASS records remain
+unchanged, the failed Script snapshot and corrected brief digest are bound to one child
+task, and the entire deterministic Script/Bible/ShotPlan/KeyframeKit chain is preflighted.
+No new model call, review, Goal, asset registration, reference approval or GPU permission.

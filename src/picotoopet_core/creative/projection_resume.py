@@ -9,7 +9,9 @@ from picotoopet_core.domain.storypack_scoped_goal import (
     effective_storypack_binding, reverify_scoped_story_assets,
 )
 
-from .dynamic_pet_story import build_dynamic_motion_proposal, compose_dynamic_environment
+from .dynamic_pet_story import (
+    DYNAMIC_OUTPUT_PROFILES, build_dynamic_motion_proposal, compose_dynamic_environment,
+)
 from .execution import (
     CreativeIntelligenceCoordinator, DynamicProjectionResumeV1,
     TrustedPetCreativeBinding, verify_current_pet_binding,
@@ -30,6 +32,10 @@ _PRIOR_STAGES = (
     CreativeStageKind.IDEA_RANKING, CreativeStageKind.CREATIVE_BRIEF, CreativeStageKind.SCRIPT,
 )
 _FAILURE = "CREATIVE_DYNAMIC_PROJECTION_REJECTED"
+
+
+def _prior_stages(failed_kind):
+    return _PRIOR_STAGES[:2] if failed_kind is CreativeStageKind.SCRIPT else _PRIOR_STAGES
 
 
 def _resume_key(job, commitment_id):
@@ -55,9 +61,15 @@ def verify_resume_task(database, task, job, marker: DynamicProjectionResumeV1) -
 
 def verify_resume_stage_records(repository, job, marker: DynamicProjectionResumeV1) -> bool:
     """Check completed rows and exact failed-stage identity at Worker entry."""
-    if set(marker.prior_stage_record_digests) != {kind.value for kind in _PRIOR_STAGES}:
+    failed = marker.failed_stage
+    kind = failed.stage_kind
+    if (kind not in {CreativeStageKind.SCRIPT, CreativeStageKind.VIDEO_BIBLE}
+        or (marker.corrected_brief_digest is not None) != (kind is CreativeStageKind.SCRIPT)):
         return False
-    for kind in _PRIOR_STAGES:
+    prior_stages = _prior_stages(kind)
+    if set(marker.prior_stage_record_digests) != {item.value for item in prior_stages}:
+        return False
+    for kind in prior_stages:
         stage = repository.get_stage(job.creative_job_id, kind)
         if (
             stage is None or stage.status != "Completed" or stage.result is None
@@ -66,11 +78,9 @@ def verify_resume_stage_records(repository, job, marker: DynamicProjectionResume
             != marker.prior_stage_record_digests[kind.value]
         ):
             return False
-    failed = marker.failed_stage
-    current = repository.get_stage(job.creative_job_id, CreativeStageKind.VIDEO_BIBLE)
+    current = repository.get_stage(job.creative_job_id, failed.stage_kind)
     return bool(
         failed.creative_job_id == job.creative_job_id
-        and failed.stage_kind is CreativeStageKind.VIDEO_BIBLE
         and failed.status == "NeedsHuman" and failed.failure_code == _FAILURE
         and failed.model_attempts == 0 and failed.result == {}
         and current is not None and current.stage_run_id == failed.stage_run_id
@@ -97,9 +107,11 @@ def _preflight(services, job, binding, failed) -> DynamicProjectionResumeV1:
         binding.facts.scene_lock.environment,
         binding.facts.scene_lock.temporary_accessories, pack.dynamic_motion,
     )
-    # 01. Only the known legacy composed-scene overflow is eligible.
-    if len(environment) <= 300:
+    # 01. Accept only the exact historical scene overflow or wrong-profile Script failure.
+    profile_repair = failed.stage_kind is CreativeStageKind.SCRIPT
+    if not profile_repair and len(environment) <= 300:
         raise ValueError("CREATIVE_PROJECTION_NOT_LEGACY_SCENE_OVERFLOW")
+    corrected_brief_digest = None
     profile = creative_profile_definition(job.creative_profile.value)
     quality = CreativeQualityGate()
     previous: dict[str, dict[str, Any]] = {}
@@ -109,7 +121,7 @@ def _preflight(services, job, binding, failed) -> DynamicProjectionResumeV1:
         if kind is CreativeStageKind.SHOT_PLAN:
             break
         stage = repository.get_stage(job.creative_job_id, kind)
-        if stage is None:
+        if stage is None and not (profile_repair and kind is CreativeStageKind.VIDEO_BIBLE):
             raise ValueError("CREATIVE_PROJECTION_PRIOR_STAGE_MISSING")
         definition = (
             trusted_pet_only_video_bible_stage(definition)
@@ -125,19 +137,37 @@ def _preflight(services, job, binding, failed) -> DynamicProjectionResumeV1:
             "facts_digest": binding.facts.facts_digest,
             "motion": build_dynamic_motion_proposal(pack),
         }
-        if (
+        if stage is not None and (
             stage.input_digest != CreativeIntelligenceCoordinator._digest(
                 CreativeIntelligenceCoordinator._digest_view(context)
             )
             or stage.template_version != definition.template_version
         ):
             raise ValueError("CREATIVE_PROJECTION_STAGE_INPUT_CHANGED")
-        if kind is CreativeStageKind.VIDEO_BIBLE:
+        if kind is failed.stage_kind:
             if stage != failed:
                 raise ValueError("CREATIVE_PROJECTION_FAILED_STAGE_CHANGED")
-            raw = CreativeIntelligenceCoordinator._dynamic_stage_payload(
-                kind, binding, source, previous,
-            )
+            if profile_repair:
+                original = CreativeBriefResult.model_validate(previous[CreativeStageKind.CREATIVE_BRIEF.value])
+                if (original.output_profile_id.value == DYNAMIC_OUTPUT_PROFILES.get(pack.output_profile)
+                    or not original.duration_min_seconds <= 12 <= original.duration_max_seconds):
+                    raise ValueError("CREATIVE_PROJECTION_NOT_LEGACY_PROFILE_MISMATCH")
+                corrected = CreativeIntelligenceCoordinator._lock_dynamic_brief(
+                    binding, original.model_dump(mode="json"),
+                )
+                decision, parsed = quality.evaluate(
+                    stage_kind=CreativeStageKind.CREATIVE_BRIEF, profile=profile, source_set=source,
+                    previous_stages=previous, raw_result=corrected, objective=job.creative_objective,
+                )
+                if decision.outcome is not CreativeQualityOutcome.PASS or parsed is None:
+                    raise ValueError("CREATIVE_PROJECTION_PREFLIGHT_QUALITY_REJECTED")
+                previous[CreativeStageKind.CREATIVE_BRIEF.value] = parsed.model_dump(mode="json")
+                corrected_brief_digest = canonical_sha256(previous[CreativeStageKind.CREATIVE_BRIEF.value])
+            raw = CreativeIntelligenceCoordinator._dynamic_stage_payload(kind, binding, source, previous)
+        elif profile_repair and kind is CreativeStageKind.VIDEO_BIBLE:
+            if stage is not None:
+                raise ValueError("CREATIVE_PROJECTION_LATER_STAGE_EXISTS")
+            raw = CreativeIntelligenceCoordinator._dynamic_stage_payload(kind, binding, source, previous)
         else:
             if (
                 stage.status != "Completed" or stage.quality_outcome is not CreativeQualityOutcome.PASS
@@ -158,7 +188,7 @@ def _preflight(services, job, binding, failed) -> DynamicProjectionResumeV1:
         if decision.outcome is not CreativeQualityOutcome.PASS or parsed is None:
             raise ValueError("CREATIVE_PROJECTION_PREFLIGHT_QUALITY_REJECTED")
         projected = parsed.model_dump(mode="json")
-        if kind is not CreativeStageKind.VIDEO_BIBLE:
+        if kind in _prior_stages(failed.stage_kind):
             if projected != stage.result:
                 raise ValueError("CREATIVE_PROJECTION_PRIOR_STAGE_CHANGED")
             prior_digests[kind.value] = canonical_sha256(stage.model_dump(mode="json"))
@@ -180,7 +210,7 @@ def _preflight(services, job, binding, failed) -> DynamicProjectionResumeV1:
         raise ValueError("CREATIVE_PROJECTION_KEYFRAME_KIT_REJECTED")
     return DynamicProjectionResumeV1(
         commitment_id=binding.commitment_id, failed_stage=failed,
-        prior_stage_record_digests=prior_digests,
+        prior_stage_record_digests=prior_digests, corrected_brief_digest=corrected_brief_digest,
     )
 
 
@@ -219,10 +249,15 @@ def enqueue_projection_resume(
         return task, marker
 
     # 03. Admit only the exact failed stage with no later result or active duplicate.
-    failed = repository.get_stage(job.creative_job_id, CreativeStageKind.VIDEO_BIBLE)
+    failed_kind = job.current_stage
+    failed = repository.get_stage(job.creative_job_id, failed_kind) if failed_kind in {
+        CreativeStageKind.SCRIPT, CreativeStageKind.VIDEO_BIBLE,
+    } else None
     if (
         job.status is not CreativeJobStatus.NEEDS_HUMAN
-        or job.current_stage is not CreativeStageKind.VIDEO_BIBLE
+        or failed_kind not in {CreativeStageKind.SCRIPT, CreativeStageKind.VIDEO_BIBLE}
+        or (failed_kind is CreativeStageKind.SCRIPT and
+            repository.get_stage(job.creative_job_id, CreativeStageKind.VIDEO_BIBLE) is not None)
         or job.creative_package_id is not None or job.deep_ai_handoff_id is not None
         or repository.package_for(job.creative_job_id) is not None
         or repository.handoff_history_for(job.creative_job_id) is not None

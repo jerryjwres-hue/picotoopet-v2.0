@@ -102,6 +102,10 @@ class DynamicProjectionResumeV1(BaseModel):
     commitment_id: str
     failed_stage: CreativeStageRunRecord
     prior_stage_record_digests: dict[str, str]
+    # Present only for the legacy wrong-profile Script continuation.
+    corrected_brief_digest: str | None = Field(
+        default=None, pattern=r"^[0-9a-f]{64}$", exclude_if=lambda value: value is None,
+    )
 
 
 class CreativeTaskPayload(BaseModel):
@@ -686,6 +690,23 @@ class CreativeIntelligenceCoordinator:
                     return self._fail_closed_reused_stage(
                         job.creative_job_id, stage_kind, "CREATIVE_PROJECTION_RESUME_STALE",
                     )
+            if (resume is not None and resume.corrected_brief_digest is not None
+                and stage_kind is CreativeStageKind.SCRIPT):
+                # Keep the original failed Script input identity. The durable child
+                # separately binds the exact effective brief; no prior row is rewritten.
+                original = previous[CreativeStageKind.CREATIVE_BRIEF.value]
+                corrected = self._lock_dynamic_brief(trusted_pet, original)
+                decision, parsed = self.quality.evaluate(
+                    stage_kind=CreativeStageKind.CREATIVE_BRIEF, profile=profile,
+                    source_set=source_set, previous_stages=previous, raw_result=corrected,
+                    objective=job.creative_objective,
+                )
+                if (decision.outcome is not CreativeQualityOutcome.PASS or parsed is None
+                    or canonical_sha256(parsed.model_dump(mode="json")) != resume.corrected_brief_digest):
+                    return self._fail_closed_reused_stage(
+                        job.creative_job_id, stage_kind, "CREATIVE_PROJECTION_RESUME_STALE",
+                    )
+                previous[CreativeStageKind.CREATIVE_BRIEF.value] = parsed.model_dump(mode="json")
             if stage.status == "Completed" and stage.result is not None:
                 problem = self._completed_stage_problem(
                     stage_kind, stage.result, previous, source_set, profile.profile_id
@@ -991,6 +1012,8 @@ class CreativeIntelligenceCoordinator:
             raw = self.adapter.run(stage_definition, context, correction=correction)
             last_raw = raw
             raw = self._owner_committed_dynamic_raw(stage_definition.stage_kind, trusted_pet, raw)
+            if stage_definition.stage_kind is CreativeStageKind.CREATIVE_BRIEF:
+                raw = self._lock_dynamic_brief(trusted_pet, raw)
             decision, parsed = self.quality.evaluate(
                 stage_kind=stage_definition.stage_kind,
                 profile=profile,
@@ -1073,6 +1096,24 @@ class CreativeIntelligenceCoordinator:
         ):
             return raw
         return {**raw, "needs_human": False}
+
+    @staticmethod
+    def _lock_dynamic_brief(binding: TrustedPetCreativeBinding | None, raw: dict[str, Any]) -> dict[str, Any]:
+        """Output geometry and duration belong to the reviewed StoryPack, not the model."""
+        if (binding is None or binding.dynamic_pack is None
+            or binding.dynamic_pack.dynamic_motion is None
+            or binding.story_policy_opt_in != binding.dynamic_pack.dynamic_motion.policy):
+            return raw
+        # Do not sanitize invalid schema, unknown fields, or unrelated quality failures.
+        try:
+            CreativeBriefResult.model_validate(raw)
+        except ValidationError:
+            return raw
+        output = DYNAMIC_OUTPUT_PROFILES.get(binding.dynamic_pack.output_profile)
+        if output is None:
+            raise ValueError("CREATIVE_DYNAMIC_BRIEF_PROFILE_INVALID")
+        return {**raw, "output_profile_id": output,
+                "duration_min_seconds": 12, "duration_max_seconds": 12}
 
     @staticmethod
     def _dynamic_stage_payload(

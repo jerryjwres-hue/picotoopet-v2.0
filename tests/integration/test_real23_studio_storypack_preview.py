@@ -470,10 +470,10 @@ def scoped_story(studio):
     ("dynamic", "model_declares_human", "portrait", "preset"),
     [(False, False, False, False), (True, False, False, False),
      (True, True, False, False), (True, False, True, False), (True, False, True, True),
-     ("waiting", False, True, True)],
+     ("waiting", False, True, True), ("waiting-resume", False, True, True)],
 )
 def test_scoped_goal_pins_exact_existing_packet_and_local_workflow(
-    studio, scoped_story, dynamic, model_declares_human, portrait, preset,
+    studio, scoped_story, dynamic, model_declares_human, portrait, preset, monkeypatch,
 ):
     from picotoopet_core.autonomous.discovery import ContentDiscoveryCoordinator
     from picotoopet_core.autonomous.evidence_ledger import CanonicalEvidenceLedger
@@ -481,7 +481,7 @@ def test_scoped_goal_pins_exact_existing_packet_and_local_workflow(
 
     if dynamic:
         scoped_story["storypack"]["dynamic_motion"] = (
-            waiting_bowl_pack() if dynamic == "waiting" else dynamic_dinner_pack()
+            waiting_bowl_pack() if dynamic in {"waiting", "waiting-resume"} else dynamic_dinner_pack()
         )["dynamic_motion"]
         if portrait:
             # Owner decision 2026-11-30: the film is 9:16, matching the verified
@@ -637,7 +637,7 @@ def test_scoped_goal_pins_exact_existing_packet_and_local_workflow(
     if dynamic:
         _verify_dynamic_creative_and_production_gate(
             studio, created, binding, job, source, model_declares_human=model_declares_human,
-            portrait=portrait,
+            portrait=portrait, resume_profile=dynamic == "waiting-resume", monkeypatch=monkeypatch,
         )
         return
 
@@ -968,7 +968,7 @@ def test_dynamic_motion_uses_existing_bible_and_shot_plan_but_stays_unapproved()
 
 def _verify_dynamic_creative_and_production_gate(
     studio, created, binding, job, source, *, model_declares_human=False, portrait=False,
-    resume_projection=False, monkeypatch=None,
+    resume_projection=False, resume_profile=False, monkeypatch=None,
 ):
     """Real SQLite owner review and canonical durable Creative stages, CPU model fixture only.
 
@@ -1103,7 +1103,8 @@ def _verify_dynamic_creative_and_production_gate(
                     "target_audience": "pet lovers", "customer_problem": "short story",
                     "value_proposition": "warmth", "primary_hook": "pet notices dinner",
                     "emotional_tone": "warm", "content_format": "short film",
-                    "output_profile_id": "video.vertical.v1" if portrait else "video.landscape.v1",
+                    # Reproduce the real local model selecting landscape for a portrait StoryPack.
+                    "output_profile_id": "video.landscape.v1",
                     "duration_min_seconds": 12, "duration_max_seconds": 12,
                     "message_hierarchy": ["discover", "approach", "eat"],
                     "required_source_finding_refs": refs,
@@ -1122,7 +1123,7 @@ def _verify_dynamic_creative_and_production_gate(
         "creative_job_id": job.creative_job_id, "source_set_digest": job.source_set_digest,
         "creative_profile": job.creative_profile.value,
     })
-    if resume_projection:
+    if resume_projection or resume_profile:
         from picotoopet_core.autonomous.owner_structured_review import OwnerDynamicProjectionResumeRequest
         from picotoopet_core.creative.models import CreativeStageKind
 
@@ -1137,21 +1138,26 @@ def _verify_dynamic_creative_and_production_gate(
             return result
 
         with monkeypatch.context() as patch:
-            patch.setattr(CreativeIntelligenceCoordinator, "_dynamic_stage_payload",
-                          staticmethod(old_projection))
+            if resume_profile:
+                patch.setattr(CreativeIntelligenceCoordinator, "_lock_dynamic_brief",
+                              staticmethod(lambda binding, raw: raw))
+            else:
+                patch.setattr(CreativeIntelligenceCoordinator, "_dynamic_stage_payload",
+                              staticmethod(old_projection))
             failed = coordinator.handler(task)
         assert failed.summary["status"] == "NeedsHuman"
         assert model.calls == ["idea_ranking.v1", "creative_brief.v1"]
         assert services.creative.get_package(job.creative_job_id) is None
-        failed_stage = services.creative_repository.get_stage(
-            job.creative_job_id, CreativeStageKind.VIDEO_BIBLE,
-        )
+        failed_kind = CreativeStageKind.SCRIPT if resume_profile else CreativeStageKind.VIDEO_BIBLE
+        failed_stage = services.creative_repository.get_stage(job.creative_job_id, failed_kind)
         assert failed_stage.failure_code == "CREATIVE_DYNAMIC_PROJECTION_REJECTED"
-        prior = {
-            kind: services.creative_repository.get_stage(job.creative_job_id, kind)
-            for kind in (CreativeStageKind.IDEA_RANKING, CreativeStageKind.CREATIVE_BRIEF,
-                         CreativeStageKind.SCRIPT)
-        }
+        prior_kinds = [CreativeStageKind.IDEA_RANKING, CreativeStageKind.CREATIVE_BRIEF]
+        if not resume_profile:
+            prior_kinds.append(CreativeStageKind.SCRIPT)
+        prior = {kind: services.creative_repository.get_stage(job.creative_job_id, kind)
+                 for kind in prior_kinds}
+        if resume_profile:
+            assert prior[CreativeStageKind.CREATIVE_BRIEF].result["output_profile_id"] == "video.landscape.v1"
         parent = db.fetchone("SELECT task_id FROM tasks WHERE resource_tag=?",
                              (f"creative:{job.creative_job_id}",))
         # Fixture invokes the handler directly; record the terminal queue state
@@ -1180,6 +1186,8 @@ def _verify_dynamic_creative_and_production_gate(
                          (f"creative:{job.creative_job_id}",)) == 2
         task = services.queue.get(resume.task_id)
         assert task.payload["projection_resume"]["failed_stage"] == failed_stage.model_dump(mode="json")
+        if resume_profile:
+            assert len(task.payload["projection_resume"]["corrected_brief_digest"]) == 64
         outcome = coordinator.handler(task)
         assert {kind: services.creative_repository.get_stage(job.creative_job_id, kind)
                 for kind in prior} == prior
