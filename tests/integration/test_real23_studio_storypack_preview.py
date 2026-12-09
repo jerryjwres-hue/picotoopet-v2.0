@@ -469,7 +469,8 @@ def scoped_story(studio):
 @pytest.mark.parametrize(
     ("dynamic", "model_declares_human", "portrait", "preset"),
     [(False, False, False, False), (True, False, False, False),
-     (True, True, False, False), (True, False, True, False), (True, False, True, True)],
+     (True, True, False, False), (True, False, True, False), (True, False, True, True),
+     ("waiting", False, True, True)],
 )
 def test_scoped_goal_pins_exact_existing_packet_and_local_workflow(
     studio, scoped_story, dynamic, model_declares_human, portrait, preset,
@@ -479,7 +480,9 @@ def test_scoped_goal_pins_exact_existing_packet_and_local_workflow(
     from picotoopet_core.autonomous.local_intelligence import LocalAnalysisResult
 
     if dynamic:
-        scoped_story["storypack"]["dynamic_motion"] = dynamic_dinner_pack()["dynamic_motion"]
+        scoped_story["storypack"]["dynamic_motion"] = (
+            waiting_bowl_pack() if dynamic == "waiting" else dynamic_dinner_pack()
+        )["dynamic_motion"]
         if portrait:
             # Owner decision 2026-11-30: the film is 9:16, matching the verified
             # portrait FLUX runner (864x1536) and LTX validation (704x1280).
@@ -998,6 +1001,7 @@ def _verify_dynamic_creative_and_production_gate(
     proposal = review.proposal(created["goal_id"], principal)
     motion = proposal.dynamic_motion_proposal
     assert motion["motion_digest"] == binding["dynamic_motion_digest"]
+    waiting = motion["policy"] == "dynamic-pet-waiting-v1.0.0"
     if "research_guidance" in binding:
         assert proposal.research_guidance is not None
         assert proposal.research_guidance.model_dump(mode="json") == binding["research_guidance"]
@@ -1009,12 +1013,12 @@ def _verify_dynamic_creative_and_production_gate(
         "subject_lock.coat_or_appearance": "gray and white fur",
         "subject_lock.distinguishing_marks": ["green scarf"],
         "pose_lock.body_pose": "standing",
-        "pose_lock.head_direction": "looking away from the bowl",
+        "pose_lock.head_direction": "looking at the bowl" if waiting else "looking away from the bowl",
         "pose_lock.support_surface": "wood floor",
         "scene_lock.environment": "dining room doorway and corner",
         "scene_lock.lighting": "warm window light",
         "scene_lock.temporary_accessories": ["green scarf"],
-        "camera_lock.allowed_framings": [item["framing"] for item in motion["shots"]],
+        "camera_lock.allowed_framings": list(dict.fromkeys(item["framing"] for item in motion["shots"])),
         "allowed_events": [item["event"] for item in motion["shots"]],
     }
     if resume_projection:
@@ -1034,7 +1038,7 @@ def _verify_dynamic_creative_and_production_gate(
             {"field_path": key, "decision": "CORRECT", "corrected_value": value}
             for key, value in values.items()
         ],
-        "story_policy_opt_in": "dynamic-pet-feeding-v1.0.0",
+        "story_policy_opt_in": motion["policy"],
         "confirmed_motion_digest": motion["motion_digest"],
     }
     if proposal.research_guidance is not None:
@@ -1042,6 +1046,8 @@ def _verify_dynamic_creative_and_production_gate(
     before = db.scalar("SELECT COUNT(*) FROM canonical_evidence")
     for patch in (
         {"story_policy_opt_in": "static-pet-story-v1.0.0"},
+        {"story_policy_opt_in": ("dynamic-pet-feeding-v1.0.0" if waiting
+                                 else "dynamic-pet-waiting-v1.0.0")},
         {"confirmed_motion_digest": "0" * 64},
         {"confirmed_motion_digest": None},
     ):
@@ -1201,9 +1207,16 @@ def _verify_dynamic_creative_and_production_gate(
     assert stages["creative_brief.v1"]["output_profile_id"] == (
         "video.vertical.v1" if portrait else "video.landscape.v1"
     )
-    assert all("round steel bowl" in item["still_prompt"] for item in stages["keyframe_kit.v1"]["keyframes"])
-    assert "walks left to right" in stages["shot_plan.v1"]["shots"][1]["action"]
-    assert "first bites" in stages["shot_plan.v1"]["shots"][2]["action"]
+    bowl = "empty steel bowl" if waiting else "round steel bowl"
+    second_action = "slowly raises its head" if waiting else "walks left to right"
+    third_action = "sits in place" if waiting else "first bites"
+    assert all(bowl in item["still_prompt"] for item in stages["keyframe_kit.v1"]["keyframes"])
+    assert second_action in stages["shot_plan.v1"]["shots"][1]["action"]
+    assert third_action in stages["shot_plan.v1"]["shots"][2]["action"]
+    if waiting:
+        assert len({shot["camera_framing"] for shot in stages["video_bible.v1"]["shots"]}) == 1
+        assert all("empty bowl stationary" in shot["closing_state"]
+                   for shot in stages["video_bible.v1"]["shots"])
     coordinator.handler(task)
     assert model.calls == ["idea_ranking.v1", "creative_brief.v1"]
     assert services.creative.get_package(job.creative_job_id).creative_package_id == package.creative_package_id
@@ -1278,8 +1291,8 @@ def _verify_dynamic_creative_and_production_gate(
     assert plan["schema_version"] == "1.1"
     assert plan["target_runtime_ms"] == 12000
     assert [item["shot_id"] for item in plan["tasks"]] == shots
-    assert "walks left to right" in plan["tasks"][1]["positive_prompt"]
-    assert "first bites" in plan["tasks"][2]["positive_prompt"]
+    assert second_action in plan["tasks"][1]["positive_prompt"]
+    assert third_action in plan["tasks"][2]["positive_prompt"]
     for task_plan, claim in zip(plan["tasks"], claims, strict=True):
         assert task_plan["render_intent"] == "IMAGE_TO_VIDEO"
         assert task_plan["workflow_id"] == "comfy.wan22.ti2v5b.i2v.v1"

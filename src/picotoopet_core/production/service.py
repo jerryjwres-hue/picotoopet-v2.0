@@ -167,7 +167,6 @@ class ProductionService:
             load_trusted_pet_creative_binding,
             verify_current_pet_binding,
         )
-        from picotoopet_core.creative.dynamic_pet_story import DYNAMIC_PET_POLICY
         from picotoopet_core.creative.models import CreativeBriefResult, CreativeScriptResult
         from picotoopet_core.creative.video_bible import (
             VideoBible, build_keyframe_kit, shot_plan_integrity_findings,
@@ -180,7 +179,7 @@ class ProductionService:
         binding = load_trusted_pet_creative_binding(database, job)
         stages = package.manifest["stage_results"]
         expected = {
-            "policy": DYNAMIC_PET_POLICY,
+            "policy": binding.story_policy_opt_in,
             "motion_digest": scope["dynamic_motion_digest"],
             "commitment_id": binding.commitment_id,
             "review_digest": binding.review_digest,
