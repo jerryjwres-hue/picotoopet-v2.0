@@ -348,7 +348,7 @@ class KeyframeResearchService:
         if len(proposals) > len(tasks):
             raise ValueError("KEYFRAME_RECOVERY_PROPOSAL_CONFLICT")
         running = [t for t in tasks if t["status"] == "Running" and t["attempt_count"] == 1]
-        recovery_task = (running[0]["shot_id"] if len(running) == 1 and expired
+        recovery_task = (running[0]["shot_id"] if request.waiting_draft is None and len(running) == 1 and expired
                          and approval["status"] == "Approved" and row["status"] == "Rendering"
                          and row["lease_token_digest"] and row["lease_expires_at"]
                          and datetime.fromisoformat(row["lease_expires_at"]) <= now else None)
@@ -535,10 +535,18 @@ class KeyframeResearchService:
 
     def finish(self, job_id, task_id, executor_id, lease_token, *, success, output_sha256=None):
         with self.database.transaction() as db:
-            _, _, _, task = self._lease(db, job_id, task_id, executor_id, lease_token)
+            _, _, request, task = self._lease(db, job_id, task_id, executor_id, lease_token)
             if success and (not isinstance(output_sha256, str) or len(output_sha256) != 64
                             or any(c not in "0123456789abcdef" for c in output_sha256)):
                 raise ValueError("KEYFRAME_OUTPUT_HASH_REQUIRED")
+            # B completion must bind the actual submitted renderer ID first.
+            # Preserve the historical single-reference protocol for old jobs.
+            if success and request.waiting_draft is not None:
+                attempt = self._attempt(db, job_id, task)
+                if (not task["comfy_prompt_id"] or attempt["comfy_prompt_id"] != task["comfy_prompt_id"]
+                        or attempt["status"] != "Running" or attempt["executor_id"] != executor_id
+                        or output_sha256 == "0" * 64):
+                    raise ValueError("WAITING_DRAFT_SUBMISSION_EVIDENCE_REQUIRED")
             now = datetime.now(UTC).isoformat()
             status = "Succeeded" if success else "Failed"
             db.execute("UPDATE production_tasks SET status=?,output_sha256=?,updated_at=?,finished_at=? "

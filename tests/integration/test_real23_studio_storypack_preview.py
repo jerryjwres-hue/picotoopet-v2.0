@@ -1369,7 +1369,7 @@ def _verify_dynamic_creative_and_production_gate(
 
     if waiting:
         # A separate pending grant freezes one round; legacy generic research
-        # requests cannot bypass the B scope. No worker admission is enabled yet.
+        # requests cannot bypass the B scope. Exercise the signed CPU-only round.
         research_route = "/api/v1/production/keyframe-research"
         round_request = {
             "experiment_id": "waiting-" + package.creative_package_id,
@@ -1410,6 +1410,99 @@ def _verify_dynamic_creative_and_production_gate(
         assert len(live_scope.json()["task"]["assets"]) == 3
         assert db.scalar("SELECT COUNT(*) FROM production_attempts") == 0
 
+        # 04a. Real Core HTTP and Ed25519 nonce/lease lifecycle, synthetic
+        #      renderer receipts only. No Comfy, real files, GPU or LTX call.
+        from datetime import UTC, datetime
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from picotoopet_core.production.keyframe_research import KeyframeResearchWitness
+
+        private = Ed25519PrivateKey.generate()
+        public = private.public_key().public_bytes_raw()
+        fingerprint = hashlib.sha256(public).hexdigest()
+        key_id = "wk-" + fingerprint[:40]
+        executor = "fixture-waiting-worker"
+        db.execute(
+            "INSERT INTO production_worker_keys(key_id,executor_id,public_key_hex,key_fingerprint,"
+            "registered_by,operator_receipt_sha256,enrolled_at,trust_model) VALUES(?,?,?,?,?,?,?,?)",
+            (key_id, executor, public.hex(), fingerprint, "CPU-only fixture",
+             "e" * 64, datetime.now(UTC).isoformat(), "OPERATOR_TRUSTED_PRIVATE_HOST_V1"),
+        )
+        root = research_route + "/" + grant["job_id"]
+        challenge_request = {"key_id": key_id, "executor_id": executor,
+                             "plan_digest": grant["plan_digest"]}
+        def sign(raw):
+            proof = KeyframeResearchWitness.model_validate(raw)
+            return proof.model_copy(update={"signature": private.sign(proof.signed_payload()).hex()}).model_dump(mode="json")
+
+        for index, spec in enumerate(round_request["tasks"], 1):
+            challenge = studio.post(root + "/worker-challenge", json=challenge_request)
+            assert challenge.status_code == 200, challenge.text
+            facts = challenge.json()
+            assert facts["task"] == {**spec, "task_type": "gen.keyframe"}
+            raw = {
+                "worker_key_id": key_id, "executor_id": executor,
+                "production_job_id": grant["job_id"], "plan_digest": grant["plan_digest"],
+                "issued_at": facts["issued_at"], "expires_at": facts["expires_at"],
+                "nonce": facts["nonce"], "worker_executable_sha256": "f" * 64,
+                "journal_digest": hashlib.sha256(b"[]").hexdigest(), "journal_generation": 0,
+                "journal_state": "NO_PRIOR_POST", "signature": "1" * 128,
+                "task_id": spec["task_id"], "task_digest": facts["task_digest"],
+                "package_sha256": grant["package_sha256"],
+                "references": [{
+                    "production_task_id": facts["production_task_id"], "shot_id": spec["task_id"],
+                    "asset_id": asset["name"], "approval_id": grant["approval_id"],
+                    "approval_request_digest": grant["request_digest"],
+                    "source_sha256": asset["sha256"], "snapshot_sha256": asset["sha256"],
+                    "source_bytes": asset["bytes"], "snapshot_bytes": asset["bytes"],
+                    "source_relative_path": "assets/" + asset["name"],
+                    "snapshot_relative_path": "PicotooPet/research/fixture/" + asset["name"],
+                    "snapshot_receipt_sha256": hashlib.sha256(asset["name"].encode()).hexdigest(),
+                    "graph_digest": spec["workflow_sha256"],
+                } for asset in spec["assets"]],
+            }
+            # A correctly signed but incomplete/swapped role set cannot
+            # consume the nonce or reserve even the first Attempt.
+            wrong = copy.deepcopy(raw)
+            wrong["references"] = wrong["references"][:1]
+            assert studio.post(root + "/claim", json=sign(wrong)).status_code == 409
+            wrong = copy.deepcopy(raw)
+            wrong["references"].reverse()
+            assert studio.post(root + "/claim", json=sign(wrong)).status_code == 409
+            assert db.scalar("SELECT COUNT(*) FROM production_attempts") == index - 1
+            proof = sign(raw)
+            claim = studio.post(root + "/claim", json=proof)
+            assert claim.status_code == 200, claim.text
+            assert studio.post(root + "/claim", json=proof).status_code == 409
+            lease = {"task_id": spec["task_id"], "executor_id": executor,
+                     "lease_token": claim.json()["lease_token"]}
+            assert studio.post(root + "/prepost", json=lease).status_code == 200
+            output_hash = hashlib.sha256(("CPU-only-" + spec["task_id"]).encode()).hexdigest()
+            finish = {**lease, "success": True, "output_sha256": output_hash}
+            assert studio.post(root + "/finish", json=finish).status_code == 409
+            prompt_id = "fixture-prompt-" + str(index)
+            assert studio.post(root + "/submitted", json={**lease, "prompt_id": prompt_id}).status_code == 200
+            settled = studio.post(root + "/finish", json=finish)
+            assert settled.status_code == 200, settled.text
+            item = settled.json()["tasks"][index - 1]
+            assert item["status"] == "Succeeded" and item["attempt_count"] == 1
+            assert item["output_sha256"] == output_hash and item["prompt_id"] == prompt_id
+            assert studio.post(root + "/finish", json=finish).status_code == 409
+
+        final = studio.get(root).json()
+        assert final["status"] == "NeedsHuman"
+        assert final["candidate_status"] == "PENDING_HUMAN_REVIEW"
+        assert all(item["attempt_count"] == 1 for item in final["tasks"])
+        assert studio.post(root + "/worker-challenge", json=challenge_request).status_code == 409
+        assert studio.post(root + "/reauthorize", json={
+            "request_digest": grant["request_digest"], "plan_digest": grant["plan_digest"],
+        }).status_code == 409
+        assert studio.post(root + "/continue", json={
+            "request_digest": grant["request_digest"], "plan_digest": grant["plan_digest"],
+        }).status_code == 409
+        assert db.scalar("SELECT COUNT(*) FROM production_attempts") == 3
+        assert db.scalar("SELECT COUNT(*) FROM production_attempts WHERE production_job_id=?", (production_id,)) == 0
+        assert db.scalar("SELECT COUNT(*) FROM production_jobs WHERE lease_executor_id IS NOT NULL") == 0
+
     # 04. Altered source bytes stop the existing frozen plan authorization as well.
     digest = binding["assets"]["character"]["sha256"]
     target = services.results.objects_dir / digest[:2] / digest[2:]
@@ -1418,7 +1511,10 @@ def _verify_dynamic_creative_and_production_gate(
         services.production._verify_dynamic_reference_scope(package)
     with pytest.raises(ValueError, match="STORY_GOAL_PINNED_ASSET_CHANGED"):
         services.production.authorize_reference_v11(production_id, plan["tasks"][0]["production_task_id"])
-    assert db.scalar("SELECT COUNT(*) FROM production_attempts") == 0
+    assert db.scalar("SELECT COUNT(*) FROM production_attempts") == (3 if waiting else 0)
+    if waiting:
+        # Re-import cannot silently revive the exact round after asset tampering.
+        assert studio.post(research_route, json=round_request).status_code == 409
 
 
 def test_first_owner_packet_lookup_is_readonly_before_any_commit(studio):
