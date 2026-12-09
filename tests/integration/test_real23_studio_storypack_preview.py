@@ -480,6 +480,13 @@ def test_scoped_goal_pins_exact_existing_packet_and_local_workflow(
     from picotoopet_core.autonomous.local_intelligence import LocalAnalysisResult
 
     if dynamic:
+        if dynamic in {"waiting", "waiting-resume"}:
+            # A three-image draft needs actual image bytes for the style reference.
+            style = studio.post(ASSET_ROUTE, content=_ASSET_PNG, headers=_asset_headers(
+                scoped_story["project_id"], "style", _ASSET_PNG, "image/png",
+            ))
+            assert style.status_code == 201, style.text
+            scoped_story["storypack"]["style_ref"] = style.json()["artifact_id"]
         scoped_story["storypack"]["dynamic_motion"] = (
             waiting_bowl_pack() if dynamic in {"waiting", "waiting-resume"} else dynamic_dinner_pack()
         )["dynamic_motion"]
@@ -1261,6 +1268,16 @@ def _verify_dynamic_creative_and_production_gate(
         bad = copy.deepcopy(request)
         bad["assets"]["character"] = bad["assets"]["style"]
         assert studio.post(route, json=bad).status_code == 409
+        round_preview = studio.post(route.replace("draft-preview", "draft-round-preview"), json=request)
+        assert round_preview.status_code == 200, round_preview.text
+        round_scope = round_preview.json()
+        assert round_scope["scope"] == draft
+        assert not round_scope["execution_supported"]
+        assert len(round_scope["tasks"]) == 3
+        assert len({item["seed"] for item in round_scope["tasks"]}) == 3
+        assert all([asset["name"] for asset in item["assets"]] == [
+            "character.png", "scene.png", "style.png",
+        ] for item in round_scope["tasks"])
     with pytest.raises(ValueError, match="REVIEWED_REFERENCES_REQUIRED"):
         services.production.create_job(ProductionJobCreateRequest(
             creative_package_id=package.creative_package_id,
@@ -1349,6 +1366,43 @@ def _verify_dynamic_creative_and_production_gate(
     assert db.scalar("SELECT COUNT(*) FROM production_attempts") == 0
     assert db.scalar("SELECT COUNT(*) FROM production_jobs WHERE lease_executor_id IS NOT NULL") == 0
     assert services.creative.get_package(job.creative_job_id).package_digest == package.package_digest
+
+    if waiting:
+        # A separate pending grant freezes one round; legacy generic research
+        # requests cannot bypass the B scope. No worker admission is enabled yet.
+        research_route = "/api/v1/production/keyframe-research"
+        round_request = {
+            "experiment_id": "waiting-" + package.creative_package_id,
+            "package_sha256": "a" * 64, "expires_seconds": 3600,
+            "waiting_draft": {"source": request, "scope_digest": draft["scope_digest"]},
+            "tasks": [{**{key: item[key] for key in ("task_id", "seed", "positive_prompt_sha256",
+                        "negative_prompt_sha256", "assets")},
+                       "workflow_sha256": f"{index:064x}",
+                       "model_sha256": {name: "b" * 64 for name in ("unet.safetensors",
+                                        "clip.safetensors", "vae.safetensors")}}
+                      for index, item in enumerate(round_scope["tasks"], 1)],
+        }
+        pending = studio.post(research_route, json=round_request)
+        assert pending.status_code == 201, pending.text
+        grant = pending.json()
+        assert grant["approval_status"] == "Pending" and not grant["execution_supported"]
+        assert studio.post(research_route, json=round_request).json() == grant
+        assert studio.post(research_route, json={**round_request,
+                         "package_sha256": "c" * 64}).status_code == 409
+        swapped = copy.deepcopy(round_request)
+        swapped["tasks"][0]["assets"].reverse()
+        assert studio.post(research_route, json=swapped).status_code == 409
+        bypass = {key: value for key, value in round_request.items() if key != "waiting_draft"}
+        assert studio.post(research_route, json=bypass).status_code == 422
+        services.approvals.decide_for_control_center(
+            approval_id=grant["approval_id"], decision="approve",
+            request_digest=grant["request_digest"], idempotency_key="waiting-draft-fixture-approve",
+            resolved_by="synthetic-fixture", reason="CPU-only gate test",
+        )
+        assert studio.post(research_route + "/" + grant["job_id"] + "/reference-check", json={
+            "task_id": round_request["tasks"][0]["task_id"], "plan_digest": grant["plan_digest"],
+        }).status_code == 409
+        assert db.scalar("SELECT COUNT(*) FROM production_attempts") == 0
 
     # 04. Altered source bytes stop the existing frozen plan authorization as well.
     digest = binding["assets"]["character"]["sha256"]

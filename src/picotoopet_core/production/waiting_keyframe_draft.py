@@ -89,11 +89,12 @@ def preview_waiting_draft_scope(services, request: WaitingDraftScopeRequest) -> 
             or requested.sha256 != frozen["sha256"]):
             raise ValueError("WAITING_DRAFT_ASSET_SCOPE_MISMATCH")
         row = services.database.fetchone(
-            "SELECT size_bytes FROM artifacts WHERE artifact_id=?", (requested.artifact_id,),
+            "SELECT size_bytes,media_type FROM artifacts WHERE artifact_id=?", (requested.artifact_id,),
         )
         if row is None or not 0 < row["size_bytes"] <= 32 * 1024 * 1024:
             raise ValueError("WAITING_DRAFT_ASSET_SCOPE_MISMATCH")
-        refs.append({"role": role, **requested.model_dump(mode="json"), "bytes": row["size_bytes"]})
+        refs.append({"role": role, **requested.model_dump(mode="json"),
+                     "bytes": row["size_bytes"], "media_type": row["media_type"]})
 
     # 03. Read the spatial anchor from the sealed Bible; never use a C8B constant
     #     or a caller-supplied bowl position, alternate camera or extra image.
@@ -137,3 +138,75 @@ def preview_waiting_draft_scope(services, request: WaitingDraftScopeRequest) -> 
         "gpu_post_authorized": False,
     }
     return {**body, "scope_digest": canonical_sha256(body)}
+
+
+# A separate immutable execution scope; a draft-preview receipt alone cannot
+# become a rendering permit. Full graph and local model hashes bind the grant.
+class WaitingDraftRoundBinding(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    source: WaitingDraftScopeRequest
+    scope_digest: Sha
+
+
+def waiting_draft_task_contract(scope: dict) -> list[dict]:
+    """Derive deterministic inputs shared by Core admission and Windows builder."""
+    extensions = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}
+    assets = []
+    for ref in scope["assets"]:
+        extension = extensions.get(ref["media_type"])
+        if extension is None:
+            # Never substitute a text style lock for an actual image reference.
+            raise ValueError("WAITING_DRAFT_IMAGE_REFERENCE_REQUIRED")
+        assets.append({"name": ref["role"] + extension, "sha256": ref["sha256"], "bytes": ref["bytes"]})
+    if sum(item["bytes"] for item in assets) > 60 * 1024 * 1024:
+        raise ValueError("WAITING_DRAFT_REFERENCE_BUNDLE_TOO_LARGE")
+    result = []
+    for shot in scope["shots"]:
+        # Frozen still prompt remains untouched in the kit. Add only a fixed
+        # reference-role instruction to the independently reviewed render draft.
+        text = (
+            "First reference: exact character identity only. Second reference: "
+            "exact room layout, fixed empty bowl and camera viewpoint only. "
+            "Third reference: visual style only, not its subject or objects. "
+            "One dog, fixed low full-body camera, same scene and lighting. "
+            + scope["bowl_anchor"] + ". " + shot["still_prompt"]
+        )
+        result.append({
+            "task_id": shot["shot_id"],
+            "seed": int(canonical_sha256({
+                "scope_digest": scope["scope_digest"], "shot_id": shot["shot_id"],
+            })[:15], 16),
+            "positive_prompt": text,
+            "positive_prompt_sha256": hashlib.sha256(text.replace("\r\n", "\n").encode("utf-8")).hexdigest(),
+            "negative_prompt_sha256": hashlib.sha256(b"").hexdigest(),
+            "assets": assets,
+        })
+    return result
+
+
+def verify_waiting_draft_round(services, request) -> dict:
+    """Recompute the exact B scope; caller-provided hashes cannot replace Core facts."""
+    if services is None or request.waiting_draft is None:
+        raise ValueError("WAITING_DRAFT_SCOPE_REQUIRED")
+    scope = preview_waiting_draft_scope(services, request.waiting_draft.source)
+    if (request.waiting_draft.scope_digest != scope["scope_digest"]
+        or request.experiment_id != "waiting-" + scope["source"]["creative_package_id"]):
+        raise ValueError("WAITING_DRAFT_ROUND_SCOPE_MISMATCH")
+    tasks = waiting_draft_task_contract(scope)
+    if len(request.tasks) != 3:
+        raise ValueError("WAITING_DRAFT_ROUND_SCOPE_MISMATCH")
+    # One closed round, one graph per shot, exactly the same three model files.
+    if (len({task.workflow_sha256 for task in request.tasks}) != 3
+        or any(task.workflow_sha256 == "0" * 64 for task in request.tasks)
+        or any(task.model_sha256 != request.tasks[0].model_sha256 for task in request.tasks)
+        or len(request.tasks[0].model_sha256) != 3
+        or any("lora" in name.lower() or not name.endswith(".safetensors") or digest == "0" * 64
+               for name, digest in request.tasks[0].model_sha256.items())):
+        raise ValueError("WAITING_DRAFT_ROUND_MODEL_SCOPE_MISMATCH")
+    for task, expected in zip(request.tasks, tasks, strict=True):
+        actual = task.model_dump(mode="json")
+        if any(actual[key] != expected[key] for key in (
+            "task_id", "seed", "positive_prompt_sha256", "negative_prompt_sha256", "assets",
+        )):
+            raise ValueError("WAITING_DRAFT_ROUND_TASK_SCOPE_MISMATCH")
+    return scope

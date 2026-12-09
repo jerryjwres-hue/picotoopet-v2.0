@@ -18,6 +18,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from picotoopet_core.approvals.service import ApprovalService
 from picotoopet_core.production.operator_trusted_host import require_b_key_locked
 from picotoopet_core.production.versioned_plan import WorkerWitnessV11
+from picotoopet_core.production.waiting_keyframe_draft import (
+    WaitingDraftRoundBinding, verify_waiting_draft_round,
+)
 from picotoopet_core.security.worker_pairing import PairedWorkerTrust, _verify_ed25519
 
 PROFILE = "research.keyframe.v1"
@@ -51,8 +54,8 @@ class KeyframeResearchTask(BaseModel):
     workflow_sha256: Sha
     positive_prompt_sha256: Sha
     negative_prompt_sha256: Sha
-    # This pilot intentionally has one approved C8B identity reference, no scene/prop.
-    assets: tuple[FrozenResearchAsset, ...] = Field(min_length=1, max_length=1)
+    # Legacy requests remain one-reference; the separate B scope is exactly three.
+    assets: tuple[FrozenResearchAsset, ...] = Field(min_length=1, max_length=3)
     model_sha256: dict[Name, Sha] = Field(min_length=1, max_length=8)
 
     @model_validator(mode="after")
@@ -68,11 +71,19 @@ class KeyframeResearchRequest(BaseModel):
     package_sha256: Sha
     tasks: tuple[KeyframeResearchTask, ...] = Field(min_length=1, max_length=4)
     expires_seconds: int = Field(default=600, ge=30, le=3600, strict=True)
+    waiting_draft: WaitingDraftRoundBinding | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode="after")
     def unique_tasks(self):
         if len({t.task_id for t in self.tasks}) != len(self.tasks):
             raise ValueError("KEYFRAME_DUPLICATE_TASK")
+        if self.waiting_draft is None:
+            if any(len(task.assets) != 1 for task in self.tasks) or self.experiment_id.startswith("waiting-"):
+                raise ValueError("KEYFRAME_LEGACY_SCOPE_INVALID")
+        elif len(self.tasks) != 3 or any(len(task.assets) != 3 for task in self.tasks):
+            raise ValueError("WAITING_DRAFT_ROUND_SCOPE_MISMATCH")
         return self
 
 
@@ -123,8 +134,9 @@ class KeyframeRecoveryEvidence(BaseModel):
 
 
 class KeyframeResearchService:
-    def __init__(self, database, approvals):
+    def __init__(self, database, approvals, services=None):
         self.database, self.approvals = database, approvals
+        self.services = services
 
     @staticmethod
     def _scope(request, execution_task_ids=None):
@@ -138,6 +150,8 @@ class KeyframeResearchService:
     def register(self, request: KeyframeResearchRequest) -> dict:
         now = datetime.now(UTC)
         with self.database.transaction() as db:
+            if request.waiting_draft is not None:
+                verify_waiting_draft_round(self.services, request)
             existing = db.execute("SELECT production_job_id,plan_json FROM production_jobs "
                                   "WHERE idempotency_key=? OR (production_profile=? AND creative_package_id=?)",
                                   ("keyframe-research:" + request.package_sha256, PROFILE,
@@ -200,6 +214,10 @@ class KeyframeResearchService:
                 or row["creative_package_digest"] != request.package_sha256
                 or row["project_key"] != "research:" + request.experiment_id):
             raise ValueError("KEYFRAME_APPROVAL_SCOPE_CHANGED")
+        if approved and request.waiting_draft is not None:
+            # Until the matching multi-reference Windows signer is installed and
+            # certified, no B draft can obtain a challenge, claim or POST permit.
+            raise ValueError("WAITING_DRAFT_EXECUTOR_NOT_ACTIVATED")
         if approved and (approval["status"] != "Approved"
                          or datetime.fromisoformat(approval["expires_at"]) <= datetime.now(UTC)
                          or row["status"] in {"Failed", "Cancelled"}):
@@ -230,7 +248,8 @@ class KeyframeResearchService:
     def _reauthorization_eligible(db, row, approval, tasks, now):
         # 01. Only an expired and wholly unused grant can be replaced.
         #     A prior attempt or uncertain admission is never reset.
-        if (approval["status"] not in {"Pending", "Approved", "Expired"}
+        if (json.loads(row["plan_json"])["request"].get("waiting_draft") is not None
+                or approval["status"] not in {"Pending", "Approved", "Expired"}
                 or datetime.fromisoformat(approval["expires_at"]) > now
                 or row["status"] != "NeedsHuman"
                 or row["failure_code"] != "KEYFRAME_EXECUTION_APPROVAL_REQUIRED"
@@ -318,7 +337,7 @@ class KeyframeResearchService:
                          and approval["status"] == "Approved" and row["status"] == "Rendering"
                          and row["lease_token_digest"] and row["lease_expires_at"]
                          and datetime.fromisoformat(row["lease_expires_at"]) <= now else None)
-        continuation_candidate = bool(expired and approval["status"] == "Approved"
+        continuation_candidate = bool(request.waiting_draft is None and expired and approval["status"] == "Approved"
             and row["status"] == "NeedsHuman" and row["failure_code"] == "KEYFRAME_RESEARCH_REVIEW_REQUIRED"
             and plan.get("recovery_receipts") and all(row[k] is None for k in
                 ("lease_executor_id", "lease_token_digest", "lease_expires_at"))
@@ -327,6 +346,10 @@ class KeyframeResearchService:
                     or (t["status"] == "Pending" and t["attempt_count"] == 0 and t["output_sha256"] is None)
                     for t in tasks))
         return {"job_id": job_id, "approval_id": approval["approval_id"],
+                **({"waiting_draft": True, "execution_supported": False,
+                    "scope_digest": request.waiting_draft.scope_digest,
+                    "candidate_status": "PENDING_HUMAN_REVIEW", "auto_retry": False}
+                   if request.waiting_draft is not None else {}),
                 "recovery_request_task_id": recovery_task,
                 "recovery_proposals": proposals, "continuation_candidate": continuation_candidate,
                 "request_digest": ApprovalService._request_digest(approval),
@@ -553,6 +576,8 @@ class KeyframeResearchService:
     def _recovery_facts(self, db, job_id):
         row, plan, request, approval, tasks = self._load(db, job_id, approved=False)
         now = datetime.now(UTC)
+        if request.waiting_draft is not None:
+            raise ValueError("WAITING_DRAFT_RECOVERY_NOT_SUPPORTED")
         # 03. Recovery is collection only. It cannot take over a live lease or
         #     undo an Owner revocation, failed task, or unrelated GPU operation.
         if (row["status"] != "Rendering" or approval["status"] != "Approved"
@@ -737,7 +762,7 @@ class KeyframeResearchService:
         with self.database.transaction() as db:
             row, plan, request, approval, tasks = self._load(db, job_id, approved=False)
             now = datetime.now(UTC)
-            if (row["plan_digest"] != plan_digest
+            if (request.waiting_draft is not None or row["plan_digest"] != plan_digest
                     or ApprovalService._request_digest(approval) != request_digest
                     or approval["status"] != "Approved"
                     or datetime.fromisoformat(approval["expires_at"]) > now

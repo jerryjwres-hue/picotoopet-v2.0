@@ -16,3 +16,7 @@ independently validated local model graph; exact graph/model/input hashes and
 one-round signed execution approval; shared lock/journal and no automatic retry;
 PNG provenance and pending-review candidate manifest. Do not import the preview
 into the C8B ZIP executor or use it as a reference/production permit.
+
+## Single-round scope candidate
+
+The separate `waiting-draft-round-preview` returns deterministic seeds, reference-role prompts, exact three image names and hashes. Text-only style locks stop at this step, not silently substituted for an image. The existing research admission service now accepts a B-scoped request only when all three tasks, exact current scope, prompt hashes and ordered assets match Core. It uses one immutable experiment per Creative Package, creates Pending only and rejects renewal/continuation. The Core execution gate deliberately remains locked (`WAITING_DRAFT_EXECUTOR_NOT_ACTIVATED`) until the new Windows three-reference signer/collector is integrated. No production activation or install recommendation.

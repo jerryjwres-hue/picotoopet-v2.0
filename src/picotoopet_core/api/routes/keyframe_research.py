@@ -7,7 +7,7 @@ from picotoopet_core.production.keyframe_research import (
     KeyframeResearchRequest, KeyframeResearchService, KeyframeResearchWitness, KeyframeRecoveryEvidence,
 )
 from picotoopet_core.production.waiting_keyframe_draft import (
-    WaitingDraftScopeRequest, preview_waiting_draft_scope,
+    WaitingDraftScopeRequest, preview_waiting_draft_scope, waiting_draft_task_contract,
 )
 from picotoopet_core.security.auth import require_auth
 
@@ -16,13 +16,22 @@ router = APIRouter(dependencies=[Depends(require_auth)])
 
 def _service(request: Request):
     services = request.app.state.services
-    return KeyframeResearchService(services.database, services.approvals)
+    return KeyframeResearchService(services.database, services.approvals, services)
 
 
 # Read-only B StoryPack scope; deliberately not the old C8B ZIP admission.
 @router.post("/production/keyframe-research/waiting-draft-preview")
 def preview_waiting_draft(payload: WaitingDraftScopeRequest, request: Request):
     return execute_production(lambda: preview_waiting_draft_scope(request.app.state.services, payload))
+
+
+@router.post("/production/keyframe-research/waiting-draft-round-preview")
+def preview_waiting_round(payload: WaitingDraftScopeRequest, request: Request):
+    def prepare():
+        scope = preview_waiting_draft_scope(request.app.state.services, payload)
+        return {"scope": scope, "tasks": waiting_draft_task_contract(scope),
+                "execution_supported": False, "gpu_post_authorized": False}
+    return execute_production(prepare)
 
 
 @router.post("/production/keyframe-research", status_code=201)
