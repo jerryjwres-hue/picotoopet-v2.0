@@ -5,6 +5,8 @@ on:
     paths:
       - ".github/workflows/p0-6-existing-flux-board-bridge-ci.yml"
       - "scripts/prepare_existing_flux_board_shot.py"
+      - "scripts/prepare_waiting_keyframe_round.py"
+      - "tests/creative_quality_2026/test_waiting_keyframe_round.py"
       - "scripts/run_existing_flux_board_batch.py"
       - "scripts/run_local_qwen_asset_edit.py"
       - "tests/creative_quality_2026/test_local_qwen_asset_edit.py"
@@ -46,7 +48,8 @@ jobs:
           #     obtains private user files or runs the real model.
           python -B -m unittest discover -s tests/creative_quality_2026 -p "test_existing_flux_board_handoff.py" -v
           python -B -m unittest discover -s tests/creative_quality_2026 -p "test_local_qwen_asset_edit.py" -v
-          python -m py_compile scripts/prepare_existing_flux_board_shot.py scripts/run_existing_flux_board_batch.py scripts/run_local_qwen_asset_edit.py
+          python -B -m unittest discover -s tests/creative_quality_2026 -p "test_waiting_keyframe_round.py" -v
+          python -m py_compile scripts/prepare_waiting_keyframe_round.py scripts/prepare_existing_flux_board_shot.py scripts/run_existing_flux_board_batch.py scripts/run_local_qwen_asset_edit.py
           echo "P0_6_FLUX_EXISTING_RUNNER_REUSE=PASS; GPU_POST=0"
 
       - name: Confirm no model, execution or deployment
