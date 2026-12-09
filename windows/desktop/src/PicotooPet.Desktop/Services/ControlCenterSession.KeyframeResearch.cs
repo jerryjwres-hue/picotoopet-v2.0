@@ -29,6 +29,21 @@ public sealed partial class ControlCenterSession
         finally { _keyframeResearchAction.Release(); }
     }
 
+    public async Task<JsonElement> ImportWaitingDraftRoundAsync(string requestPath, CancellationToken ct)
+    {
+        if (!await _keyframeResearchAction.WaitAsync(0, ct).ConfigureAwait(false)) throw new InvalidOperationException("KEYFRAME_ACTION_BUSY");
+        try
+        {
+            var cache = Path.Combine(ProductionSubmissionJournal.DefaultRoot, "research", "packages");
+            var package = await FrozenKeyframeResearchPackage.ImportWaitingAsync(requestPath, cache, ct).ConfigureAwait(false);
+            var receipt = await RequestKeyframeResearchAuthorizationAsync(package.Request, ct).ConfigureAwait(false);
+            _keyframeResearchPackage = package;
+            _keyframeResearchJob = receipt.GetProperty("job_id").GetString();
+            return receipt;
+        }
+        finally { _keyframeResearchAction.Release(); }
+    }
+
     public async Task<JsonElement> ReadImportedKeyframeResearchAsync(CancellationToken ct)
     {
         var job = _keyframeResearchJob ?? throw new InvalidOperationException("KEYFRAME_IMPORT_REQUIRED");
@@ -110,7 +125,9 @@ public sealed partial class ControlCenterSession
             result["recovery_complete_available"] = complete;
             result["continuation_available"] = continuation;
             result["execution_blocked_by_recovery"] = unresolved.Length != 0 || continuation
-                || tasks.Any(t => t.GetProperty("status").GetString() == "Running");
+                || tasks.Any(t => t.GetProperty("status").GetString() == "Running")
+                || (package.IsWaitingDraft && tasks.Any(t => t.GetProperty("status").GetString() != "Pending"
+                    || t.GetProperty("attempt_count").GetInt32() != 0));
             return JsonSerializer.SerializeToElement(result);
         }
         finally { _keyframeResearchAction.Release(); }
@@ -332,8 +349,14 @@ public sealed partial class ControlCenterSession
             var executor = ProductionExecutionService.NormalizeExecutorId("windows-production-" + Environment.MachineName);
             var pairing = WorkerLocalPairing.Require(executor);
             using var core = CreateWorkerChallengePreflightClient();
-            await using var comfy = ComfyProductionClient.Create();
             var journal = new ProductionSubmissionJournal(ProductionSubmissionJournal.DefaultRoot);
+            if (package.IsWaitingDraft)
+            {
+                await WaitingDraftExecutor.ExecuteAsync(core, package, receipt, WorkerLocalPairing.KeyRoot,
+                    executor, pairing.Fingerprint, journal, ct).ConfigureAwait(false);
+                return await ReadImportedKeyframeResearchAsync(ct).ConfigureAwait(false);
+            }
+            await using var comfy = ComfyProductionClient.Create();
             await KeyframeResearchExecutor.ExecuteAsync(core, package, receipt, ProductionLocalEnvironment.ResolveComfyDataRoot(),
                 Path.Combine(ProductionSubmissionJournal.DefaultRoot, "research"), WorkerLocalPairing.KeyRoot,
                 executor, pairing.Fingerprint, journal, comfy, ct).ConfigureAwait(false);

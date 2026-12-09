@@ -230,9 +230,9 @@ class KeyframeResearchService:
                 or row["project_key"] != "research:" + request.experiment_id):
             raise ValueError("KEYFRAME_APPROVAL_SCOPE_CHANGED")
         if approved and request.waiting_draft is not None:
-            # Until the matching multi-reference Windows signer is installed and
-            # certified, no B draft can obtain a challenge, claim or POST permit.
-            raise ValueError("WAITING_DRAFT_EXECUTOR_NOT_ACTIVATED")
+            verify_waiting_draft_round(self.services, request)
+            if plan.get("execution_task_ids") is not None:
+                raise ValueError("WAITING_DRAFT_CONTINUATION_FORBIDDEN")
         if approved and (approval["status"] != "Approved"
                          or datetime.fromisoformat(approval["expires_at"]) <= datetime.now(UTC)
                          or row["status"] in {"Failed", "Cancelled"}):
@@ -361,7 +361,7 @@ class KeyframeResearchService:
                     or (t["status"] == "Pending" and t["attempt_count"] == 0 and t["output_sha256"] is None)
                     for t in tasks))
         return {"job_id": job_id, "approval_id": approval["approval_id"],
-                **({"waiting_draft": True, "execution_supported": False,
+                **({"waiting_draft": True, "execution_supported": True,
                     "scope_digest": request.waiting_draft.scope_digest,
                     "candidate_status": "PENDING_HUMAN_REVIEW", "auto_retry": False}
                    if request.waiting_draft is not None else {}),
@@ -379,6 +379,8 @@ class KeyframeResearchService:
     def _task_receipt(task, plan):
         item = {"task_id": task["shot_id"], "status": task["status"],
                 "attempt_count": task["attempt_count"]}
+        if plan["request"].get("waiting_draft") is not None:
+            item.update(output_sha256=task["output_sha256"], prompt_id=task["comfy_prompt_id"])
         for record in plan.get("recovery_receipts", []):
             if record["task_id"] == task["shot_id"]:
                 item.update(recovery_provenance=record["provenance"],
@@ -497,6 +499,8 @@ class KeyframeResearchService:
                     "approval_id": approval["approval_id"],
                     "approval_request_digest": plan["approval_request_digest"],
                     "task": spec.model_dump(mode="json"),
+                    **({"waiting_scope_digest": request.waiting_draft.scope_digest}
+                       if request.waiting_draft is not None else {}),
                     "task_digest": _digest(spec.model_dump(mode="json"))}
 
     def _lease(self, db, job_id, task_id, executor_id, token):

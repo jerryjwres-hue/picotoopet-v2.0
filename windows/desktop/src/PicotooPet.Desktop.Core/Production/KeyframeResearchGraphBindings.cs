@@ -7,6 +7,7 @@ namespace PicotooPet.Desktop.Core.Production;
 /// <summary>Closed Qwen pilot graph checks, not a renderer or authority registry.</summary>
 public static class KeyframeResearchGraphBindings
 {
+    private static readonly string[] WaitingRoles = ["character", "scene", "style"];
     public static void Validate(JsonElement graph, JsonElement task, string inputRoot,
         IReadOnlyDictionary<string, string> measuredPaths)
     {
@@ -64,7 +65,7 @@ public static class KeyframeResearchGraphBindings
     public static string WaitingAlias(string scopeDigest, string assetName)
     {
         if (scopeDigest.Length != 64 || scopeDigest.Any(c => !char.IsAsciiHexDigitLower(c))
-            || !new[] { "character", "scene", "style" }.Contains(Path.GetFileNameWithoutExtension(assetName))
+            || !WaitingRoles.Contains(Path.GetFileNameWithoutExtension(assetName))
             || Path.GetFileName(assetName) != assetName
             || Path.GetExtension(assetName) is not (".png" or ".jpg" or ".webp")) throw Invalid();
         return $"PicotooPet/research/waiting/{scopeDigest}/{assetName}";
@@ -76,7 +77,7 @@ public static class KeyframeResearchGraphBindings
         var assets = task.GetProperty("assets").EnumerateArray().ToArray();
         var names = assets.Select(a => a.GetProperty("name").GetString()!).ToArray();
         if (names.Length != 3 || !names.Select(Path.GetFileNameWithoutExtension)
-            .SequenceEqual(new[] { "character", "scene", "style" })) throw Invalid();
+            .SequenceEqual(WaitingRoles)) throw Invalid();
         var shot = task.GetProperty("task_id").GetString()!;
         if (shot.Length is < 1 or > 80 || shot is "." or ".."
             || shot.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '_' and not '-' and not '.')) throw Invalid();

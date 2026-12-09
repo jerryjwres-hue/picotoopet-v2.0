@@ -30,7 +30,7 @@ def preview_waiting_round(payload: WaitingDraftScopeRequest, request: Request):
     def prepare():
         scope = preview_waiting_draft_scope(request.app.state.services, payload)
         return {"scope": scope, "tasks": waiting_draft_task_contract(scope),
-                "execution_supported": False, "gpu_post_authorized": False}
+                "execution_supported": True, "gpu_post_authorized": False}
     return execute_production(prepare)
 
 

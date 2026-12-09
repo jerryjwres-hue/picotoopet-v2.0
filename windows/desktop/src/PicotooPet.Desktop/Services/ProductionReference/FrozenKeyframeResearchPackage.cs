@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using PicotooPet.Desktop.Core.Production;
 
 namespace PicotooPet.Desktop.Services.ProductionReference;
@@ -93,6 +94,111 @@ internal sealed record FrozenKeyframeResearchPackage(string Root, string Sha256,
             package_sha256 = expectedSha256, normalization = "strict-utf8;CRLF-to-LF-only", prompts = promptHashes }));
         return new(root, expectedSha256, JsonSerializer.SerializeToElement(new {
             experiment_id = experimentId, package_sha256 = expectedSha256, tasks, expires_seconds = 3600 }));
+    }
+
+    internal bool IsWaitingDraft => Request.TryGetProperty("waiting_draft", out _);
+
+    internal static async Task<FrozenKeyframeResearchPackage> ImportWaitingAsync(string requestPath,
+        string cacheRoot, CancellationToken ct)
+    {
+        // 01. Select the prepared request, not an arbitrary graph. The immutable
+        //     ZIP beside it is rehashed and independently reconstructed.
+        using var parents = new WorkerKeyNamespace(Path.GetDirectoryName(Path.GetFullPath(requestPath))!);
+        using var source = WorkerKeyNamespace.ReadSharedPinned(requestPath);
+        if (source.Length is <= 0 or > 1024 * 1024) throw new InvalidDataException("WAITING_DRAFT_REQUEST_SIZE");
+        using var supplied = await JsonDocument.ParseAsync(source, cancellationToken: ct).ConfigureAwait(false);
+        var expected = supplied.RootElement.GetProperty("package_sha256").GetString()!;
+        if (expected.Length != 64 || expected.Any(c => !char.IsAsciiHexDigitLower(c)))
+            throw new InvalidDataException("WAITING_DRAFT_HASH_INVALID");
+        var path = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(requestPath))!, "waiting-draft.zip");
+        using var bundle = WorkerKeyNamespace.ReadSharedPinned(path);
+        if (bundle.Length is <= 0 or > 64 * 1024 * 1024) throw new InvalidDataException("WAITING_DRAFT_BUNDLE_SIZE");
+        var bytes = new byte[checked((int)bundle.Length)];
+        await bundle.ReadExactlyAsync(bytes, ct).ConfigureAwait(false);
+        if (Hash(bytes) != expected) throw new InvalidDataException("WAITING_DRAFT_BUNDLE_HASH_CHANGED");
+        using var zip = new ZipArchive(new MemoryStream(bytes, false), ZipArchiveMode.Read);
+        if (zip.Entries.Count is < 1 or > 64 || zip.Entries.Sum(e => e.Length) > 64 * 1024 * 1024)
+            throw new InvalidDataException("WAITING_DRAFT_BUNDLE_SIZE");
+        var entries = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in zip.Entries)
+        {
+            var name = entry.FullName;
+            if (entry.Length > 32 * 1024 * 1024 || name.Contains(':', StringComparison.Ordinal)
+                || name.Contains('\\', StringComparison.Ordinal) || name.Split('/').Any(p => p is "" or "." or "..")
+                || !paths.Add(name)) throw new InvalidDataException("WAITING_DRAFT_BUNDLE_PATH");
+            using var stream = entry.Open();
+            var content = new byte[checked((int)entry.Length)];
+            await stream.ReadExactlyAsync(content, ct).ConfigureAwait(false);
+            entries.Add(name, content);
+        }
+        byte[] Entry(string name) => entries.TryGetValue(name, out var data) ? data : throw new InvalidDataException("WAITING_DRAFT_ENTRY_MISSING");
+        using var preview = JsonDocument.Parse(Entry("WAITING_DRAFT_SCOPE.json"));
+        var scope = preview.RootElement.GetProperty("scope");
+        var digest = scope.GetProperty("scope_digest").GetString()!;
+        var scopeCopy = JsonNode.Parse(scope.GetRawText())!.AsObject();
+        scopeCopy.Remove("scope_digest");
+        if (digest != ProductionSubmissionJournal.GraphDigest(scopeCopy)
+            || scope.GetProperty("policy").GetString() != "dynamic-pet-waiting-v1.0.0"
+            || scope.GetProperty("width").GetInt32() != 864 || scope.GetProperty("height").GetInt32() != 1536)
+            throw new InvalidDataException("WAITING_DRAFT_SCOPE_CHANGED");
+        var sourceScope = scope.GetProperty("source");
+        var shots = scope.GetProperty("shots").EnumerateArray().ToArray();
+        var ids = shots.Select(s => s.GetProperty("shot_id").GetString()!).ToArray();
+        if (ids.Length != 3 || ids.Distinct(StringComparer.Ordinal).Count() != 3
+            || ids.Any(id => id.Length is < 1 or > 80 || id is "." or ".."
+                || id.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '_' and not '-' and not '.')))
+            throw new InvalidDataException("WAITING_DRAFT_SHOTS_CHANGED");
+        var tasks = new List<JsonElement>();
+        foreach (var id in ids)
+        {
+            using var taskDoc = JsonDocument.Parse(Entry("tasks/" + id + ".json"));
+            var task = taskDoc.RootElement;
+            if (task.GetProperty("task_id").GetString() != id
+                || task.GetProperty("task_type").GetString() != "gen.keyframe"
+                || Hash(Entry("workflows/" + id + ".json")) != task.GetProperty("workflow_sha256").GetString())
+                throw new InvalidDataException("WAITING_DRAFT_TASK_CHANGED");
+            var assets = task.GetProperty("assets").EnumerateArray().ToArray();
+            if (assets.Length != 3) throw new InvalidDataException("WAITING_DRAFT_ASSETS_CHANGED");
+            foreach (var asset in assets)
+            {
+                var name = asset.GetProperty("name").GetString()!;
+                _ = KeyframeResearchGraphBindings.WaitingAlias(digest, name);
+                var data = Entry("assets/" + name);
+                if (data.Length != asset.GetProperty("bytes").GetInt64() || Hash(data) != asset.GetProperty("sha256").GetString())
+                    throw new InvalidDataException("WAITING_DRAFT_ASSETS_CHANGED");
+            }
+            foreach (var role in new[] { "positive", "negative" })
+                if (KeyframeResearchPromptHash.Measure(Entry($"prompts/{id}.{role}.txt")).TextSha256
+                    != task.GetProperty(role + "_prompt_sha256").GetString())
+                    throw new InvalidDataException("WAITING_DRAFT_PROMPT_CHANGED");
+            tasks.Add(task.Clone());
+        }
+        var request = JsonSerializer.SerializeToElement(new {
+            experiment_id = "waiting-" + sourceScope.GetProperty("creative_package_id").GetString(),
+            package_sha256 = expected, tasks, expires_seconds = 3600,
+            waiting_draft = new { source = sourceScope, scope_digest = digest },
+        });
+        if (!JsonNode.DeepEquals(JsonNode.Parse(request.GetRawText()), JsonNode.Parse(supplied.RootElement.GetRawText())))
+            throw new InvalidDataException("WAITING_DRAFT_REQUEST_CHANGED");
+        // 02. Cache create-only bytes. Core independently revalidates all
+        //     source IDs, current Owner review, asset hashes, prompts and seeds.
+        var root = Path.Combine(cacheRoot, expected);
+        ProductionLocalEnvironment.AssertNoLinkEscape(cacheRoot, root);
+        Directory.CreateDirectory(root);
+        ProductionLocalEnvironment.AssertNoLinkEscape(cacheRoot, root);
+        using var cacheParents = new WorkerKeyNamespace(root);
+        WriteNewOrMatch(Path.Combine(root, "original.zip"), bytes);
+        foreach (var (name, content) in entries)
+        {
+            var dest = ProductionLocalEnvironment.ResolveUnderRoot(root, name, false);
+            ProductionLocalEnvironment.AssertNoLinkEscape(root, dest);
+            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+            ProductionLocalEnvironment.AssertNoLinkEscape(root, dest);
+            using var pin = new WorkerKeyNamespace(Path.GetDirectoryName(dest)!);
+            WriteNewOrMatch(dest, content);
+        }
+        return new(root, expected, request);
     }
 
     internal static string Basename(string value) => value.Replace('\\', '/').Split('/').Last();

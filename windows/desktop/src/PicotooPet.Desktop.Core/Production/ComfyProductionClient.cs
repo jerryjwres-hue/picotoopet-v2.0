@@ -26,11 +26,11 @@ public sealed class ComfyProductionClient : IAsyncDisposable
         ValidateBaseAddress(_client.BaseAddress);
     }
 
-    private ComfyProductionClient(HttpClient client, bool ownsClient)
+    private ComfyProductionClient(HttpClient client, bool ownsClient, bool waitingDraft = false)
     {
         _client = client;
         _ownsClient = ownsClient;
-        ValidateBaseAddress(_client.BaseAddress);
+        ValidateBaseAddress(_client.BaseAddress, waitingDraft);
     }
 
     /// <summary>创建固定 127.0.0.1:8188 客户端；没有外部 endpoint 参数。</summary>
@@ -51,6 +51,23 @@ public sealed class ComfyProductionClient : IAsyncDisposable
         };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("PicotooPet-Windows-ComfyProduction/2.3");
         return new ComfyProductionClient(client, ownsClient: true);
+    }
+
+    // 01. Only the explicit waiting draft host uses its fixed private 8190.
+    //     Keep the public 8188 constructor and all video callers unchanged.
+    public static ComfyProductionClient CreateWaitingDraft()
+    {
+        var handler = new SocketsHttpHandler
+        {
+            ConnectTimeout = TimeSpan.FromSeconds(3), AllowAutoRedirect = false, UseProxy = false,
+            MaxConnectionsPerServer = 2,
+        };
+        var client = new HttpClient(handler, disposeHandler: true)
+        {
+            BaseAddress = new Uri("http://127.0.0.1:8190/"),
+            Timeout = TimeSpan.FromMinutes(20),
+        };
+        return new ComfyProductionClient(client, ownsClient: true, waitingDraft: true);
     }
 
     /// <summary>读取本地 object_info，供 preflight 验证 native node 是否存在。</summary>
@@ -147,12 +164,12 @@ public sealed class ComfyProductionClient : IAsyncDisposable
         return memory;
     }
 
-    private static void ValidateBaseAddress(Uri? baseAddress)
+    private static void ValidateBaseAddress(Uri? baseAddress, bool waitingDraft = false)
     {
         if (baseAddress is null
             || !string.Equals(baseAddress.Scheme, Uri.UriSchemeHttp, StringComparison.Ordinal)
             || !string.Equals(baseAddress.Host, "127.0.0.1", StringComparison.Ordinal)
-            || baseAddress.Port != 8188
+            || baseAddress.Port != (waitingDraft ? 8190 : 8188)
             || baseAddress.AbsolutePath != "/")
         {
             throw new InvalidOperationException("COMFY_ENDPOINT_MUST_BE_LOOPBACK_127_0_0_1_8188");

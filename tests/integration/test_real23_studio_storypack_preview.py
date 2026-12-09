@@ -1272,7 +1272,7 @@ def _verify_dynamic_creative_and_production_gate(
         assert round_preview.status_code == 200, round_preview.text
         round_scope = round_preview.json()
         assert round_scope["scope"] == draft
-        assert not round_scope["execution_supported"]
+        assert round_scope["execution_supported"]
         assert len(round_scope["tasks"]) == 3
         assert len({item["seed"] for item in round_scope["tasks"]}) == 3
         assert all([asset["name"] for asset in item["assets"]] == [
@@ -1385,7 +1385,7 @@ def _verify_dynamic_creative_and_production_gate(
         pending = studio.post(research_route, json=round_request)
         assert pending.status_code == 201, pending.text
         grant = pending.json()
-        assert grant["approval_status"] == "Pending" and not grant["execution_supported"]
+        assert grant["approval_status"] == "Pending" and grant["execution_supported"]
         assert studio.post(research_route, json=round_request).json() == grant
         assert studio.post(research_route, json={**round_request,
                          "package_sha256": "c" * 64}).status_code == 409
@@ -1394,14 +1394,20 @@ def _verify_dynamic_creative_and_production_gate(
         assert studio.post(research_route, json=swapped).status_code == 409
         bypass = {key: value for key, value in round_request.items() if key != "waiting_draft"}
         assert studio.post(research_route, json=bypass).status_code == 422
+        assert studio.post(research_route + "/" + grant["job_id"] + "/reference-check", json={
+            "task_id": round_request["tasks"][0]["task_id"], "plan_digest": grant["plan_digest"],
+        }).status_code == 409
         services.approvals.decide_for_control_center(
             approval_id=grant["approval_id"], decision="approve",
             request_digest=grant["request_digest"], idempotency_key="waiting-draft-fixture-approve",
             resolved_by="synthetic-fixture", reason="CPU-only gate test",
         )
-        assert studio.post(research_route + "/" + grant["job_id"] + "/reference-check", json={
+        live_scope = studio.post(research_route + "/" + grant["job_id"] + "/reference-check", json={
             "task_id": round_request["tasks"][0]["task_id"], "plan_digest": grant["plan_digest"],
-        }).status_code == 409
+        })
+        assert live_scope.status_code == 200, live_scope.text
+        assert live_scope.json()["waiting_scope_digest"] == draft["scope_digest"]
+        assert len(live_scope.json()["task"]["assets"]) == 3
         assert db.scalar("SELECT COUNT(*) FROM production_attempts") == 0
 
     # 04. Altered source bytes stop the existing frozen plan authorization as well.

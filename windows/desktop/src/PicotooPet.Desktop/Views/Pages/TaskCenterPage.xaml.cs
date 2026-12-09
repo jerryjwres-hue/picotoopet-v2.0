@@ -22,6 +22,7 @@ public partial class TaskCenterPage : System.Windows.Controls.UserControl
     {
         _researchActionsRunning++;
         ResearchImport.IsEnabled = false;
+        WaitingDraftImport.IsEnabled = false;
         ResearchExecute.IsEnabled = false;
         ResearchReauthorize.IsEnabled = false;
         ResearchRefresh.IsEnabled = false;
@@ -42,7 +43,8 @@ public partial class TaskCenterPage : System.Windows.Controls.UserControl
             _requestRecovery = Flag("recovery_request_available");
             _completeRecovery = Flag("recovery_complete_available");
             _continueResearch = Flag("continuation_available");
-            _executeResearch = !Flag("execution_blocked_by_recovery") && !Flag("approval_expired")
+            _executeResearch = (!Flag("waiting_draft") || Flag("execution_supported"))
+                && !Flag("execution_blocked_by_recovery") && !Flag("approval_expired")
                 && Field("approval_status") == "Approved"
                 && tasks.Any(t => t.GetProperty("status").GetString() == "Pending")
                 && tasks.All(t => t.GetProperty("status").GetString() is "Pending" or "Succeeded");
@@ -80,6 +82,7 @@ public partial class TaskCenterPage : System.Windows.Controls.UserControl
         {
             _researchActionsRunning--;
             ResearchImport.IsEnabled = _researchActionsRunning == 0;
+            WaitingDraftImport.IsEnabled = _researchActionsRunning == 0;
             var idle = _researchActionsRunning == 0;
             ResearchExecute.IsEnabled = idle && _executeResearch;
             ResearchRefresh.IsEnabled = idle;
@@ -98,6 +101,13 @@ public partial class TaskCenterPage : System.Windows.Controls.UserControl
         var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "冻结实验包 (*.zip)|*.zip", Multiselect = false };
         if (dialog.ShowDialog(Window.GetWindow(this)) == true)
             await ResearchActionAsync(() => vm.ImportKeyframeResearchAsync(dialog.FileName, CancellationToken.None));
+    }
+    private async void ImportWaitingDraft_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is not TaskCenterPageViewModel vm || _researchActionsRunning != 0) return;
+        var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "B 三镜冻结请求 (round-request.json)|round-request.json", Multiselect = false };
+        if (dialog.ShowDialog(Window.GetWindow(this)) == true)
+            await ResearchActionAsync(() => vm.ImportWaitingDraftRoundAsync(dialog.FileName, CancellationToken.None));
     }
     private async void RefreshResearch_Click(object sender, RoutedEventArgs e)
     {

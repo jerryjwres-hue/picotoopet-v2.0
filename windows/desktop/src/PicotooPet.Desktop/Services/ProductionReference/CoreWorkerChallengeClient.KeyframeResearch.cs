@@ -208,7 +208,8 @@ internal sealed partial class CoreWorkerChallengeClient
             job, scope.GetProperty("production_task_id").GetString()!, scope.GetProperty("task_id").GetString()!,
             scope.GetProperty("package_sha256").GetString()!, "assets/" + asset.GetProperty("name").GetString(),
             asset.GetProperty("sha256").GetString()!, asset.GetProperty("bytes").GetInt64(),
-            "external-frozen-research-experiment", scope.GetProperty("package_sha256").GetString()!, "research.keyframe.v1",
+            scope.TryGetProperty("waiting_scope_digest", out _) ? "external-waiting-draft" : "external-frozen-research-experiment",
+            scope.GetProperty("package_sha256").GetString()!, "research.keyframe.v1",
             scope.GetProperty("approval_id").GetString()!, scope.GetProperty("approval_request_digest").GetString()!);
     }
 }
