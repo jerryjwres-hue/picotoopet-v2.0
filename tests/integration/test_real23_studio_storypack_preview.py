@@ -1378,8 +1378,8 @@ def _verify_dynamic_creative_and_production_gate(
             "tasks": [{**{key: item[key] for key in ("task_id", "seed", "positive_prompt_sha256",
                         "negative_prompt_sha256", "assets")},
                        "workflow_sha256": f"{index:064x}",
-                       "model_sha256": {name: "b" * 64 for name in ("unet.safetensors",
-                                        "clip.safetensors", "vae.safetensors")}}
+                       "model_sha256": {name: "b" * 64 for name in ("flux-2-klein-4b-fp8.safetensors",
+                                        "qwen_3_4b.safetensors", "flux2-vae.safetensors")}}
                       for index, item in enumerate(round_scope["tasks"], 1)],
         }
         pending = studio.post(research_route, json=round_request)

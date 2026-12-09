@@ -16,9 +16,9 @@ BUILDER = '''
 def build(job, seed, names):
     assert "lora" not in job
     graph = {
-        "1": {"class_type":"UNETLoader","inputs":{"unet_name":"u.safetensors"}},
-        "2": {"class_type":"CLIPLoader","inputs":{"clip_name":"c.safetensors"}},
-        "3": {"class_type":"VAELoader","inputs":{"vae_name":"v.safetensors"}},
+        "1": {"class_type":"UNETLoader","inputs":{"unet_name":"flux-2-klein-4b-fp8.safetensors"}},
+        "2": {"class_type":"CLIPLoader","inputs":{"clip_name":"qwen_3_4b.safetensors"}},
+        "3": {"class_type":"VAELoader","inputs":{"vae_name":"flux2-vae.safetensors"}},
         "4": {"class_type":"CLIPTextEncode","inputs":{"text":job["prompt"],"clip":["2",0]}},
         "20":{"class_type":"EmptyFlux2LatentImage","inputs":{"width":job["w"],"height":job["h"]}},
         "21":{"class_type":"Flux2Scheduler","inputs":{"width":job["w"],"height":job["h"],"steps":4}},
@@ -26,12 +26,16 @@ def build(job, seed, names):
         "24":{"class_type":"CFGGuider","inputs":{"model":["1",0],"positive":["121",0]}},
         "27":{"class_type":"SaveImage","inputs":{"filename_prefix":"unused","images":["24",0]}},
     }
-    prior = "4"
+    # The actual pinned builder has positive AND negative reference chains.
+    prior, negative = "4", "5"
+    graph["5"] = {"class_type":"ConditioningZeroOut","inputs":{"conditioning":["4",0]}}
     for i,name in enumerate(names):
-        image, ref = str(100+10*i), str(101+10*i)
+        image, ref, neg = str(100+10*i), str(101+10*i), str(102+10*i)
         graph[image] = {"class_type":"LoadImage","inputs":{"image":name}}
         graph[ref] = {"class_type":"ReferenceLatent","inputs":{"conditioning":[prior,0],"latent":[image,0]}}
-        prior = ref
+        graph[neg] = {"class_type":"ReferenceLatent","inputs":{"conditioning":[negative,0],"latent":[image,0]}}
+        prior, negative = ref, neg
+    graph["24"]["inputs"]["negative"] = [negative,0]
     return graph
 def main():
     raise AssertionError("never run the renderer")
@@ -85,7 +89,7 @@ class WaitingRoundTests(unittest.TestCase):
                               "scope_digest":scope["scope_digest"],"shot_id":shot["shot_id"]}))[:15],16)})
         self.preview = {"scope":scope,"tasks":tasks,"execution_supported":False,"gpu_post_authorized":False}
         self.round = self.root / "round.json"
-        for category,name in (("diffusion_models","u"),("text_encoders","c"),("vae","v")):
+        for category,name in (("diffusion_models","flux-2-klein-4b-fp8"),("text_encoders","qwen_3_4b"),("vae","flux2-vae")):
             path = self.root / "models" / category / (name+".safetensors")
             path.parent.mkdir(parents=True)
             path.write_bytes(name.encode())
@@ -106,6 +110,7 @@ class WaitingRoundTests(unittest.TestCase):
                 graph = json.loads(raw)
                 self.assertEqual(module.digest(raw),task["workflow_sha256"])
                 self.assertEqual(sum(n["class_type"]=="LoadImage" for n in graph.values()),3)
+                self.assertEqual(sum(n["class_type"]=="ReferenceLatent" for n in graph.values()),6)
                 self.assertFalse(any("lora" in n["class_type"].lower() for n in graph.values()))
         receipt=json.loads((self.root/"one"/"preview-receipt.json").read_bytes())
         self.assertEqual(receipt["gpu_post"],0)

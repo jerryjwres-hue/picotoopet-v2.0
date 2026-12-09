@@ -199,9 +199,10 @@ def verify_waiting_draft_round(services, request) -> dict:
     if (len({task.workflow_sha256 for task in request.tasks}) != 3
         or any(task.workflow_sha256 == "0" * 64 for task in request.tasks)
         or any(task.model_sha256 != request.tasks[0].model_sha256 for task in request.tasks)
-        or len(request.tasks[0].model_sha256) != 3
-        or any("lora" in name.lower() or not name.endswith(".safetensors") or digest == "0" * 64
-               for name, digest in request.tasks[0].model_sha256.items())):
+        or set(request.tasks[0].model_sha256) != {
+            "flux-2-klein-4b-fp8.safetensors", "qwen_3_4b.safetensors", "flux2-vae.safetensors",
+        }
+        or any(digest == "0" * 64 for digest in request.tasks[0].model_sha256.values())):
         raise ValueError("WAITING_DRAFT_ROUND_MODEL_SCOPE_MISMATCH")
     for task, expected in zip(request.tasks, tasks, strict=True):
         actual = task.model_dump(mode="json")

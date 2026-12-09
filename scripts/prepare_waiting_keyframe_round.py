@@ -129,7 +129,7 @@ def _build(module, task: dict, scope_digest: str) -> tuple[dict, dict]:
         raise _fail()
     loads = [(key, node) for key, node in graph.items() if node["class_type"] == "LoadImage"]
     if ([node["inputs"]["image"] for _, node in loads] != aliases
-        or len([node for node in nodes if node["class_type"] == "ReferenceLatent"]) != 3
+        or len([node for node in nodes if node["class_type"] == "ReferenceLatent"]) != 6
         or len([node for node in nodes if node["class_type"] == "SaveImage"]) != 1
         or len([node for node in nodes if node["class_type"] == "RandomNoise"]) != 1
         or graph["4"]["class_type"] != "CLIPTextEncode"
@@ -159,7 +159,13 @@ def _build(module, task: dict, scope_digest: str) -> tuple[dict, dict]:
         if kind in models:
             raise _fail()
         models[kind] = (category, name)
-    if set(models) != set(MODEL_SELECTORS) or len({name for _, name in models.values()}) != 3:
+    # 03a. The private renderer SHA pins the exact local model selectors.
+    #      Do not accept a similarly named alternate model or a legacy LoRA.
+    if models != {
+        "UNETLoader": ("diffusion_models", "flux-2-klein-4b-fp8.safetensors"),
+        "CLIPLoader": ("text_encoders", "qwen_3_4b.safetensors"),
+        "VAELoader": ("vae", "flux2-vae.safetensors"),
+    }:
         raise _fail()
     return graph, models
 
