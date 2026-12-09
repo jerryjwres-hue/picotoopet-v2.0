@@ -54,7 +54,7 @@ class KeyframeResearchTask(BaseModel):
     workflow_sha256: Sha
     positive_prompt_sha256: Sha
     negative_prompt_sha256: Sha
-    # Legacy requests remain one-reference; the separate B scope is exactly three.
+    # Legacy requests remain one-reference; B has two or three image references.
     assets: tuple[FrozenResearchAsset, ...] = Field(min_length=1, max_length=3)
     model_sha256: dict[Name, Sha] = Field(min_length=1, max_length=8)
 
@@ -82,7 +82,7 @@ class KeyframeResearchRequest(BaseModel):
         if self.waiting_draft is None:
             if any(len(task.assets) != 1 for task in self.tasks) or self.experiment_id.startswith("waiting-"):
                 raise ValueError("KEYFRAME_LEGACY_SCOPE_INVALID")
-        elif len(self.tasks) != 3 or any(len(task.assets) != 3 for task in self.tasks):
+        elif len(self.tasks) != 3 or any(len(task.assets) not in (2, 3) for task in self.tasks):
             raise ValueError("WAITING_DRAFT_ROUND_SCOPE_MISMATCH")
         return self
 
@@ -98,14 +98,14 @@ class KeyframeResearchWitness(WorkerWitnessV11):
     @model_validator(mode="after")
     def _strict_witness_shape(self):
         # The legacy video witness still requires unique tasks/shots. The
-        # research domain may bind exactly three distinct assets to ONE shot.
+        # research domain may bind two or three distinct images to ONE shot.
         if len(self.references) == 1:
             return super()._strict_witness_shape()
-        if (len(self.references) != 3
+        if (len(self.references) not in (2, 3)
                 or len({ref.production_task_id for ref in self.references}) != 1
                 or {ref.shot_id for ref in self.references} != {self.task_id}
-                or len({ref.asset_id for ref in self.references}) != 3
-                or len({ref.snapshot_relative_path for ref in self.references}) != 3):
+                or len({ref.asset_id for ref in self.references}) != len(self.references)
+                or len({ref.snapshot_relative_path for ref in self.references}) != len(self.references)):
             raise ValueError("KEYFRAME_WAITING_WITNESS_SCOPE_MISMATCH")
         WorkerWitnessV11._strict_witness_shape(self.model_copy(update={"references": self.references[:1]}))
         return self

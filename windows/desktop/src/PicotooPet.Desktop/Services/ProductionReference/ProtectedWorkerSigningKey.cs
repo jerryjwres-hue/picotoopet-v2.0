@@ -225,7 +225,7 @@ internal sealed class ProtectedWorkerSigningKey
             var images = pins.VerifiedWorkflow.EnumerateObject().Select(p => p.Value)
                 .Where(node => node.GetProperty("class_type").GetString() == "LoadImage").ToArray();
             var assets = frozenTask.GetProperty("assets").EnumerateArray().ToArray();
-            if (images.Length != assets.Length || images.Length != (waitingScopeDigest is null ? 1 : 3)) throw InvalidScope();
+            if (images.Length != assets.Length || (waitingScopeDigest is null ? images.Length != 1 : images.Length is not (2 or 3))) throw InvalidScope();
             // Canonical graph JSON key order may differ; the B alias comes from
             // its explicit role, not enumeration order or a guessed filename.
             foreach (var asset in assets)
@@ -274,7 +274,7 @@ internal sealed class ProtectedWorkerSigningKey
         Match(witness, "task_digest", pins.TaskDigest);
         var assets = frozenTask.GetProperty("assets").EnumerateArray().ToArray();
         var observations = witness.GetProperty("references").EnumerateArray().ToArray();
-        if (snapshots.Count != assets.Length || observations.Length != assets.Length || assets.Length is not (1 or 3)) throw InvalidScope();
+        if (snapshots.Count != assets.Length || observations.Length != assets.Length || assets.Length is not (1 or 2 or 3)) throw InvalidScope();
         // Snapshot handles stay owned by the caller throughout the whole signed submission.
         for (var index = 0; index < assets.Length; index++)
         {

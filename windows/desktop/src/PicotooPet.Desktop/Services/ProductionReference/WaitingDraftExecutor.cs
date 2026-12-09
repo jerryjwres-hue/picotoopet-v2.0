@@ -166,7 +166,7 @@ internal static class WaitingDraftExecutor
                     var snapshots = new List<DurableReferenceSnapshot>();
                     try
                     {
-                        for (var asset = 0; asset < 3; asset++)
+                        for (var asset = 0; asset < task.GetProperty("assets").GetArrayLength(); asset++)
                             snapshots.Add(await core.PrepareKeyframeResearchSnapshotAsync(live, input, journal, gpu, ct, asset).ConfigureAwait(false));
                         Task<string> Submit(JsonElement verified, CancellationToken token) =>
                             comfy.SubmitPromptAsync(JsonNode.Parse(verified.GetRawText())!.AsObject(), token);

@@ -138,12 +138,12 @@ internal static class KeyframeResearchPngCollector
     internal static bool MatchesWaitingGraph(JsonNode? observed, JsonElement frozen,
         IReadOnlyDictionary<string, string> aliases)
     {
-        if (aliases.Count != 3 || aliases.Values.Any(hash => hash.Length != 64
+        if (aliases.Count is not (2 or 3) || aliases.Values.Any(hash => hash.Length != 64
             || hash.Any(c => !char.IsAsciiHexDigitLower(c)) || hash.All(c => c == '0'))) return false;
         var expected = JsonNode.Parse(frozen.GetRawText()) as JsonObject;
         if (expected is null || observed is not JsonObject actual) return false;
         var loads = expected.Where(p => p.Value?["class_type"]?.GetValue<string>() == "LoadImage").ToArray();
-        if (loads.Length != 3) return false;
+        if (loads.Length != aliases.Count) return false;
         var comparison = actual.DeepClone().AsObject();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var load in loads)

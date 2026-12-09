@@ -143,6 +143,22 @@ internal sealed record FrozenKeyframeResearchPackage(string Root, string Sha256,
             || scope.GetProperty("width").GetInt32() != 864 || scope.GetProperty("height").GetInt32() != 1536)
             throw new InvalidDataException("WAITING_DRAFT_SCOPE_CHANGED");
         var sourceScope = scope.GetProperty("source");
+        // The text lock is not a LoadImage. Its original bytes must match the
+        // Core scope and registered SHA before caching an immutable bundle.
+        var textStyle = scope.TryGetProperty("style_lock_text", out var lockText);
+        if (textStyle)
+        {
+            var style = scope.GetProperty("assets").EnumerateArray()
+                .Single(a => a.GetProperty("role").GetString() == "style");
+            var data = Entry("assets/style.txt");
+            if (style.GetProperty("media_type").GetString() != "text/plain"
+                || data.Length is <= 0 or > 16384
+                || data.Length != style.GetProperty("bytes").GetInt64()
+                || Hash(data) != style.GetProperty("sha256").GetString()
+                || Hash(data) != sourceScope.GetProperty("assets").GetProperty("style").GetProperty("sha256").GetString()
+                || !data.AsSpan().SequenceEqual(System.Text.Encoding.UTF8.GetBytes(lockText.GetString()!)))
+                throw new InvalidDataException("WAITING_DRAFT_STYLE_TEXT_CHANGED");
+        }
         var shots = scope.GetProperty("shots").EnumerateArray().ToArray();
         var ids = shots.Select(s => s.GetProperty("shot_id").GetString()!).ToArray();
         if (ids.Length != 3 || ids.Distinct(StringComparer.Ordinal).Count() != 3
@@ -159,7 +175,7 @@ internal sealed record FrozenKeyframeResearchPackage(string Root, string Sha256,
                 || Hash(Entry("workflows/" + id + ".json")) != task.GetProperty("workflow_sha256").GetString())
                 throw new InvalidDataException("WAITING_DRAFT_TASK_CHANGED");
             var assets = task.GetProperty("assets").EnumerateArray().ToArray();
-            if (assets.Length != 3) throw new InvalidDataException("WAITING_DRAFT_ASSETS_CHANGED");
+            if (assets.Length != (textStyle ? 2 : 3)) throw new InvalidDataException("WAITING_DRAFT_ASSETS_CHANGED");
             foreach (var asset in assets)
             {
                 var name = asset.GetProperty("name").GetString()!;

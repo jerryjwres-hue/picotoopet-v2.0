@@ -89,6 +89,18 @@ internal static class KeyframeResearchGateTests
         waitingObserved["120"]!["is_changed"] = Marker(aliases["style.png"]);
         RecoveryTests.Assert(KeyframeResearchPngCollector.MatchesWaitingGraph(waitingObserved, waitingDoc.RootElement, aliases),
             "three independent role annotations accepted");
+        // The text-lock variant has two image annotations, no fake style image.
+        var twoGraph = JsonNode.Parse(waitingDoc.RootElement.GetRawText())!.AsObject();
+        twoGraph.Remove("120");
+        var twoObserved = waitingObserved.DeepClone().AsObject();
+        twoObserved.Remove("120");
+        var twoAliases = new Dictionary<string, string>(aliases, StringComparer.Ordinal);
+        twoAliases.Remove("style.png");
+        RecoveryTests.Assert(KeyframeResearchPngCollector.MatchesWaitingGraph(twoObserved,
+            JsonSerializer.SerializeToElement(twoGraph), twoAliases), "two image role annotations accepted");
+        twoObserved["110"]!["is_changed"] = Marker(aliases["character.png"]);
+        RecoveryTests.Assert(!KeyframeResearchPngCollector.MatchesWaitingGraph(twoObserved,
+            JsonSerializer.SerializeToElement(twoGraph), twoAliases), "two image role substitution denied");
         waitingObserved["110"]!["is_changed"] = Marker(aliases["character.png"]);
         RecoveryTests.Assert(!KeyframeResearchPngCollector.MatchesWaitingGraph(waitingObserved, waitingDoc.RootElement, aliases),
             "role substitution must remain denied");
@@ -169,6 +181,9 @@ internal static class KeyframeResearchGateTests
         }
         waiting["references"] = three;
         _ = WorkerWitnessEncoding.KeyframePayload(JsonSerializer.SerializeToElement(waiting));
+        var two = waiting.DeepClone().AsObject();
+        two["references"]!.AsArray().RemoveAt(2);
+        _ = WorkerWitnessEncoding.KeyframePayload(JsonSerializer.SerializeToElement(two));
         three[1]!["asset_id"] = three[0]!["asset_id"]!.GetValue<string>();
         await Denied(() => { WorkerWitnessEncoding.KeyframePayload(JsonSerializer.SerializeToElement(waiting)); return Task.CompletedTask; });
 

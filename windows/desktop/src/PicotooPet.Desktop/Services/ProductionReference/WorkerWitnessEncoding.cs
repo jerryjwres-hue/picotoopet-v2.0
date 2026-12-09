@@ -99,7 +99,7 @@ internal static partial class WorkerWitnessEncoding
         var references = witness.GetProperty("references");
         if (references.ValueKind != JsonValueKind.Array || references.GetArrayLength() is < 1 or > 12) throw Invalid();
         // 02. The current LTX Core contract admits exactly one reference.
-        var waiting = keyframe && references.GetArrayLength() == 3;
+        var waiting = keyframe && (references.GetArrayLength() is 2 or 3);
         if ((ltx || keyframe) && references.GetArrayLength() != 1 && !waiting) throw Invalid();
         HashSet<string> tasks = new(StringComparer.Ordinal), shots = new(StringComparer.Ordinal), assets = new(StringComparer.Ordinal);
         foreach (var reference in references.EnumerateArray())

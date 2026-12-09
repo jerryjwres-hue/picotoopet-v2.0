@@ -134,7 +134,7 @@ internal sealed partial class CoreWorkerChallengeClient
         var plan = scope.GetProperty("plan_digest").GetString()!;
         var taskDigest = scope.GetProperty("task_digest").GetString()!;
         var frozen = scope.GetProperty("task");
-        if (snapshots.Count != frozen.GetProperty("assets").GetArrayLength() || snapshots.Count is not (1 or 3))
+        if (snapshots.Count != frozen.GetProperty("assets").GetArrayLength() || snapshots.Count is not (1 or 2 or 3))
             throw Invalid("KEYFRAME_REFERENCE_COUNT_MISMATCH");
         var references = Enumerable.Range(0, snapshots.Count).Select(index => KeyframeReference(scope, index)).ToArray();
         var authority = KeyframeReferenceApproval(scope);

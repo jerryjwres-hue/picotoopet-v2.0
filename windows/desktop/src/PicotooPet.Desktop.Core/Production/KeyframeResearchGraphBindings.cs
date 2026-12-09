@@ -76,8 +76,8 @@ public static class KeyframeResearchGraphBindings
     {
         var assets = task.GetProperty("assets").EnumerateArray().ToArray();
         var names = assets.Select(a => a.GetProperty("name").GetString()!).ToArray();
-        if (names.Length != 3 || !names.Select(Path.GetFileNameWithoutExtension)
-            .SequenceEqual(WaitingRoles)) throw Invalid();
+        if (names.Length is not (2 or 3) || !names.Select(Path.GetFileNameWithoutExtension)
+            .SequenceEqual(WaitingRoles.Take(names.Length))) throw Invalid();
         var shot = task.GetProperty("task_id").GetString()!;
         if (shot.Length is < 1 or > 80 || shot is "." or ".."
             || shot.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '_' and not '-' and not '.')) throw Invalid();
@@ -99,7 +99,7 @@ public static class KeyframeResearchGraphBindings
                     StringComparison.OrdinalIgnoreCase)) throw Invalid();
 
         // 02. Exact independently reconstructed topology of the pinned builder.
-        //     Positive and zero-negative conditioning each receive three latents.
+        //     Positive and zero-negative conditioning each receive the exact image latents.
         var expected = new Dictionary<string, object>(StringComparer.Ordinal);
         void Add(string id, string type, object inputs) => expected.Add(id, new { class_type = type, inputs });
         static object[] Link(string id) => [id, 0];

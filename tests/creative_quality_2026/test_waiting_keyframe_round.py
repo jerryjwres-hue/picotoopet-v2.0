@@ -35,6 +35,7 @@ def build(job, seed, names):
         graph[ref] = {"class_type":"ReferenceLatent","inputs":{"conditioning":[prior,0],"latent":[image,0]}}
         graph[neg] = {"class_type":"ReferenceLatent","inputs":{"conditioning":[negative,0],"latent":[image,0]}}
         prior, negative = ref, neg
+    graph["24"]["inputs"]["positive"] = [prior,0]
     graph["24"]["inputs"]["negative"] = [negative,0]
     return graph
 def main():
@@ -115,6 +116,42 @@ class WaitingRoundTests(unittest.TestCase):
         receipt=json.loads((self.root/"one"/"preview-receipt.json").read_bytes())
         self.assertEqual(receipt["gpu_post"],0)
         self.assertFalse(receipt["execution_authorized"])
+
+    def test_frozen_text_style_uses_two_images_and_preserves_original_bytes(self):
+        raw = "Soft fur and gentle lighting.\r\nPreserve identity.".encode("utf-8")
+        self.files["style"].write_bytes(raw)
+        scope = self.preview["scope"]
+        style = scope["assets"][2]
+        style.update(media_type="text/plain", bytes=len(raw), sha256=module.digest(raw))
+        scope["source"]["assets"]["style"]["sha256"] = style["sha256"]
+        scope["style_lock_text"] = raw.decode("utf-8")
+        scope["scope_digest"] = module.digest(module.canonical({
+            k: v for k, v in scope.items() if k != "scope_digest",
+        }))
+        for task in self.preview["tasks"]:
+            task["assets"] = task["assets"][:2]
+            task["positive_prompt"] = task["positive_prompt"].replace(
+                "Third reference: visual style only, not its subject or objects. ",
+                "Apply the following frozen visual style lock, not an additional image: "
+                + scope["style_lock_text"] + "\n",
+            )
+            task["positive_prompt_sha256"] = module.digest(task["positive_prompt"].replace("\r\n", "\n").encode())
+            task["seed"] = int(module.digest(module.canonical({
+                "scope_digest": scope["scope_digest"], "shot_id": task["task_id"],
+            }))[:15], 16)
+        request = self.prepare("text")
+        with zipfile.ZipFile(self.root / "text" / "waiting-draft.zip") as archive:
+            self.assertEqual(archive.read("assets/style.txt"), raw)
+            self.assertNotIn("assets/style.png", archive.namelist())
+            for task in request["tasks"]:
+                graph = json.loads(archive.read("workflows/" + task["task_id"] + ".json"))
+                self.assertEqual(sum(n["class_type"] == "LoadImage" for n in graph.values()), 2)
+                self.assertEqual(sum(n["class_type"] == "ReferenceLatent" for n in graph.values()), 4)
+                self.assertIn(scope["style_lock_text"], graph["4"]["inputs"]["text"])
+        self.files["style"].write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            self.prepare("changed-style")
+        self.assertFalse((self.root / "changed-style").exists())
 
     def test_changed_asset_or_prompt_is_rejected_before_bundle(self):
         self.preview["tasks"][0]["positive_prompt"] += " unreviewed edit"

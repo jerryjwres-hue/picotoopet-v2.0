@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import stat
 from typing import Annotated
 from zipfile import BadZipFile, ZipFile
 
@@ -82,6 +84,7 @@ def preview_waiting_draft_scope(services, request: WaitingDraftScopeRequest) -> 
     if set(request.assets) != {"character", "scene", "style"}:
         raise ValueError("WAITING_DRAFT_ASSET_SCOPE_MISMATCH")
     refs = []
+    style_lock_text = None
     for role in ("character", "scene", "style"):
         requested = request.assets[role]
         frozen = scope["assets"][role]
@@ -95,6 +98,30 @@ def preview_waiting_draft_scope(services, request: WaitingDraftScopeRequest) -> 
             raise ValueError("WAITING_DRAFT_ASSET_SCOPE_MISMATCH")
         refs.append({"role": role, **requested.model_dump(mode="json"),
                      "bytes": row["size_bytes"], "media_type": row["media_type"]})
+        # A registered UTF-8 style lock is creative conditioning, not a fake
+        # LoadImage input. Re-read the exact bounded, content-addressed bytes.
+        if role == "style" and row["media_type"] == "text/plain":
+            root = services.results.objects_dir
+            shard = root / requested.sha256[:2]
+            target = shard / requested.sha256[2:]
+            try:
+                if (row["size_bytes"] > 16 * 1024 or root.is_symlink()
+                    or shard.is_symlink() or target.is_symlink()):
+                    raise ValueError("WAITING_DRAFT_STYLE_TEXT_INVALID")
+                with os.fdopen(os.open(target, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)), "rb") as handle:
+                    if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                        raise ValueError("WAITING_DRAFT_STYLE_TEXT_INVALID")
+                    raw = handle.read(16 * 1024 + 1)
+                if (len(raw) != row["size_bytes"]
+                    or hashlib.sha256(raw).hexdigest() != requested.sha256):
+                    raise ValueError("WAITING_DRAFT_STYLE_TEXT_INVALID")
+                style_lock_text = raw.decode("utf-8")
+                if not style_lock_text.strip() or any(
+                    ord(char) < 32 and char not in "\r\n\t" for char in style_lock_text
+                ):
+                    raise ValueError("WAITING_DRAFT_STYLE_TEXT_INVALID")
+            except (OSError, UnicodeError) as error:
+                raise ValueError("WAITING_DRAFT_STYLE_TEXT_INVALID") from error
 
     # 03. Read the spatial anchor from the sealed Bible; never use a C8B constant
     #     or a caller-supplied bowl position, alternate camera or extra image.
@@ -122,6 +149,7 @@ def preview_waiting_draft_scope(services, request: WaitingDraftScopeRequest) -> 
         "policy": DYNAMIC_WAITING_POLICY,
         "bowl_anchor": anchors[0],
         "assets": refs,
+        **({"style_lock_text": style_lock_text} if style_lock_text is not None else {}),
         "width": 864,
         "height": 1536,
         "shots": [{
@@ -155,7 +183,10 @@ def waiting_draft_task_contract(scope: dict) -> list[dict]:
     for ref in scope["assets"]:
         extension = extensions.get(ref["media_type"])
         if extension is None:
-            # Never substitute a text style lock for an actual image reference.
+            if ref["role"] == "style" and ref["media_type"] == "text/plain" and "style_lock_text" in scope:
+                # Its ID, SHA and exact text remain scope-bound; the prompt
+                # hash binds the text to each signed two-image task.
+                continue
             raise ValueError("WAITING_DRAFT_IMAGE_REFERENCE_REQUIRED")
         assets.append({"name": ref["role"] + extension, "sha256": ref["sha256"], "bytes": ref["bytes"]})
     if sum(item["bytes"] for item in assets) > 60 * 1024 * 1024:
@@ -167,8 +198,11 @@ def waiting_draft_task_contract(scope: dict) -> list[dict]:
         text = (
             "First reference: exact character identity only. Second reference: "
             "exact room layout, fixed empty bowl and camera viewpoint only. "
-            "Third reference: visual style only, not its subject or objects. "
-            "One dog, fixed low full-body camera, same scene and lighting. "
+            + ("Third reference: visual style only, not its subject or objects. "
+               if "style_lock_text" not in scope else
+               "Apply the following frozen visual style lock, not an additional image: "
+               + scope["style_lock_text"] + "\n")
+            + "One dog, fixed low full-body camera, same scene and lighting. "
             + scope["bowl_anchor"] + ". " + shot["still_prompt"]
         )
         result.append({

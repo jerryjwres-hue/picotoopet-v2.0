@@ -64,9 +64,20 @@ def _scope(round_preview: dict) -> tuple[dict, list[dict]]:
         role = item["role"]
         expected = scope["source"]["assets"][role]
         extension = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}.get(item["media_type"])
-        if (extension is None or item["artifact_id"] != expected["artifact_id"]
+        text_style = role == "style" and item["media_type"] == "text/plain"
+        if ((extension is None and not text_style) or item["artifact_id"] != expected["artifact_id"]
             or item["sha256"] != expected["sha256"] or not SHA.fullmatch(item["sha256"])
             or type(item["bytes"]) is not int or not 0 < item["bytes"] <= 32 * 1024 * 1024):
+            raise _fail()
+        if text_style:
+            lock = scope.get("style_lock_text")
+            if not isinstance(lock, str) or not lock.strip():
+                raise _fail()
+            raw = lock.encode("utf-8")
+            if len(raw) > 16 * 1024 or len(raw) != item["bytes"] or digest(raw) != item["sha256"]:
+                raise _fail()
+            continue
+        if role == "style" and "style_lock_text" in scope:
             raise _fail()
         assets.append({"name": role + extension, "sha256": item["sha256"], "bytes": item["bytes"]})
     if sum(item["bytes"] for item in assets) > 60 * 1024 * 1024:
@@ -81,8 +92,11 @@ def _scope(round_preview: dict) -> tuple[dict, list[dict]]:
         prompt = (
             "First reference: exact character identity only. Second reference: "
             "exact room layout, fixed empty bowl and camera viewpoint only. "
-            "Third reference: visual style only, not its subject or objects. "
-            "One dog, fixed low full-body camera, same scene and lighting. "
+            + ("Third reference: visual style only, not its subject or objects. "
+               if "style_lock_text" not in scope else
+               "Apply the following frozen visual style lock, not an additional image: "
+               + scope["style_lock_text"] + "\n")
+            + "One dog, fixed low full-body camera, same scene and lighting. "
             + scope["bowl_anchor"] + ". " + shot["still_prompt"]
         )
         tasks.append({
@@ -129,7 +143,7 @@ def _build(module, task: dict, scope_digest: str) -> tuple[dict, dict]:
         raise _fail()
     loads = [(key, node) for key, node in graph.items() if node["class_type"] == "LoadImage"]
     if ([node["inputs"]["image"] for _, node in loads] != aliases
-        or len([node for node in nodes if node["class_type"] == "ReferenceLatent"]) != 6
+        or len([node for node in nodes if node["class_type"] == "ReferenceLatent"]) != 2 * len(names)
         or len([node for node in nodes if node["class_type"] == "SaveImage"]) != 1
         or len([node for node in nodes if node["class_type"] == "RandomNoise"]) != 1
         or graph["4"]["class_type"] != "CLIPTextEncode"
@@ -181,11 +195,19 @@ def prepare(*, round_file: Path, runner: Path, asset_files: dict[str, Path],
     if set(asset_files) != set(ROLE_ORDER):
         raise _fail()
     entries = {"WAITING_DRAFT_SCOPE.json": canonical(preview)}
-    for role, asset in zip(ROLE_ORDER, tasks[0]["assets"], strict=True):
+    # Preserve every registered byte, including the non-image style lock.
+    for ref in scope["assets"]:
+        role = ref["role"]
         raw = bridge._read_regular(_safe_path(asset_files[role]), max_bytes=32 * 1024 * 1024)
-        if len(raw) != asset["bytes"] or digest(raw) != asset["sha256"]:
+        if len(raw) != ref["bytes"] or digest(raw) != ref["sha256"]:
             raise _fail()
-        entries["assets/" + asset["name"]] = raw
+        if role == "style" and "style_lock_text" in scope:
+            if raw != scope["style_lock_text"].encode("utf-8"):
+                raise _fail()
+            entries["assets/style.txt"] = raw
+        else:
+            asset = next(item for item in tasks[0]["assets"] if Path(item["name"]).stem == role)
+            entries["assets/" + asset["name"]] = raw
 
     module = types.ModuleType("_waiting_sha_pinned_flux_builder")
     module.__file__ = str(runner)

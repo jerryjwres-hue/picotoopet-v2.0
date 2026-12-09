@@ -480,8 +480,8 @@ def test_scoped_goal_pins_exact_existing_packet_and_local_workflow(
     from picotoopet_core.autonomous.local_intelligence import LocalAnalysisResult
 
     if dynamic:
-        if dynamic in {"waiting", "waiting-resume"}:
-            # A three-image draft needs actual image bytes for the style reference.
+        if dynamic == "waiting":
+            # Preserve the three-image path; waiting-resume uses the original text lock.
             style = studio.post(ASSET_ROUTE, content=_ASSET_PNG, headers=_asset_headers(
                 scoped_story["project_id"], "style", _ASSET_PNG, "image/png",
             ))
@@ -1275,9 +1275,13 @@ def _verify_dynamic_creative_and_production_gate(
         assert round_scope["execution_supported"]
         assert len(round_scope["tasks"]) == 3
         assert len({item["seed"] for item in round_scope["tasks"]}) == 3
-        assert all([asset["name"] for asset in item["assets"]] == [
-            "character.png", "scene.png", "style.png",
-        ] for item in round_scope["tasks"])
+        names = ["character.png", "scene.png"] + (["style.png"] if dynamic == "waiting" else [])
+        assert all([asset["name"] for asset in item["assets"]] == names for item in round_scope["tasks"])
+        if dynamic == "waiting-resume":
+            assert draft["style_lock_text"] == "Local style test"
+            assert all(draft["style_lock_text"] in item["positive_prompt"] for item in round_scope["tasks"])
+        else:
+            assert "style_lock_text" not in draft
     with pytest.raises(ValueError, match="REVIEWED_REFERENCES_REQUIRED"):
         services.production.create_job(ProductionJobCreateRequest(
             creative_package_id=package.creative_package_id,
@@ -1407,7 +1411,7 @@ def _verify_dynamic_creative_and_production_gate(
         })
         assert live_scope.status_code == 200, live_scope.text
         assert live_scope.json()["waiting_scope_digest"] == draft["scope_digest"]
-        assert len(live_scope.json()["task"]["assets"]) == 3
+        assert len(live_scope.json()["task"]["assets"]) == len(names)
         assert db.scalar("SELECT COUNT(*) FROM production_attempts") == 0
 
         # 04a. Real Core HTTP and Ed25519 nonce/lease lifecycle, synthetic
