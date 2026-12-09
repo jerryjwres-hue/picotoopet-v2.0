@@ -534,12 +534,19 @@ internal static class Program
 
     private static Task DynamicOptInAsync()
     {
+        VerifyDynamicOptIn(OwnerReviewWire.DynamicPetStoryPolicy);
+        VerifyDynamicOptIn(OwnerReviewWire.DynamicWaitingStoryPolicy);
+        return Task.CompletedTask;
+    }
+
+    private static void VerifyDynamicOptIn(string policy)
+    {
         // 合成资料验证动态授权合同，无实际设备或生产写入。
         var raw = MockOwnerReviewCore.Proposal();
         var digest = new string('9', 64);
         raw["dynamic_motion_proposal"] = new JsonObject
         {
-            ["policy"] = OwnerReviewWire.DynamicPetStoryPolicy,
+            ["policy"] = policy,
             ["motion_digest"] = digest,
             ["motion"] = new JsonObject(),
             ["shots"] = new JsonArray(new JsonObject(), new JsonObject(), new JsonObject()),
@@ -555,9 +562,9 @@ internal static class Program
         True(Throws<InvalidOperationException>(() => draft.StaticPetStorySelected = true), "no static downgrade");
         draft.DynamicPetStorySelected = true;
         var request = draft.BuildPreviewRequest();
-        Eq(OwnerReviewWire.DynamicPetStoryPolicy, request.StoryPolicyOptIn, "exact dynamic policy");
+        Eq(policy, request.StoryPolicyOptIn, "exact dynamic policy");
         Eq(digest, request.ConfirmedMotionDigest, "exact Core motion digest");
-        var previewJson = MockOwnerReviewCore.Preview(false, OwnerReviewWire.DynamicPetStoryPolicy);
+        var previewJson = MockOwnerReviewCore.Preview(false, policy);
         previewJson["confirmed_motion_digest"] = new string('0', 64);
         var wrong = JsonSerializer.Deserialize<OwnerReviewPreview>(previewJson.ToJsonString(), Web)!;
         True(Throws<OwnerReviewException>(() => draft.AcceptPreview(wrong)), "mismatched motion rejected");
@@ -569,7 +576,6 @@ internal static class Program
         Eq(digest, draft.BuildCommitRequest().PreviewRequest.ConfirmedMotionDigest, "commit retains frozen motion");
         draft.DynamicPetStorySelected = false;
         True(!draft.OwnerExplicitlyConfirmed && draft.CommitBlock() == OwnerReviewCommitBlock.NoPreview, "changed policy invalidates consent");
-        return Task.CompletedTask;
     }
 
     private static async Task FlowAsync()
