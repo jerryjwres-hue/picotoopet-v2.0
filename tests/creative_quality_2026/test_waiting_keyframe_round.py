@@ -126,7 +126,7 @@ class WaitingRoundTests(unittest.TestCase):
         scope["source"]["assets"]["style"]["sha256"] = style["sha256"]
         scope["style_lock_text"] = raw.decode("utf-8")
         scope["scope_digest"] = module.digest(module.canonical({
-            k: v for k, v in scope.items() if k != "scope_digest",
+            k: v for k, v in scope.items() if k != "scope_digest"
         }))
         for task in self.preview["tasks"]:
             task["assets"] = task["assets"][:2]
