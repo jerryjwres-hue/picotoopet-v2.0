@@ -105,7 +105,7 @@ public partial class TaskCenterPage : System.Windows.Controls.UserControl
     private async void ImportWaitingDraft_Click(object sender, RoutedEventArgs e)
     {
         if (DataContext is not TaskCenterPageViewModel vm || _researchActionsRunning != 0) return;
-        var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "B 三镜冻结请求 (round-request.json)|round-request.json", Multiselect = false };
+        var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "B 首帧冻结请求 (round-request.json)|round-request.json", Multiselect = false };
         if (dialog.ShowDialog(Window.GetWindow(this)) == true)
             await ResearchActionAsync(() => vm.ImportWaitingDraftRoundAsync(dialog.FileName, CancellationToken.None));
     }
