@@ -15,6 +15,8 @@ internal static class WaitingDraftExecutor
     {
         var binding = package.Request.GetProperty("waiting_draft");
         var scopeDigest = binding.GetProperty("scope_digest").GetString()!;
+        var selected = binding.GetProperty("source").TryGetProperty("selection", out var selection);
+        var expectedCount = selected ? 1 : 3;
         var job = receipt.GetProperty("job_id").GetString()!;
         var plan = receipt.GetProperty("plan_digest").GetString()!;
         var tasks = package.Request.GetProperty("tasks").EnumerateArray().ToArray();
@@ -24,7 +26,8 @@ internal static class WaitingDraftExecutor
             || receipt.GetProperty("scope_digest").GetString() != scopeDigest
             || receipt.GetProperty("approval_status").GetString() != "Approved"
             || receipt.GetProperty("approval_expired").GetBoolean()
-            || tasks.Length != 3 || states.Length != 3
+            || tasks.Length != expectedCount || states.Length != expectedCount
+            || (selected && tasks[0].GetProperty("task_id").GetString() != selection.GetProperty("shot_id").GetString())
             || !states.Select(t => t.GetProperty("task_id").GetString()).SequenceEqual(tasks.Select(t => t.GetProperty("task_id").GetString()))
             || states.Any(t => t.GetProperty("status").GetString() != "Pending" || t.GetProperty("attempt_count").GetInt32() != 0))
             throw Invalid("WAITING_DRAFT_ROUND_NOT_FRESH_APPROVED");
@@ -62,7 +65,7 @@ internal static class WaitingDraftExecutor
         using var python = WorkerKeyNamespace.ReadSharedPinned(install.Python);
         using var main = WorkerKeyNamespace.ReadSharedPinned(Path.Combine(install.ComfyRoot, "main.py"));
         await RequireIdleGpuAsync(ct).ConfigureAwait(false);
-        // Verify all three live scopes and local files before starting any GPU host.
+        // Verify all selected live scopes and local files before starting any GPU host.
         var researchRoot = Path.Combine(state, "research");
         var destination = Path.Combine(researchRoot, "keyframes", package.Sha256);
         ProductionLocalEnvironment.AssertNoLinkEscape(state, destination);
@@ -108,7 +111,7 @@ internal static class WaitingDraftExecutor
                     }
                 }
                 pathsByShot.Add(paths);
-                // All three exact graphs, prompt/ZIP/model hashes and aliases
+                // All selected exact graphs, prompt/ZIP/model hashes and aliases
                 // pinned across the round. Failure stops before private startup.
                 pins.Add(await ProtectedWorkerSigningKey.PrepareKeyframeResearchFilesAsync(task, package.Sha256,
                     package.ZipPath, paths, input, ct, scopeDigest).ConfigureAwait(false));
@@ -216,11 +219,15 @@ internal static class WaitingDraftExecutor
     private static void PublishManifest(FrozenKeyframeResearchPackage package, JsonElement receipt, string destination, string job)
     {
         var source = package.Request.GetProperty("waiting_draft").GetProperty("source");
+        var selected = source.TryGetProperty("selection", out var selection);
+        var expectedCount = selected ? 1 : 3;
         var tasks = package.Request.GetProperty("tasks").EnumerateArray().ToArray();
         var states = receipt.GetProperty("tasks").EnumerateArray().ToArray();
         var rows = new List<object>();
         var hashes = new HashSet<string>(StringComparer.Ordinal);
-        if (states.Length != 3 || tasks.Length != 3 || receipt.GetProperty("job_id").GetString() != job
+        if (states.Length != expectedCount || tasks.Length != expectedCount
+            || (selected && tasks[0].GetProperty("task_id").GetString() != selection.GetProperty("shot_id").GetString())
+            || receipt.GetProperty("job_id").GetString() != job
             || receipt.GetProperty("package_sha256").GetString() != package.Sha256) throw Invalid("WAITING_DRAFT_RESULT_SCOPE");
         for (var i = 0; i < tasks.Length; i++)
         {
@@ -239,13 +246,13 @@ internal static class WaitingDraftExecutor
                 || item.GetProperty("prompt_id").GetString() != states[i].GetProperty("prompt_id").GetString()
                 || item.GetProperty("workflow_sha256").GetString() != tasks[i].GetProperty("workflow_sha256").GetString())
                 throw Invalid("WAITING_DRAFT_RESULT_SCOPE");
-            rows.Add(new { shot_id = shot, order = i + 1, prompt_id = item.GetProperty("prompt_id").GetString(),
+            rows.Add(new { shot_id = shot, order = selected ? selection.GetProperty("order").GetInt32() : i + 1, prompt_id = item.GetProperty("prompt_id").GetString(),
                 prepared_graph_sha256 = item.GetProperty("workflow_sha256").GetString(), selected_reference = (string?)null,
                 candidates = new[] { new { output_relative_path = shot + ".png", sha256 = sha, bytes = pin.Length,
                     width = 864, height = 1536, format = "png", visual_review = "UNREVIEWED",
                     embedded_prompt_graph_verified = true, approval_status = "PENDING_HUMAN_REVIEW" } } });
         }
-        FrozenKeyframeResearchPackage.WriteNewOrMatch(Path.Combine(destination, "keyframe-candidates.json"), JsonSerializer.SerializeToUtf8Bytes(new {
+        var manifest = JsonSerializer.SerializeToNode(new {
             schema = "picotoo.waiting-keyframe-output-candidates.v1", renderer = "flux2.still.864x1536.v1",
             source_output_profile = "video.vertical.v1", creative_package_id = source.GetProperty("creative_package_id").GetString(),
             creative_package_sha256 = source.GetProperty("creative_package_sha256").GetString(),
@@ -253,7 +260,15 @@ internal static class WaitingDraftExecutor
             motion_digest = source.GetProperty("motion_digest").GetString(), bundle_sha256 = package.Sha256,
             job_id = job, shots = rows, review_status = "PENDING_HUMAN_REVIEW",
             reference_approved = false, production_authorized = false, auto_retry = false,
-        }));
+        })!.AsObject();
+        // A selected result is not a complete three-shot set or an approval.
+        if (selected)
+        {
+            manifest["selection"] = JsonNode.Parse(selection.GetRawText());
+            manifest["complete_story_candidates"] = false;
+        }
+        FrozenKeyframeResearchPackage.WriteNewOrMatch(Path.Combine(destination, "keyframe-candidates.json"),
+            JsonSerializer.SerializeToUtf8Bytes(manifest));
     }
 
     private static async Task RequireIdleGpuAsync(CancellationToken ct)

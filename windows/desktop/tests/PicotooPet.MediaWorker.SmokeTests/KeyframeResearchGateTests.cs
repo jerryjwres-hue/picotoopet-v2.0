@@ -15,6 +15,28 @@ internal static class KeyframeResearchGateTests
     private static readonly string Plan = new('a', 64), TaskDigest = new('b', 64), Graph = new('c', 64), Package = new('d', 64);
     public static async Task RunAsync()
     {
+        // 00. Selection is a strict subset of the sealed story, never an
+        //     implicit truncation of the original three-shot grant.
+        using var selectionShots = JsonDocument.Parse("""
+            [{"shot_id":"S01","order":1},{"shot_id":"S02","order":2},{"shot_id":"S03","order":3}]
+            """);
+        var sealedShots = selectionShots.RootElement.EnumerateArray().ToArray();
+        using var originalSource = JsonDocument.Parse("{}");
+        RecoveryTests.Assert(FrozenKeyframeResearchPackage.SelectWaitingTasks(originalSource.RootElement, sealedShots)
+            .SequenceEqual(new[] { "S01", "S02", "S03" }), "original round retains all shots");
+        using var selectedSource = JsonDocument.Parse("""
+            {"selection":{"shot_id":"S02","order":2,"candidate_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+            """);
+        RecoveryTests.Assert(FrozenKeyframeResearchPackage.SelectWaitingTasks(selectedSource.RootElement, sealedShots)
+            .SequenceEqual(new[] { "S02" }), "selection admits exactly one original shot");
+        using var wrongSelection = JsonDocument.Parse("""
+            {"selection":{"shot_id":"S02","order":1,"candidate_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+            """);
+        await Denied(() => {
+            FrozenKeyframeResearchPackage.SelectWaitingTasks(wrongSelection.RootElement, sealedShots);
+            return Task.CompletedTask;
+        });
+
         // 01. Native and portable separators describe the same frozen parent;
         //     never accept traversal, absolute paths, case changes or other roots.
         const string parent = "PicotooPet_Research/CPU";

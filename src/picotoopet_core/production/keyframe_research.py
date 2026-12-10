@@ -82,8 +82,14 @@ class KeyframeResearchRequest(BaseModel):
         if self.waiting_draft is None:
             if any(len(task.assets) != 1 for task in self.tasks) or self.experiment_id.startswith("waiting-"):
                 raise ValueError("KEYFRAME_LEGACY_SCOPE_INVALID")
-        elif len(self.tasks) != 3 or any(len(task.assets) not in (2, 3) for task in self.tasks):
-            raise ValueError("WAITING_DRAFT_ROUND_SCOPE_MISMATCH")
+        else:
+            # 01. Only an explicitly selected candidate may narrow the task set.
+            #     The original three-shot contract remains exactly three.
+            selected = self.waiting_draft.source.selection
+            if (len(self.tasks) != (1 if selected is not None else 3)
+                or (selected is not None and self.tasks[0].task_id != selected.shot_id)
+                or any(len(task.assets) not in (2, 3) for task in self.tasks)):
+                raise ValueError("WAITING_DRAFT_ROUND_SCOPE_MISMATCH")
         return self
 
 

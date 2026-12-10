@@ -98,6 +98,28 @@ internal sealed record FrozenKeyframeResearchPackage(string Root, string Sha256,
 
     internal bool IsWaitingDraft => Request.TryGetProperty("waiting_draft", out _);
 
+    // Validate the selection against the full sealed shot list, not a caller
+    // supplied task list. The original no-selection path remains three shots.
+    internal static string[] SelectWaitingTasks(JsonElement source, JsonElement[] shots)
+    {
+        var ids = shots.Select(s => s.GetProperty("shot_id").GetString()!).ToArray();
+        if (ids.Length != 3 || ids.Distinct(StringComparer.Ordinal).Count() != 3
+            || ids.Any(id => id.Length is < 1 or > 80 || id is "." or ".."
+                || id.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '_' and not '-' and not '.')))
+            throw new InvalidDataException("WAITING_DRAFT_SHOTS_CHANGED");
+        if (!source.TryGetProperty("selection", out var selection)) return ids;
+        if (selection.ValueKind != JsonValueKind.Object || selection.EnumerateObject().Count() != 3)
+            throw new InvalidDataException("WAITING_DRAFT_SELECTION_MISMATCH");
+        var candidate = selection.GetProperty("candidate_id").GetString();
+        var shot = selection.GetProperty("shot_id").GetString();
+        var order = selection.GetProperty("order").GetInt32();
+        if (candidate is null || candidate.Length != 32 || candidate.Any(c => !char.IsAsciiHexDigitLower(c))
+            || order is < 1 or > 3 || ids[order - 1] != shot
+            || !shots[order - 1].TryGetProperty("order", out var sealedOrder) || sealedOrder.GetInt32() != order)
+            throw new InvalidDataException("WAITING_DRAFT_SELECTION_MISMATCH");
+        return [ids[order - 1]];
+    }
+
     internal static async Task<FrozenKeyframeResearchPackage> ImportWaitingAsync(string requestPath,
         string cacheRoot, CancellationToken ct)
     {
@@ -160,11 +182,7 @@ internal sealed record FrozenKeyframeResearchPackage(string Root, string Sha256,
                 throw new InvalidDataException("WAITING_DRAFT_STYLE_TEXT_CHANGED");
         }
         var shots = scope.GetProperty("shots").EnumerateArray().ToArray();
-        var ids = shots.Select(s => s.GetProperty("shot_id").GetString()!).ToArray();
-        if (ids.Length != 3 || ids.Distinct(StringComparer.Ordinal).Count() != 3
-            || ids.Any(id => id.Length is < 1 or > 80 || id is "." or ".."
-                || id.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '_' and not '-' and not '.')))
-            throw new InvalidDataException("WAITING_DRAFT_SHOTS_CHANGED");
+        var ids = SelectWaitingTasks(sourceScope, shots);
         var tasks = new List<JsonElement>();
         foreach (var id in ids)
         {
@@ -191,7 +209,9 @@ internal sealed record FrozenKeyframeResearchPackage(string Root, string Sha256,
             tasks.Add(task.Clone());
         }
         var request = JsonSerializer.SerializeToElement(new {
-            experiment_id = "waiting-" + sourceScope.GetProperty("creative_package_id").GetString(),
+            experiment_id = sourceScope.TryGetProperty("selection", out _)
+                ? "waiting-candidate-" + digest
+                : "waiting-" + sourceScope.GetProperty("creative_package_id").GetString(),
             package_sha256 = expected, tasks, expires_seconds = 3600,
             waiting_draft = new { source = sourceScope, scope_digest = digest },
         });

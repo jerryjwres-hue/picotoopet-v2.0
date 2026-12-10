@@ -82,6 +82,18 @@ def _scope(round_preview: dict) -> tuple[dict, list[dict]]:
         assets.append({"name": role + extension, "sha256": item["sha256"], "bytes": item["bytes"]})
     if sum(item["bytes"] for item in assets) > 60 * 1024 * 1024:
         raise _fail()
+    # 01a. All three sealed frames stay in scope; only an exact explicit
+    #      selection may narrow the independently reconstructed task list.
+    selection = scope["source"].get("selection")
+    if "selection" in scope["source"]:
+        if (not isinstance(selection, dict)
+            or set(selection) != {"shot_id", "order", "candidate_id"}
+            or type(selection["order"]) is not int
+            or not isinstance(selection["candidate_id"], str)
+            or not re.fullmatch(r"[0-9a-f]{32}", selection["candidate_id"])
+            or not any(shot["shot_id"] == selection["shot_id"]
+                       and shot["order"] == selection["order"] for shot in scope["shots"])):
+            raise _fail()
     tasks = []
     for shot in scope["shots"]:
         shot_id = shot["shot_id"]
@@ -89,6 +101,8 @@ def _scope(round_preview: dict) -> tuple[dict, list[dict]]:
             or shot["candidate_count"] != 1 or shot["approval_status"] != "PENDING_HUMAN_REVIEW"
             or digest(shot["still_prompt"].encode("utf-8")) != shot["prompt_sha256"]):
             raise _fail()
+        if selection is not None and shot_id != selection["shot_id"]:
+            continue
         prompt = (
             "First reference: exact character identity only. Second reference: "
             "exact room layout, fixed empty bowl and camera viewpoint only. "
@@ -259,14 +273,16 @@ def prepare(*, round_file: Path, runner: Path, asset_files: dict[str, Path],
     with bundle.open("rb") as stream:
         bundle_sha = hashlib.file_digest(stream, "sha256").hexdigest()
     request = {
-        "experiment_id": "waiting-" + scope["source"]["creative_package_id"],
+        "experiment_id": ("waiting-candidate-" + scope["scope_digest"]
+                          if scope["source"].get("selection") is not None
+                          else "waiting-" + scope["source"]["creative_package_id"]),
         "package_sha256": bundle_sha, "tasks": request_tasks, "expires_seconds": 3600,
         "waiting_draft": {"source": scope["source"], "scope_digest": scope["scope_digest"]},
     }
     _write_new(target / "round-request.json", canonical(request))
     _write_new(target / "preview-receipt.json", canonical({
         "bundle_sha256": bundle_sha, "scope_digest": scope["scope_digest"],
-        "task_count": 3, "renderer_source_sha256": bridge.RUNNER_SHA256,
+        "task_count": len(tasks), "renderer_source_sha256": bridge.RUNNER_SHA256,
         "gpu_post": 0, "execution_authorized": False, "reference_approved": False,
     }))
     return request

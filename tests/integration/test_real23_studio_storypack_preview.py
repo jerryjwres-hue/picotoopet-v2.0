@@ -1583,6 +1583,48 @@ def _verify_dynamic_creative_and_production_gate(
         assert studio.post(research_route, json=swapped).status_code == 409
         bypass = {key: value for key, value in round_request.items() if key != "waiting_draft"}
         assert studio.post(research_route, json=bypass).status_code == 422
+        # 03a. Preview and register a separate exact single-shot candidate.
+        #      This does not modify the three-shot grant or any reference.
+        selected_source = {**request, "selection": {
+            "shot_id": draft["shots"][1]["shot_id"], "order": 2, "candidate_id": "a" * 32,
+        }}
+        selected_preview = studio.post(
+            research_route + "/waiting-draft-round-preview", json=selected_source,
+        )
+        assert selected_preview.status_code == 200, selected_preview.text
+        selected = selected_preview.json()
+        assert selected["scope"]["shots"] == draft["shots"]
+        assert len(selected["tasks"]) == 1
+        task = selected["tasks"][0]
+        assert task["task_id"] == round_scope["tasks"][1]["task_id"]
+        assert task["seed"] != round_scope["tasks"][1]["seed"]
+        assert task["positive_prompt"] == round_scope["tasks"][1]["positive_prompt"]
+        selected_request = {
+            **round_request, "experiment_id": "waiting-candidate-" + selected["scope"]["scope_digest"],
+            "package_sha256": "d" * 64,
+            "waiting_draft": {"source": selected_source, "scope_digest": selected["scope"]["scope_digest"]},
+            "tasks": [{**round_request["tasks"][1], "seed": task["seed"]}],
+        }
+        wrong = {**selected_request, "tasks": round_request["tasks"]}
+        assert studio.post(research_route, json=wrong).status_code == 422
+        wrong = copy.deepcopy(selected_request)
+        wrong["tasks"][0]["task_id"] = round_request["tasks"][0]["task_id"]
+        assert studio.post(research_route, json=wrong).status_code == 422
+        wrong = copy.deepcopy(selected_request)
+        wrong["waiting_draft"]["source"]["selection"]["order"] = 1
+        assert studio.post(research_route, json=wrong).status_code == 409
+        candidate = studio.post(research_route, json=selected_request)
+        assert candidate.status_code == 201, candidate.text
+        candidate_grant = candidate.json()
+        assert candidate_grant["approval_status"] == "Pending"
+        assert candidate_grant["approval_id"] != grant["approval_id"]
+        assert len(candidate_grant["tasks"]) == 1
+        assert studio.post(research_route, json=selected_request).json() == candidate_grant
+        assert studio.get(research_route + "/" + grant["job_id"]).json() == grant
+        assert studio.post(research_route + "/" + candidate_grant["job_id"] + "/reference-check", json={
+            "task_id": task["task_id"], "plan_digest": candidate_grant["plan_digest"],
+        }).status_code == 409
+
         assert studio.post(research_route + "/" + grant["job_id"] + "/reference-check", json={
             "task_id": round_request["tasks"][0]["task_id"], "plan_digest": grant["plan_digest"],
         }).status_code == 409

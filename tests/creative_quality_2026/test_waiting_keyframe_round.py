@@ -153,6 +153,43 @@ class WaitingRoundTests(unittest.TestCase):
             self.prepare("changed-style")
         self.assertFalse((self.root / "changed-style").exists())
 
+    def test_explicit_single_shot_candidate_is_separate_and_exact(self):
+        # 01. Preserve the original three-shot ZIP and freeze a new candidate
+        #     scope using the same registered assets and sealed prompts.
+        first = self.prepare("original")
+        original = (self.root / "original" / "waiting-draft.zip").read_bytes()
+        scope = self.preview["scope"]
+        scope["source"]["selection"] = {"shot_id": "S02", "order": 2, "candidate_id": "a" * 32}
+        scope["scope_digest"] = module.digest(module.canonical({
+            k: v for k, v in scope.items() if k != "scope_digest"
+        }))
+        for task in self.preview["tasks"]:
+            task["seed"] = int(module.digest(module.canonical({
+                "scope_digest": scope["scope_digest"], "shot_id": task["task_id"],
+            }))[:15], 16)
+        with self.assertRaises(ValueError):
+            self.prepare("wrong-full-round")
+        self.preview["tasks"] = [self.preview["tasks"][1]]
+        second = self.prepare("selected")
+        self.assertEqual(second["experiment_id"], "waiting-candidate-" + scope["scope_digest"])
+        self.assertEqual([t["task_id"] for t in second["tasks"]], ["S02"])
+        self.assertNotEqual(first["package_sha256"], second["package_sha256"])
+        self.assertNotEqual(first["tasks"][1]["seed"], second["tasks"][0]["seed"])
+        self.assertEqual((self.root / "original" / "waiting-draft.zip").read_bytes(), original)
+        self.assertEqual(second, self.prepare("same-selection"))
+        with zipfile.ZipFile(self.root / "selected" / "waiting-draft.zip") as archive:
+            self.assertEqual([p for p in archive.namelist() if p.startswith("workflows/")],
+                             ["workflows/S02.json"])
+        receipt = json.loads((self.root / "selected" / "preview-receipt.json").read_bytes())
+        self.assertEqual(receipt["task_count"], 1)
+        self.assertFalse(receipt["execution_authorized"])
+        scope["source"]["selection"]["order"] = 1
+        scope["scope_digest"] = module.digest(module.canonical({
+            k: v for k, v in scope.items() if k != "scope_digest"
+        }))
+        with self.assertRaises(ValueError):
+            self.prepare("bad-order")
+
     def test_changed_asset_or_prompt_is_rejected_before_bundle(self):
         self.preview["tasks"][0]["positive_prompt"] += " unreviewed edit"
         with self.assertRaises(ValueError):

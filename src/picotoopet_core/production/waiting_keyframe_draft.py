@@ -29,6 +29,14 @@ class DraftAsset(BaseModel):
     sha256: Sha
 
 
+class WaitingCandidateSelection(BaseModel):
+    # 00. Explicit independent candidate identity, not an attempt/recovery token.
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    shot_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]*$", max_length=80)
+    order: int = Field(ge=1, le=3, strict=True)
+    candidate_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
 class WaitingDraftScopeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     creative_package_id: str = Field(min_length=1, max_length=128)
@@ -38,6 +46,9 @@ class WaitingDraftScopeRequest(BaseModel):
     commitment_id: str = Field(min_length=1, max_length=128)
     motion_digest: Sha
     assets: dict[str, DraftAsset]
+    selection: WaitingCandidateSelection | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 def preview_waiting_draft_scope(services, request: WaitingDraftScopeRequest) -> dict:
@@ -141,6 +152,14 @@ def preview_waiting_draft_scope(services, request: WaitingDraftScopeRequest) -> 
         or any(frame.approval_status.value != "PENDING_HUMAN_REVIEW" for frame in kit.keyframes)):
         raise ValueError("WAITING_DRAFT_KIT_SCOPE_MISMATCH")
 
+    # 03a. An explicit single-shot candidate must name the exact sealed frame.
+    #      Keep the whole Bible/Kit context in the scope; never edit its prompts.
+    if request.selection is not None:
+        selected = request.selection
+        if not any(frame.shot_id == selected.shot_id and frame.order == selected.order
+                   for frame in kit.keyframes):
+            raise ValueError("WAITING_DRAFT_SELECTION_MISMATCH")
+
     # 04. One proposed candidate per shot. The exact graph/model/seed permit
     #     is a later, separate signed execution scope; this preview cannot run.
     body = {
@@ -192,7 +211,10 @@ def waiting_draft_task_contract(scope: dict) -> list[dict]:
     if sum(item["bytes"] for item in assets) > 60 * 1024 * 1024:
         raise ValueError("WAITING_DRAFT_REFERENCE_BUNDLE_TOO_LARGE")
     result = []
+    selection = scope["source"].get("selection")
     for shot in scope["shots"]:
+        if selection is not None and shot["shot_id"] != selection["shot_id"]:
+            continue
         # Frozen still prompt remains untouched in the kit. Add only a fixed
         # reference-role instruction to the independently reviewed render draft.
         text = (
@@ -218,19 +240,27 @@ def waiting_draft_task_contract(scope: dict) -> list[dict]:
     return result
 
 
+def waiting_draft_experiment_id(scope: dict) -> str:
+    # 05. Same selection and candidate ID are idempotent; a fresh candidate
+    #     has its own scope, seed, bundle, approval and immutable output.
+    if scope["source"].get("selection") is not None:
+        return "waiting-candidate-" + scope["scope_digest"]
+    return "waiting-" + scope["source"]["creative_package_id"]
+
+
 def verify_waiting_draft_round(services, request) -> dict:
     """Recompute the exact B scope; caller-provided hashes cannot replace Core facts."""
     if services is None or request.waiting_draft is None:
         raise ValueError("WAITING_DRAFT_SCOPE_REQUIRED")
     scope = preview_waiting_draft_scope(services, request.waiting_draft.source)
     if (request.waiting_draft.scope_digest != scope["scope_digest"]
-        or request.experiment_id != "waiting-" + scope["source"]["creative_package_id"]):
+        or request.experiment_id != waiting_draft_experiment_id(scope)):
         raise ValueError("WAITING_DRAFT_ROUND_SCOPE_MISMATCH")
     tasks = waiting_draft_task_contract(scope)
-    if len(request.tasks) != 3:
+    if len(request.tasks) != len(tasks) or not tasks:
         raise ValueError("WAITING_DRAFT_ROUND_SCOPE_MISMATCH")
-    # One closed round, one graph per shot, exactly the same three model files.
-    if (len({task.workflow_sha256 for task in request.tasks}) != 3
+    # One closed scope, one graph per selected shot, same three model files.
+    if (len({task.workflow_sha256 for task in request.tasks}) != len(tasks)
         or any(task.workflow_sha256 == "0" * 64 for task in request.tasks)
         or any(task.model_sha256 != request.tasks[0].model_sha256 for task in request.tasks)
         or set(request.tasks[0].model_sha256) != {
