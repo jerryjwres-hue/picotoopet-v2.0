@@ -491,12 +491,9 @@ def test_scoped_goal_pins_exact_existing_packet_and_local_workflow(
             waiting_bowl_pack() if dynamic in {"waiting", "waiting-resume"} else dynamic_dinner_pack()
         )["dynamic_motion"]
         if dynamic == "waiting-resume":
-            # Exercise the new opt-in reach profile through the actual text-style
-            # package, projection resume, signed round preview and task gates.
-            scoped_story["storypack"]["dynamic_motion"].update(
-                state_profile="bowl-reach-v2",
-                start_location="immediately right of the bowl, within muzzle reach",
-            )
+            # Reuse the existing integration lifecycle to verify data-driven
+            # motion reaches the sealed Bible, Kit and signed round preview.
+            _use_authored_waiting_fixture(scoped_story["storypack"])
         if portrait:
             # Owner decision 2026-11-30: the film is 9:16, matching the verified
             # portrait FLUX runner (864x1536) and LTX validation (704x1280).
@@ -876,6 +873,68 @@ def waiting_bowl_pack():
     ), strict=True):
         shot.update(event=event, framing="medium full-body shot")
     return pack
+
+
+def _use_authored_waiting_fixture(pack):
+    # 01. Test data only: the production source no longer needs these phrases.
+    pack["dynamic_motion"].update(
+        state_profile="authored-v1", start_location="beside the bowl within reach",
+    )
+    states = [
+        "standing beside bowl, head angled down toward bowl, eyes on bowl; empty bowl stationary",
+        "standing beside bowl, nose just above rim, eyes on bowl; empty bowl stationary",
+        "standing beside bowl, head raised, inner brows lifted, mouth corners slightly down, ears half lowered; empty bowl stationary",
+        "sitting beside bowl, gaze raised; empty bowl stationary",
+    ]
+    actions = [
+        "the pet lowers its head to sniff the empty bowl, paws planted",
+        "the pet slowly raises its head toward the railing side",
+        "the pet sits in place and looks upward",
+    ]
+    for index, shot in enumerate(pack["shots"]):
+        shot.update(state_in=states[index], action=actions[index], state_out=states[index + 1])
+
+
+@pytest.mark.parametrize("waiting", [False, True])
+def test_authored_motion_uses_storypack_data_without_new_authority(studio, waiting):
+    # 02. Both existing policies accept data-driven wording, not new events.
+    pack = waiting_bowl_pack() if waiting else dynamic_dinner_pack()
+    legacy = studio.post(ROUTE, json=pack).json()["dynamic_motion_proposal"]
+    null_profile = copy.deepcopy(pack)
+    null_profile["dynamic_motion"]["state_profile"] = None
+    assert studio.post(ROUTE, json=null_profile).json()["dynamic_motion_proposal"] == legacy
+    revised = copy.deepcopy(pack)
+    if waiting:
+        _use_authored_waiting_fixture(revised)
+    else:
+        revised["dynamic_motion"]["state_profile"] = "authored-v1"
+    before = _counts(studio)
+    response = studio.post(ROUTE, json=revised)
+    assert response.status_code == 200, response.text
+    proposal = response.json()["dynamic_motion_proposal"]
+    assert proposal["motion_digest"] != legacy["motion_digest"]
+    for source, shot in zip(revised["shots"], proposal["shots"], strict=True):
+        assert (shot["opening_state"], shot["visible_action"], shot["closing_state"]) == (
+            source["state_in"], source["action"], source["state_out"],
+        )
+    assert all(proposal[key] is False for key in ("owner_approved", "can_queue", "gpu_post_authorized"))
+    assert studio.post(ROUTE, json=revised).json()["dynamic_motion_proposal"] == proposal
+
+    # 03. Another ordinary creative edit changes the review digest, not code.
+    revised["shots"][0]["action"] += ", with a gentle motion"
+    changed = studio.post(ROUTE, json=revised)
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["dynamic_motion_proposal"]["motion_digest"] != proposal["motion_digest"]
+    for field, bad_text in (("action", "   "), ("action", "x" * 401),
+                            ("state_in", "x" * 301), ("action", "move\nthen jump")):
+        bad = copy.deepcopy(revised)
+        bad["shots"][0][field] = bad_text
+        assert studio.post(ROUTE, json=bad).status_code == 422
+    broken = copy.deepcopy(revised)
+    broken["shots"][1]["state_in"] = "unmatched state"
+    assert studio.post(ROUTE, json=broken).status_code == 422
+    assert studio.post(ROUTE, json=pack).json()["dynamic_motion_proposal"] == legacy
+    assert _counts(studio) == before
 
 
 def test_waiting_motion_fixed_camera_and_empty_bowl(studio):
@@ -1348,13 +1407,16 @@ def _verify_dynamic_creative_and_production_gate(
         assert len({shot["camera_framing"] for shot in stages["video_bible.v1"]["shots"]}) == 1
         assert all("empty bowl stationary" in shot["closing_state"]
                    for shot in stages["video_bible.v1"]["shots"])
-    if waiting and motion["motion"].get("state_profile") == "bowl-reach-v2":
-        # 02. The new frozen opening states must reach the real still prompts,
-        #     not merely the authored StoryPack or an advisory preview.
-        prompts = [frame["still_prompt"] for frame in stages["keyframe_kit.v1"]["keyframes"]]
-        assert "head angled down toward bowl, eyes on bowl" in prompts[0]
-        assert "nose just above rim, eyes on bowl" in prompts[1]
-        assert "inner brows lifted, mouth corners slightly down, ears half lowered" in prompts[2]
+    if motion["motion"].get("state_profile") == "authored-v1":
+        # 04. Assert full projected values, not just fragments of a new template.
+        for source, shot, frame in zip(
+            motion["shots"], stages["video_bible.v1"]["shots"],
+            stages["keyframe_kit.v1"]["keyframes"], strict=True,
+        ):
+            assert shot["opening_state"] == source["source_state_in"]
+            assert shot["visible_action"] == source["source_action"]
+            assert shot["closing_state"] == source["source_state_out"]
+            assert shot["opening_state"] in frame["still_prompt"]
     coordinator.handler(task)
     assert model.calls == ["idea_ranking.v1", "creative_brief.v1"]
     assert services.creative.get_package(job.creative_job_id).creative_package_id == package.creative_package_id

@@ -70,6 +70,11 @@ class DynamicFeedingV1(_Strict):
     """Explicit authored motion choices, separate from the legacy static policy."""
 
     policy: Literal["dynamic-pet-feeding-v1.0.0"] = DYNAMIC_PET_POLICY
+    # 01a. Explicit data projection, not a new story or event policy. Missing
+    #      values must remain absent from every historical serialized digest.
+    state_profile: Literal["authored-v1"] | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     start_location: _BoundedPhrase
     bowl_location: _BoundedPhrase
     support_surface: _BoundedPhrase
@@ -117,7 +122,7 @@ WAITING_BOWL_REACH_START = "immediately right of the bowl, within muzzle reach"
 
 class DynamicWaitingV1(_Strict):
     policy: Literal["dynamic-pet-waiting-v1.0.0"]
-    state_profile: Literal["bowl-reach-v2"] | None = Field(
+    state_profile: Literal["bowl-reach-v2", "authored-v1"] | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
     start_location: _BoundedPhrase
@@ -273,18 +278,35 @@ def build_dynamic_motion_proposal(pack: StoryPackV1) -> dict:
     if waiting and pack.output_profile != "design_portrait":
         raise ValueError("DYNAMIC_WAITING_PORTRAIT_REQUIRED")
     states = _waiting_states() if waiting else _states()
+    authored = motion.state_profile == "authored-v1"
     shots = []
     for index, (source, choice) in enumerate(zip(pack.shots, motion.shots, strict=True)):
+        # 03a. The reviewed StoryPack already owns these three fields. Reuse
+        #      its continuity contract and the existing Bible text budgets.
+        if authored:
+            opening, action, closing = (
+                source.state_in.strip(), source.action.strip(), source.state_out.strip(),
+            )
+            if any(not text or len(text) > limit or any(ord(ch) < 32 for ch in text)
+                   for text, limit in ((opening, 300), (action, 400), (closing, 300))):
+                raise ValueError("DYNAMIC_AUTHORED_STATE_INVALID")
+            if shots and shots[-1]["closing_state"] != opening:
+                raise ValueError("DYNAMIC_AUTHORED_HANDOFF_INVALID")
+        else:
+            # Preserve the exact legacy projection for all existing digests.
+            opening = (_waiting_state_text(states[index], motion)
+                       if waiting else _state_text(states[index], motion))
+            action = (_waiting_action(choice.event, motion)
+                      if waiting else _action_text(choice.event, motion))
+            closing = (_waiting_state_text(states[index + 1], motion)
+                       if waiting else _state_text(states[index + 1], motion))
         shots.append({
             "shot_id": source.id,
             "event": choice.event.value,
             "framing": choice.framing.value,
-            "opening_state": (_waiting_state_text(states[index], motion)
-                              if waiting else _state_text(states[index], motion)),
-            "visible_action": (_waiting_action(choice.event, motion)
-                               if waiting else _action_text(choice.event, motion)),
-            "closing_state": (_waiting_state_text(states[index + 1], motion)
-                              if waiting else _state_text(states[index + 1], motion)),
+            "opening_state": opening,
+            "visible_action": action,
+            "closing_state": closing,
             "source_action": source.action,
             "source_state_in": source.state_in,
             "source_state_out": source.state_out,
