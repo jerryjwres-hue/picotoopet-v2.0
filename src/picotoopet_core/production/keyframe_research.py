@@ -269,8 +269,7 @@ class KeyframeResearchService:
     def _reauthorization_eligible(db, row, approval, tasks, now):
         # 01. Only an expired and wholly unused grant can be replaced.
         #     A prior attempt or uncertain admission is never reset.
-        if (json.loads(row["plan_json"])["request"].get("waiting_draft") is not None
-                or approval["status"] not in {"Pending", "Approved", "Expired"}
+        if (approval["status"] not in {"Pending", "Approved", "Expired"}
                 or datetime.fromisoformat(approval["expires_at"]) > now
                 or row["status"] != "NeedsHuman"
                 or row["failure_code"] != "KEYFRAME_EXECUTION_APPROVAL_REQUIRED"
@@ -308,6 +307,11 @@ class KeyframeResearchService:
                 raise ValueError("KEYFRAME_REAUTHORIZATION_STALE_SCOPE")
             if not self._reauthorization_eligible(db, row, approval, tasks, now):
                 raise ValueError("KEYFRAME_REAUTHORIZATION_NOT_ELIGIBLE")
+            # 02a. An unused B grant may expire before the Owner acts. Verify
+            #      the current exact sealed scope again before issuing a new
+            #      Pending grant; never change any task, seed, prompt or asset.
+            if request.waiting_draft is not None:
+                verify_waiting_draft_round(self.services, request)
             grant = self.approvals.request_resource_in_transaction(
                 db, approval_type=APPROVAL_TYPE, scope=self._scope(request),
                 requested_by="keyframe-research-api", requested_at=now,

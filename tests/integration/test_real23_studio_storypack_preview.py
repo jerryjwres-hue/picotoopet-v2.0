@@ -1586,63 +1586,131 @@ def _verify_dynamic_creative_and_production_gate(
                                         "qwen_3_4b.safetensors", "flux2-vae.safetensors")}}
                       for index, item in enumerate(round_scope["tasks"], 1)],
         }
-        pending = studio.post(research_route, json=round_request)
-        assert pending.status_code == 201, pending.text
-        grant = pending.json()
-        assert grant["approval_status"] == "Pending" and grant["execution_supported"]
-        assert studio.post(research_route, json=round_request).json() == grant
-        assert studio.post(research_route, json={**round_request,
-                         "package_sha256": "c" * 64}).status_code == 409
-        swapped = copy.deepcopy(round_request)
-        swapped["tasks"][0]["assets"].reverse()
-        assert studio.post(research_route, json=swapped).status_code == 409
-        bypass = {key: value for key, value in round_request.items() if key != "waiting_draft"}
-        assert studio.post(research_route, json=bypass).status_code == 422
-        # 03a. Preview and register a separate exact single-shot candidate.
-        #      This does not modify the three-shot grant or any reference.
-        selected_source = {**request, "selection": {
-            "shot_id": draft["shots"][1]["shot_id"], "order": 2, "candidate_id": "a" * 32,
-        }}
-        selected_preview = studio.post(
-            research_route + "/waiting-draft-round-preview", json=selected_source,
-        )
-        assert selected_preview.status_code == 200, selected_preview.text
-        selected = selected_preview.json()
-        assert selected["scope"]["shots"] == draft["shots"]
-        assert len(selected["tasks"]) == 1
-        task = selected["tasks"][0]
-        assert task["task_id"] == round_scope["tasks"][1]["task_id"]
-        assert task["seed"] != round_scope["tasks"][1]["seed"]
-        assert task["positive_prompt"] == round_scope["tasks"][1]["positive_prompt"]
-        selected_request = {
-            **round_request, "experiment_id": "waiting-candidate-" + selected["scope"]["scope_digest"],
-            "package_sha256": "d" * 64,
-            "waiting_draft": {"source": selected_source, "scope_digest": selected["scope"]["scope_digest"]},
-            "tasks": [{**round_request["tasks"][1], "seed": task["seed"]}],
-        }
-        wrong = {**selected_request, "tasks": round_request["tasks"]}
-        assert studio.post(research_route, json=wrong).status_code == 422
-        wrong = copy.deepcopy(selected_request)
-        wrong["tasks"][0]["task_id"] = round_request["tasks"][0]["task_id"]
-        assert studio.post(research_route, json=wrong).status_code == 422
-        wrong = copy.deepcopy(selected_request)
-        wrong["waiting_draft"]["source"]["selection"]["order"] = 1
-        assert studio.post(research_route, json=wrong).status_code == 409
-        candidate = studio.post(research_route, json=selected_request)
-        assert candidate.status_code == 201, candidate.text
-        candidate_grant = candidate.json()
-        assert candidate_grant["approval_status"] == "Pending"
-        assert candidate_grant["approval_id"] != grant["approval_id"]
-        assert len(candidate_grant["tasks"]) == 1
-        assert studio.post(research_route, json=selected_request).json() == candidate_grant
-        assert studio.get(research_route + "/" + grant["job_id"]).json() == grant
-        assert studio.post(research_route + "/" + candidate_grant["job_id"] + "/reference-check", json={
-            "task_id": task["task_id"], "plan_digest": candidate_grant["plan_digest"],
-        }).status_code == 409
+        # 03b. Simulate registration two hours earlier without mutating the
+        #      approval row, its immutable digest, or the real system clock.
+        from datetime import UTC, datetime, timedelta
+        from picotoopet_core.production import keyframe_research as research_module
 
-        assert studio.post(research_route + "/" + grant["job_id"] + "/reference-check", json={
-            "task_id": round_request["tasks"][0]["task_id"], "plan_digest": grant["plan_digest"],
-        }).status_code == 409
+        class PastClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.now(tz) - timedelta(hours=2)
+
+        with monkeypatch.context() as expiry_clock:
+            expiry_clock.setattr(research_module, "datetime", PastClock)
+            pending = studio.post(research_route, json=round_request)
+            assert pending.status_code == 201, pending.text
+            grant = pending.json()
+            assert grant["approval_status"] == "Pending" and grant["execution_supported"]
+            assert studio.post(research_route, json=round_request).json() == grant
+            assert studio.post(research_route, json={**round_request,
+                             "package_sha256": "c" * 64}).status_code == 409
+            swapped = copy.deepcopy(round_request)
+            swapped["tasks"][0]["assets"].reverse()
+            assert studio.post(research_route, json=swapped).status_code == 409
+            bypass = {key: value for key, value in round_request.items() if key != "waiting_draft"}
+            assert studio.post(research_route, json=bypass).status_code == 422
+            # 03a. Preview and register a separate exact single-shot candidate.
+            #      This does not modify the three-shot grant or any reference.
+            selected_source = {**request, "selection": {
+                "shot_id": draft["shots"][1]["shot_id"], "order": 2, "candidate_id": "a" * 32,
+            }}
+            selected_preview = studio.post(
+                research_route + "/waiting-draft-round-preview", json=selected_source,
+            )
+            assert selected_preview.status_code == 200, selected_preview.text
+            selected = selected_preview.json()
+            assert selected["scope"]["shots"] == draft["shots"]
+            assert len(selected["tasks"]) == 1
+            task = selected["tasks"][0]
+            assert task["task_id"] == round_scope["tasks"][1]["task_id"]
+            assert task["seed"] != round_scope["tasks"][1]["seed"]
+            assert task["positive_prompt"] == round_scope["tasks"][1]["positive_prompt"]
+            selected_request = {
+                **round_request, "experiment_id": "waiting-candidate-" + selected["scope"]["scope_digest"],
+                "package_sha256": "d" * 64,
+                "waiting_draft": {"source": selected_source, "scope_digest": selected["scope"]["scope_digest"]},
+                "tasks": [{**round_request["tasks"][1], "seed": task["seed"]}],
+            }
+            wrong = {**selected_request, "tasks": round_request["tasks"]}
+            assert studio.post(research_route, json=wrong).status_code == 422
+            wrong = copy.deepcopy(selected_request)
+            wrong["tasks"][0]["task_id"] = round_request["tasks"][0]["task_id"]
+            assert studio.post(research_route, json=wrong).status_code == 422
+            wrong = copy.deepcopy(selected_request)
+            wrong["waiting_draft"]["source"]["selection"]["order"] = 1
+            assert studio.post(research_route, json=wrong).status_code == 409
+            candidate = studio.post(research_route, json=selected_request)
+            assert candidate.status_code == 201, candidate.text
+            candidate_grant = candidate.json()
+            assert candidate_grant["approval_status"] == "Pending"
+            assert candidate_grant["approval_id"] != grant["approval_id"]
+            assert len(candidate_grant["tasks"]) == 1
+            assert studio.post(research_route, json=selected_request).json() == candidate_grant
+            assert studio.get(research_route + "/" + grant["job_id"]).json() == grant
+            assert studio.post(research_route + "/" + candidate_grant["job_id"] + "/reference-check", json={
+                "task_id": task["task_id"], "plan_digest": candidate_grant["plan_digest"],
+            }).status_code == 409
+
+            assert studio.post(research_route + "/" + grant["job_id"] + "/reference-check", json={
+                "task_id": round_request["tasks"][0]["task_id"], "plan_digest": grant["plan_digest"],
+            }).status_code == 409
+            for original in (grant, candidate_grant):
+                assert not original["reauthorization_eligible"]
+                assert studio.post(research_route + "/" + original["job_id"] + "/reauthorize", json={
+                    "request_digest": original["request_digest"], "plan_digest": original["plan_digest"],
+                }).status_code == 409
+
+        def renew_unused(frozen, original):
+            # 03c. Expiry cannot grant execution. Reimport stays idempotent;
+            #      explicit renewal reuses the exact original job and tasks.
+            root = research_route + "/" + original["job_id"]
+            expired = studio.get(root).json()
+            assert expired["approval_expired"] and expired["reauthorization_eligible"]
+            assert studio.post(research_route, json=frozen).json() == expired
+            request_body = {"request_digest": original["request_digest"], "plan_digest": original["plan_digest"]}
+            assert studio.post(root + "/reauthorize", json={
+                **request_body, "plan_digest": "0" * 64,
+            }).status_code == 409
+            assert studio.post(root + "/reference-check", json={
+                "task_id": frozen["tasks"][0]["task_id"], "plan_digest": original["plan_digest"],
+            }).status_code == 409
+            old_count = db.scalar("SELECT COUNT(*) FROM approvals")
+            old_tasks = expired["tasks"]
+            old_row = dict(db.fetchone("SELECT * FROM approvals WHERE approval_id=?", (original["approval_id"],)))
+            # Tampered managed asset bytes must reject renewal before writing.
+            digest = binding["assets"]["character"]["sha256"]
+            object_path = services.results.objects_dir / digest[:2] / digest[2:]
+            original_bytes = object_path.read_bytes()
+            try:
+                object_path.write_bytes(b"tampered before renewal")
+                assert studio.post(root + "/reauthorize", json=request_body).status_code == 409
+                assert db.scalar("SELECT COUNT(*) FROM approvals") == old_count
+            finally:
+                object_path.write_bytes(original_bytes)
+            renewed = studio.post(root + "/reauthorize", json=request_body)
+            assert renewed.status_code == 201, renewed.text
+            fresh = renewed.json()
+            assert fresh["approval_status"] == "Pending" and not fresh["approval_expired"]
+            assert not fresh["reauthorization_eligible"]
+            assert fresh["job_id"] == original["job_id"]
+            assert fresh["scope_digest"] == original["scope_digest"]
+            assert fresh["package_sha256"] == original["package_sha256"]
+            assert fresh["approval_id"] != original["approval_id"]
+            assert fresh["plan_digest"] != original["plan_digest"]
+            assert fresh["tasks"] == old_tasks
+            assert dict(db.fetchone("SELECT * FROM approvals WHERE approval_id=?", (original["approval_id"],))) == old_row
+            assert studio.post(root + "/reauthorize", json=request_body).status_code == 409
+            assert studio.post(research_route, json=frozen).json() == fresh
+            assert studio.post(root + "/reference-check", json={
+                "task_id": frozen["tasks"][0]["task_id"], "plan_digest": fresh["plan_digest"],
+            }).status_code == 409
+            assert db.scalar("SELECT COUNT(*) FROM approvals") == old_count + 1
+            assert db.scalar("SELECT COUNT(*) FROM production_attempts") == 0
+            return fresh
+
+        grant = renew_unused(round_request, grant)
+        candidate_grant = renew_unused(selected_request, candidate_grant)
         services.approvals.decide_for_control_center(
             approval_id=grant["approval_id"], decision="approve",
             request_digest=grant["request_digest"], idempotency_key="waiting-draft-fixture-approve",
