@@ -490,6 +490,13 @@ def test_scoped_goal_pins_exact_existing_packet_and_local_workflow(
         scoped_story["storypack"]["dynamic_motion"] = (
             waiting_bowl_pack() if dynamic in {"waiting", "waiting-resume"} else dynamic_dinner_pack()
         )["dynamic_motion"]
+        if dynamic == "waiting-resume":
+            # Exercise the new opt-in reach profile through the actual text-style
+            # package, projection resume, signed round preview and task gates.
+            scoped_story["storypack"]["dynamic_motion"].update(
+                state_profile="bowl-reach-v2",
+                start_location="immediately right of the bowl, within muzzle reach",
+            )
         if portrait:
             # Owner decision 2026-11-30: the film is 9:16, matching the verified
             # portrait FLUX runner (864x1536) and LTX validation (704x1280).
@@ -888,6 +895,51 @@ def test_waiting_motion_fixed_camera_and_empty_bowl(studio):
                for a, b in zip(motion["shots"], motion["shots"][1:]))
     assert all(motion[key] is False for key in ("owner_approved", "can_queue", "gpu_post_authorized"))
     assert _counts(studio) == before
+
+
+def test_waiting_bowl_reach_preserves_old_digest_and_new_handoffs(studio):
+    from picotoopet_core.domain.storypack import StoryPackV1
+    from picotoopet_core.creative.state_spine import canonical_sha256
+
+    legacy = waiting_bowl_pack()
+    legacy["dynamic_motion"]["start_location"] = "one step right of the bowl"
+    old = studio.post(ROUTE, json=legacy)
+    assert old.status_code == 200, old.text
+    old = old.json()["dynamic_motion_proposal"]
+    normalized = StoryPackV1.model_validate(legacy).model_dump(mode="json")
+    # Independent legacy contract: no field added to either canonical payload.
+    assert "state_profile" not in normalized["dynamic_motion"]
+    assert "state_profile" not in old["motion"]
+    assert old["storypack_sha256"] == canonical_sha256(normalized)
+    assert old["shots"][0]["closing_state"] == (
+        "standing, nose just above bowl rim at one step right of the bowl, "
+        "looking at the bowl, ears upright; empty bowl stationary"
+    )
+    explicit_null = copy.deepcopy(legacy)
+    explicit_null["dynamic_motion"]["state_profile"] = None
+    assert studio.post(ROUTE, json=explicit_null).json()["dynamic_motion_proposal"] == old
+
+    # Reject the contradictory distance even when the caller explicitly opts in.
+    new = copy.deepcopy(legacy)
+    new["dynamic_motion"]["state_profile"] = "bowl-reach-v2"
+    assert studio.post(ROUTE, json=new).status_code == 422
+    new["dynamic_motion"]["start_location"] = "immediately right of the bowl, within muzzle reach"
+    before = _counts(studio)
+    preview = studio.post(ROUTE, json=new)
+    assert preview.status_code == 200, preview.text
+    motion = preview.json()["dynamic_motion_proposal"]
+    assert motion["motion_digest"] != old["motion_digest"]
+    assert motion["storypack_sha256"] != old["storypack_sha256"]
+    s01, s02, s03 = motion["shots"]
+    assert "head angled down toward bowl, eyes on bowl" in s01["opening_state"]
+    assert "nose just above rim, eyes on bowl" in s02["opening_state"]
+    assert "inner brows lifted, mouth corners slightly down, ears half lowered" in s03["opening_state"]
+    assert s01["closing_state"] == s02["opening_state"]
+    assert s02["closing_state"] == s03["opening_state"]
+    assert all("within muzzle reach" in shot["opening_state"] for shot in motion["shots"])
+    assert all(motion[key] is False for key in ("owner_approved", "can_queue", "gpu_post_authorized"))
+    assert _counts(studio) == before
+    assert studio.post(ROUTE, json=legacy).json()["dynamic_motion_proposal"] == old
 
 
 @pytest.mark.parametrize("case", ["mixed_events", "moving_camera", "close", "landscape", "fake_approval"])
@@ -1296,6 +1348,13 @@ def _verify_dynamic_creative_and_production_gate(
         assert len({shot["camera_framing"] for shot in stages["video_bible.v1"]["shots"]}) == 1
         assert all("empty bowl stationary" in shot["closing_state"]
                    for shot in stages["video_bible.v1"]["shots"])
+    if waiting and motion["motion"].get("state_profile") == "bowl-reach-v2":
+        # 02. The new frozen opening states must reach the real still prompts,
+        #     not merely the authored StoryPack or an advisory preview.
+        prompts = [frame["still_prompt"] for frame in stages["keyframe_kit.v1"]["keyframes"]]
+        assert "head angled down toward bowl, eyes on bowl" in prompts[0]
+        assert "nose just above rim, eyes on bowl" in prompts[1]
+        assert "inner brows lifted, mouth corners slightly down, ears half lowered" in prompts[2]
     coordinator.handler(task)
     assert model.calls == ["idea_ranking.v1", "creative_brief.v1"]
     assert services.creative.get_package(job.creative_job_id).creative_package_id == package.creative_package_id

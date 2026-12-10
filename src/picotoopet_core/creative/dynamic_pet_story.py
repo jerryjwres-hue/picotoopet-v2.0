@@ -110,8 +110,16 @@ class WaitingShot(_Strict):
     framing: MotionFraming
 
 
+# 05a. Explicit opt-in; never reinterpret an existing waiting Goal or its digest.
+WAITING_BOWL_REACH_PROFILE = "bowl-reach-v2"
+WAITING_BOWL_REACH_START = "immediately right of the bowl, within muzzle reach"
+
+
 class DynamicWaitingV1(_Strict):
     policy: Literal["dynamic-pet-waiting-v1.0.0"]
+    state_profile: Literal["bowl-reach-v2"] | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     start_location: _BoundedPhrase
     bowl_location: _BoundedPhrase
     support_surface: _BoundedPhrase
@@ -121,6 +129,11 @@ class DynamicWaitingV1(_Strict):
 
     @model_validator(mode="after")
     def check_motion(self) -> DynamicWaitingV1:
+        # 05b. A stationary sniff requires a reachable bowl, not a contradictory
+        #      distant start. Legacy packs retain their original semantics.
+        if (self.state_profile == WAITING_BOWL_REACH_PROFILE
+                and self.start_location != WAITING_BOWL_REACH_START):
+            raise ValueError("DYNAMIC_WAITING_BOWL_REACH_START_REQUIRED")
         if [s.event for s in self.shots] != list(WaitingEvent):
             raise ValueError("DYNAMIC_WAITING_EVENT_ORDER_INVALID")
         if len({s.shot_id.casefold() for s in self.shots}) != 3:
@@ -157,6 +170,17 @@ def _waiting_states() -> tuple[WaitingState, ...]:
 
 
 def _waiting_state_text(state: WaitingState, motion: DynamicWaitingV1) -> str:
+    if motion.state_profile == WAITING_BOWL_REACH_PROFILE:
+        # 06a. Separate fixed body position, head placement and gaze. Keep
+        #      each boundary identical across the two adjacent shots.
+        pose = {
+            "S0": "standing, head angled down toward bowl, eyes on bowl, ears upright",
+            "S1": "standing, head lowered over bowl, nose just above rim, eyes on bowl",
+            "S2": "standing, head raised toward offscreen railing, inner brows lifted, mouth corners slightly down, ears half lowered",
+            "S3": "sitting, looking upward toward offscreen railing, ears upright",
+        }[state.state_id]
+        return f"{motion.start_location}; {pose}; empty bowl stationary"
+    # 06b. Preserve the legacy text byte-for-byte for already frozen Goals.
     posture = {
         "STANDING": "standing", "STANDING_HEAD_LOWERED": "standing, nose just above bowl rim",
         "SITTING": "sitting",
@@ -166,7 +190,14 @@ def _waiting_state_text(state: WaitingState, motion: DynamicWaitingV1) -> str:
     return f"{posture} at {motion.start_location}, {gaze}, {ears}; empty bowl stationary"
 
 
-def _waiting_action(event: WaitingEvent) -> str:
+def _waiting_action(event: WaitingEvent, motion: DynamicWaitingV1) -> str:
+    if motion.state_profile == WAITING_BOWL_REACH_PROFILE:
+        # 06c. One dominant action per shot; no step, bowl movement or eating.
+        return {
+            WaitingEvent.SNIFF_EMPTY_BOWL: "the pet lowers its head further to sniff just above the empty bowl rim, eyes on bowl, paws planted",
+            WaitingEvent.LOOK_UP_DISAPPOINTED: "the pet slowly raises its head toward the railing side, inner brows lift, mouth corners lower slightly, ears half lowered, paws planted",
+            WaitingEvent.SIT_AND_WAIT: "the pet sits in place and looks upward, ears perk, tail makes one floor sweep",
+        }[event]
     return {
         WaitingEvent.SNIFF_EMPTY_BOWL: "the pet lowers its head to sniff the empty bowl, paws planted",
         WaitingEvent.LOOK_UP_DISAPPOINTED: "the pet slowly raises its head toward the railing side, ears drooping, paws planted",
@@ -250,7 +281,7 @@ def build_dynamic_motion_proposal(pack: StoryPackV1) -> dict:
             "framing": choice.framing.value,
             "opening_state": (_waiting_state_text(states[index], motion)
                               if waiting else _state_text(states[index], motion)),
-            "visible_action": (_waiting_action(choice.event)
+            "visible_action": (_waiting_action(choice.event, motion)
                                if waiting else _action_text(choice.event, motion)),
             "closing_state": (_waiting_state_text(states[index + 1], motion)
                               if waiting else _state_text(states[index + 1], motion)),
