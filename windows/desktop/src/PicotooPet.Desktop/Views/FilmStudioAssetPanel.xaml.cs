@@ -231,7 +231,7 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
 
     public static ScopedPreview ParseScopedPreview(JsonElement draft, JsonElement preview)
     {
-        // 服务端必须确认每一份实际角色/场景/风格字节；任何未批准字段缺失都拒绝。
+        // 核验已登记素材的真实字节。素材批准与新 Goal 的 Owner 审核、生产授权完全分离。
         if (CreativeIntelligencePanelViewModel.FormatReadOnlyStoryPackPreview(preview)
             .Contains("UNVERIFIED", StringComparison.Ordinal)
             || !preview.TryGetProperty("dynamic_motion_proposal", out var motion)
@@ -272,7 +272,9 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
                 || !IsString(match, "artifact_type", "storypack_" + role)
                 || !IsString(match, "managed_object_integrity", "CONTENT_VERIFIED_UNAPPROVED")
                 || match.GetProperty("content_integrity_verified").ValueKind != JsonValueKind.True
-                || match.GetProperty("owner_approval_verified").ValueKind != JsonValueKind.False
+                // 允许复用已批准素材，但仍拒绝缺失或非布尔的批准状态。
+                || !match.TryGetProperty("owner_approval_verified", out var assetApproval)
+                || assetApproval.ValueKind is not (JsonValueKind.True or JsonValueKind.False)
                 || match.GetProperty("usable_for_generation").ValueKind != JsonValueKind.False)
             {
                 throw new InvalidOperationException("存在未验证或错误角色素材。");

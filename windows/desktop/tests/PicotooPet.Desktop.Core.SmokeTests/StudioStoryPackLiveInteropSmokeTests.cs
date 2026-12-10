@@ -312,6 +312,42 @@ internal static class StudioStoryPackLiveInteropSmokeTests
         SmokeAssert.True(waitingScope.MotionSummary.Contains("sniff the empty bowl",
             StringComparison.Ordinal), "Waiting preview must preserve the empty-bowl action");
 
+        // 03a. Exercise the actual WPF parser against a real Core preview with
+        //      existing asset-approval flags. No approval writes in this read-only
+        //      Windows sandbox; actual approvals are covered by the Core test.
+        var approvedPreview = System.Text.Json.Nodes.JsonNode.Parse(waitingPreview.GetRawText())!.AsObject();
+        foreach (var asset in approvedPreview["asset_record_checks"]!.AsArray())
+            asset!.AsObject()["owner_approval_verified"] = true;
+        var approvedScope = FilmStudioAssetPanel.ParseScopedPreview(
+            waitingPack, JsonElement.Parse(approvedPreview.ToJsonString()));
+        SmokeAssert.True(waitingScope == approvedScope,
+            "Already-approved asset bytes must preserve the same unapproved Goal subject");
+        // 03b. The asset flag is not authority to queue, render or approve a Goal.
+        foreach (var field in new[] { "owner_approval_verified", "content_integrity_verified", "usable_for_generation" })
+        {
+            var bad = approvedPreview.DeepClone().AsObject();
+            var asset = bad["asset_record_checks"]!.AsArray()[0]!.AsObject();
+            if (field == "owner_approval_verified") asset.Remove(field);
+            else asset[field] = field == "usable_for_generation";
+            var rejected = false;
+            try
+            {
+                FilmStudioAssetPanel.ParseScopedPreview(waitingPack, JsonElement.Parse(bad.ToJsonString()));
+            }
+            catch (InvalidOperationException) { rejected = true; }
+            SmokeAssert.True(rejected, "Invalid asset evidence must be rejected: " + field);
+        }
+        var forged = approvedPreview.DeepClone().AsObject();
+        forged["owner_review_subject"]!.AsObject()["owner_approved"] = true;
+        var rejectedOwner = false;
+        try
+        {
+            FilmStudioAssetPanel.ParseScopedPreview(waitingPack, JsonElement.Parse(forged.ToJsonString()));
+        }
+        catch (InvalidOperationException) { rejectedOwner = true; }
+        SmokeAssert.True(rejectedOwner, "Existing asset approval cannot authorize the new Goal");
+        Console.WriteLine("SCOPED_APPROVED_ASSET_REUSE=PASS; GOAL_AUTHORITY_SEPARATE=PASS");
+
         // 04. Explicitly confirm a distinct synthetic packet, then reuse it for replay.
         const string waitingSubject = "pet:ci-waiting-fixture";
         var waitingEvidence = JsonSerializer.SerializeToElement(new

@@ -725,6 +725,70 @@ def test_scoped_goal_denials_never_create_goal(studio, scoped_story, case, expec
     assert _counts(studio) == before
 
 
+def test_scoped_waiting_goal_reuses_preapproved_assets_without_new_authority(studio, scoped_story):
+    from picotoopet_core.domain.storypack_asset_registry import (
+        OwnerApprovalRequestV1, request_owner_approval,
+    )
+
+    # Real approved role assets, including the original text style. No copied
+    # bytes, new registry entries, approval revocation or GPU/production work.
+    services = studio.app.state.services
+    db = services.database
+    pack = scoped_story["storypack"]
+    pack["dynamic_motion"] = waiting_bowl_pack()["dynamic_motion"]
+    pack["output_profile"] = "design_portrait"
+    original = studio.post(ROUTE, json=pack)
+    assert original.status_code == 200, original.text
+    original = original.json()
+    scoped_story["confirmed_subject_sha256"] = original["owner_review_subject"]["subject_sha256"]
+    count_assets = db.scalar("SELECT COUNT(*) FROM artifacts")
+    for role in ("character", "scene", "style"):
+        ref = pack[f"{role}_ref"]
+        row = db.fetchone("SELECT sha256 FROM artifacts WHERE artifact_id=?", (ref,))
+        grant = request_owner_approval(
+            db, services.approvals, ref, OwnerApprovalRequestV1(expected_sha256=row["sha256"]),
+            objects_dir=services.results.objects_dir,
+        )
+        services.approvals.decide_for_control_center(
+            approval_id=grant["approval_id"], decision="approve",
+            request_digest=grant["request_digest"], idempotency_key=f"fixture-preapproved-{role}",
+            resolved_by="synthetic-fixture", reason="CPU-only asset reuse test",
+        )
+
+    # Asset status is truthful, but the new StoryPack has no production grant.
+    approved = studio.post(ROUTE, json=pack)
+    assert approved.status_code == 200, approved.text
+    approved = approved.json()
+    assert all(check["owner_approval_verified"] is True
+               and check["content_integrity_verified"] is True
+               and check["usable_for_generation"] is False
+               for check in approved["asset_record_checks"])
+    assert approved["owner_review_subject"] == original["owner_review_subject"]
+    assert approved["owner_review_subject"]["owner_approved"] is False
+    assert approved["can_queue"] is False
+    assert approved["core23_compatibility"]["gpu_post_authorized"] is False
+    before = _counts(studio)
+    before_goals = db.scalar("SELECT COUNT(*) FROM autonomous_goals")
+    headers = {"X-Picotoo-Goal-Confirmed": "yes"}
+    first = studio.post(SCOPED_ROUTE, json=scoped_story, headers=headers)
+    assert first.status_code == 201, first.text
+    replay = studio.post(SCOPED_ROUTE, json=scoped_story, headers=headers)
+    assert replay.status_code == 201, replay.text
+    assert replay.json()["goal_id"] == first.json()["goal_id"]
+    assert db.scalar("SELECT COUNT(*) FROM autonomous_goals") == before_goals + 1
+    assert db.scalar("SELECT COUNT(*) FROM artifacts") == count_assets
+    assert _counts(studio)[1:] == before[1:]
+    assert db.scalar("SELECT COUNT(*) FROM production_attempts") == 0
+
+    # Existing approval cannot authenticate changed bytes.
+    style_sha = next(check["recorded_sha256"] for check in approved["asset_record_checks"]
+                     if check["ref"] == pack["style_ref"])
+    (services.results.objects_dir / style_sha[:2] / style_sha[2:]).write_bytes(b"changed style")
+    denied = studio.post(SCOPED_ROUTE, json=scoped_story, headers=headers)
+    assert denied.status_code == 409, denied.text
+    assert db.scalar("SELECT COUNT(*) FROM autonomous_goals") == before_goals + 1
+
+
 def dynamic_dinner_pack():
     pack = storypack()
     # 字段均为测试剧本中的显式空间描述，不是用户真实资产或物理测量。
