@@ -509,6 +509,87 @@ internal static class P0ThreeShotAcceptanceGate
         }
     }
 
+    // 01. Deliberate local configuration only. Neither the worker nor a Goal
+    //     invokes this method. The same GPU lock and journal must be clear.
+    internal static async Task EnableDelegatedWanAtPathAsync(string jobId, string planDigest,
+        string path, ProductionSubmissionJournal journal,
+        Func<CancellationToken, Task<ProductionDelegatedWanAdmissionRecord>> readAdmission,
+        CancellationToken ct)
+    {
+        if (!ValidJobId(jobId) || !ValidDigest(planDigest))
+            throw new ProductionWorkerException("DELEGATED_WAN_CONFIGURATION_INVALID");
+        ct.ThrowIfCancellationRequested();
+        using var gpu = journal.AcquireGpu();
+        if (journal.Pending().Count != 0)
+            throw new ProductionWorkerException("MEDIA_PENDING_RECONCILIATION");
+
+        // 02. Keep the existing gate exclusively open through the live Core
+        //     admission check and policy write. Never replace an active LTX
+        //     or exact-job permit, a missing file, or malformed HOLD.
+        using var stream = OpenStandingPolicyForChange(path, out var mode);
+        var proof = await readAdmission(ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if (!MatchesStandingWanAdmission(proof, jobId, planDigest))
+            throw new ProductionWorkerException("DELEGATED_WAN_ADMISSION_REQUIRED");
+        if (mode == Mode.Hold)
+            WriteStandingPolicy(stream, "delegated_wan");
+    }
+
+    // 03. Explicit stop only removes permission. No Core access or new
+    //     GPU work; an in-flight permit retains its existing file lock.
+    internal static void DisableDelegatedWanAtPath(string path)
+    {
+        using var stream = OpenStandingPolicyForChange(path, out var mode);
+        if (mode == Mode.DelegatedWan)
+            WriteStandingPolicy(stream, "hold");
+    }
+
+    private static FileStream OpenStandingPolicyForChange(string path, out Mode mode)
+    {
+        // 04. Preserve the durable armed marker, reject links and require an
+        //     already armed, explicit, well-formed policy. Do not create it.
+        for (DirectoryInfo? current = new(Path.GetDirectoryName(path)!);
+            current is not null; current = current.Parent)
+            if (current.Exists && (current.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("P0_ACCEPTANCE_PATH_INVALID");
+        if (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0
+            || !MarkerExists(path + ".armed"))
+            throw new ProductionWorkerException("DELEGATED_WAN_CONFIGURATION_INVALID");
+        var stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None,
+            bufferSize: 4096, options: FileOptions.WriteThrough);
+        try
+        {
+            if (stream.Length is <= 0 or > 512)
+                throw new ProductionWorkerException("DELEGATED_WAN_CONFIGURATION_INVALID");
+            using var document = JsonDocument.Parse(stream);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != 2
+                || !root.TryGetProperty("schema_version", out var version)
+                || version.ValueKind != JsonValueKind.String || version.GetString() != "1.0"
+                || !root.TryGetProperty("mode", out var value) || value.ValueKind != JsonValueKind.String
+                || value.GetString() is not ("hold" or "delegated_wan"))
+                throw new ProductionWorkerException("DELEGATED_WAN_CONFIGURATION_INVALID");
+            mode = value.GetString() == "hold" ? Mode.Hold : Mode.DelegatedWan;
+            return stream;
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+    }
+
+    private static void WriteStandingPolicy(FileStream stream, string mode)
+    {
+        // 05. Existing armed marker makes an interrupted write fail closed.
+        //     Future claims and POSTs still require their own fresh Core proof.
+        var raw = JsonSerializer.SerializeToUtf8Bytes(new { schema_version = "1.0", mode });
+        stream.Position = 0;
+        stream.SetLength(0);
+        stream.Write(raw);
+        stream.Flush(flushToDisk: true);
+    }
+
     // 01. Only shipping v1.1 uses this method. Legacy, LTX and generic permit
     //     callers never acquire standing-mode permission. Hold the same local
     //     read handle while Core checks the live grant and throughout claim/POST.

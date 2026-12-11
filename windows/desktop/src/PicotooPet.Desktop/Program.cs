@@ -22,6 +22,11 @@ internal static class Program
             Services.ProductionReference.WorkerLocalPairing.Bind(WorkerExecutorId(), args[1]);
             return 0;
         }
+        // Explicit operator configuration, never a worker startup side effect.
+        if (args.Length > 0 && args[0] is ("--p0-enable-delegated-wan" or "--p0-disable-delegated-wan"))
+        {
+            return Services.DelegatedWanConfigurationCommand.RunAsync(args).GetAwaiter().GetResult();
+        }
         if (MockProviderChild.TryRun(
                 args,
                 Console.Out,
