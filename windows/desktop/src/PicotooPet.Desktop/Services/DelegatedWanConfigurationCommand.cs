@@ -37,7 +37,7 @@ internal static class DelegatedWanConfigurationCommand
             var token = new CredentialManagerTokenStore().Read();
             if (string.IsNullOrWhiteSpace(token))
                 throw new ProductionWorkerException("DELEGATED_WAN_CORE_UNAVAILABLE");
-            await using var client = MacCoreClient.Create(MacCoreClientOptions.CreateDefault(uri, token));
+            await using var client = MacCoreProductionClient.Create(MacCoreClientOptions.CreateDefault(uri, token));
 
             // 03. Core must independently confirm the actual standing grant
             //     for the exact already-frozen job. No claim/POST/approval.
