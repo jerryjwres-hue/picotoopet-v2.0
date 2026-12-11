@@ -130,7 +130,7 @@ internal static class ThreeShotAcceptanceGateTests
             catch (ProductionWorkerException error) when (error.Code == code) { }
         }
         Task<ProductionDelegatedWanAdmissionRecord> Good(CancellationToken _) => Task.FromResult(proof);
-        string Mode() => JsonDocument.Parse(File.ReadAllText(path)).RootElement.GetProperty("mode").GetString()!;
+        string Mode() => JsonElement.Parse(File.ReadAllText(path)).GetProperty("mode").GetString()!;
 
         // 02. Missing marker, active exact-job permit and malformed policy
         //     cannot be silently converted into standing authorization.
