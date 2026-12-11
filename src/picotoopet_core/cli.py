@@ -517,7 +517,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = _parser().parse_args(argv)
     if arguments.command == "production-delegate":
         from picotoopet_core.production.local_delegate import (
-            invoke_local_delegate, read_local_delegate_request,
+            invoke_local_delegate,
+            read_local_delegate_request,
         )
 
         # 01. This is an agent adapter, not a new user-facing application.
