@@ -61,9 +61,37 @@ def batch_context(tmp_path, monkeypatch):
     goal, package, job = [str(uuid4()) for _ in range(3)]
     stamp = datetime.now(UTC).isoformat()
     hashes = {f'S0{i}': str(i)*64 for i in (1, 2, 3)}
-    manifest = dict(creative_job_id=job, creative_package_id=package, quality_outcome='PASS',
-                    source_set_digest='a'*64, stage_results={'shot_plan.v1': {'shots': [
-                        dict(shot_id=shot, render_intent='IMAGE_TO_VIDEO') for shot in hashes]}})
+    # 03. Use a complete renderer-neutral manifest so preparation also exercises
+    #     the real Production v1.1 compiler, not only a preconstructed plan.
+    profile = 'creative.content_plan.v1'
+    brief = dict(schema_version='1.0', creative_profile=profile, selected_idea_id='idea-001',
+                 target_audience='pet owners', customer_problem='fixture', value_proposition='fixture',
+                 primary_hook='fixture', emotional_tone='playful', content_format='short video',
+                 duration_min_seconds=3, duration_max_seconds=20, message_hierarchy=['story'],
+                 required_source_finding_refs=['result:finding:1'],
+                 required_source_evidence_ids=['reviews:key:r1'], prohibited_claims=[],
+                 cta_intent='learn more', continuity_notes=[], needs_deep_ai=False, needs_human=False,
+                 output_profile_id='video.landscape.v1')
+    beats = [dict(beat_id=f'beat-{i}', order=i, duration_seconds=4, voiceover='fixture',
+                  on_screen_text=None, visual_intent='pet movement',
+                  claim_source_evidence_ids=['reviews:key:r1'], unsupported_claim=False)
+             for i in range(1, 4)]
+    shots = [dict(shot_id=shot, beat_id=f'beat-{i}', order=i, duration_seconds=4,
+                  subject='pet', environment='room', action='moves', framing='medium shot',
+                  lighting_style='soft daylight', continuity_keys=['same room'],
+                  required_facts=['same pet'], source_evidence_ids=['reviews:key:r1'],
+                  text_reference=None, production_notes='renderer-neutral',
+                  render_intent='IMAGE_TO_VIDEO') for i, shot in enumerate(hashes, 1)]
+    manifest = dict(schema_version='1.0', creative_job_id=job, creative_package_id=package,
+                    project_key='goal-'+goal, creative_profile=profile, quality_outcome='PASS',
+                    source_set_digest='a'*64, stage_results={
+                        'creative_brief.v1': brief,
+                        'script.v1': dict(schema_version='1.0', creative_profile=profile,
+                            script_id='script-001', title='fixture', target_duration_seconds=12,
+                            beats=beats, cta_beat_id='beat-3', warnings=[], needs_deep_ai=False,
+                            needs_human=False),
+                        'shot_plan.v1': dict(schema_version='1.0', creative_profile=profile,
+                            shots=shots, warnings=[], needs_deep_ai=False, needs_human=False)})
     relpath, digest = store.write_creative_package(package, manifest)
     with db.transaction() as con:
         con.execute('INSERT INTO autonomous_goals(goal_id,origin,intent_type,priority_class,objective,constraints_json,budget_class,status,idempotency_key,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
@@ -368,3 +396,52 @@ def test_goal_projection_waits_for_exact_plan_and_retains_history(wan_plan_conte
     assert service._production_projection(*args)['production_job_id'] == job_id
     with pytest.raises(GoalVideoContinuationStateError, match='BATCH_IDENTITY_INVALID'):
         service._production_projection(*args[:-1], '0' * 64)
+
+
+def test_prepare_wan_compiles_one_plan_from_actual_registered_batch(batch_context, monkeypatch):
+    """Real SQLite, ZIP and compiler; only source/render facts are test fixtures."""
+    from picotoopet_core.creative.models import CreativeJobStatus
+    from picotoopet_core.production import delegated_references as delegated
+    from picotoopet_core.production.repository import ProductionRepository
+    from picotoopet_core.production.service import ProductionService
+
+    db, services, request, principal = batch_context
+    services.creative_repository.get_job = lambda _: SimpleNamespace(
+        creative_job_id=db.fetchone(
+            "SELECT creative_job_id FROM creative_packages WHERE creative_package_id=?",
+            (request.creative_package_id,),
+        )["creative_job_id"],
+        status=CreativeJobStatus.CREATIVE_READY, project_key='goal-'+request.goal_id,
+    )
+    services.production = ProductionService(
+        repository=ProductionRepository(db), creative_repository=services.creative_repository,
+        store=SimpleNamespace(),
+    )
+    monkeypatch.setattr(services.production, '_verify_dynamic_reference_scope', lambda _: True)
+    # 01. Resume from a durably registered batch after a hypothetical interruption.
+    batch = delegated.register_delegated_references(services, request, principal)
+    prepared = delegated.prepare_delegated_wan(services, request, principal)
+    assert prepared.reference_batch == batch
+    job = prepared.production_job
+    plan = services.production.get_plan(job.production_job_id)
+    assert job.status.value == 'Ready'
+    assert job.lease_executor_id is None
+    assert plan.schema_version == '1.1' and len(plan.tasks) == 3
+    assert plan.target_runtime_ms == 12000
+    assert all(t.render_intent == 'IMAGE_TO_VIDEO' and t.reference_asset.approval_id == batch.approval_id
+               for t in plan.tasks)
+    assert delegated.prepare_delegated_wan(
+        services, request.model_copy(update={'selected_references': list(reversed(request.selected_references))}),
+        principal,
+    ) == prepared
+    assert db.scalar('SELECT COUNT(*) FROM approvals') == 2
+    assert db.scalar('SELECT COUNT(*) FROM production_jobs') == 2
+    assert db.scalar('SELECT COUNT(*) FROM production_attempts WHERE production_job_id=?',
+                     (job.production_job_id,)) == 0
+    assert delegated.read_delegated_wan_admission(
+        services.production, job.production_job_id).plan_digest == job.plan_digest
+    # 02. A replay with revoked standing authority must never create another job.
+    monkeypatch.setattr(delegated, '_registry', lambda: registry(enabled=False))
+    with pytest.raises(ValueError, match='DELEGATED_REFERENCE_GRANT_INACTIVE'):
+        delegated.prepare_delegated_wan(services, request, principal)
+    assert db.scalar('SELECT COUNT(*) FROM production_jobs') == 2

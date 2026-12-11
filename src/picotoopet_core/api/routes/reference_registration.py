@@ -8,7 +8,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from picotoopet_core.api.errors import ApiError
 from picotoopet_core.api.routes.production import execute_production
-from picotoopet_core.production.delegated_references import register_delegated_references
+from picotoopet_core.production.delegated_references import (
+    DelegatedWanPreparationV1, prepare_delegated_wan, register_delegated_references,
+)
 from picotoopet_core.approvals.service import ApprovalError
 from picotoopet_core.production.reference_registration import (
     ReferenceBatchRequestV1,
@@ -35,7 +37,20 @@ def register_delegated_reference_batch(
         request.app.state.services, payload, principal)))
 
 
-def _run(action: Callable[[], ReferenceBatchReceiptV1]) -> ReferenceBatchReceiptV1:
+@delegated_router.post(
+    "/production/references/batches/delegated/prepare-wan",
+    response_model=DelegatedWanPreparationV1, response_model_exclude_none=True, status_code=201,
+)
+def prepare_delegated_wan_plan(
+    payload: DelegatedReferenceBatchRequestV1, request: Request,
+    principal: OwnerPrincipal = Depends(require_production_principal),
+) -> DelegatedWanPreparationV1:
+    """Reuse one verified batch and freeze its single plan without a human confirmation."""
+    return execute_production(lambda: _run(lambda: prepare_delegated_wan(
+        request.app.state.services, payload, principal)))
+
+
+def _run[T](action: Callable[[], T]) -> T:
     try:
         return action()
     except ApprovalError as error:

@@ -11,9 +11,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from picotoopet_core.approvals.service import ApprovalService
 from picotoopet_core.config.owner_registry import load_owner_review_registry
 from picotoopet_core.creative.execution import load_trusted_pet_creative_binding
+from picotoopet_core.production.models import ProductionJobRecord
 from picotoopet_core.production.reference_registration import (
-    DelegatedReferenceBatchRequestV1, ReferenceRegistrationService, _digest,
+    DelegatedReferenceBatchRequestV1, ReferenceBatchReceiptV1, ReferenceRegistrationService, _digest,
 )
+from picotoopet_core.production.versioned_plan import ProductionJobCreateV11Request
 from picotoopet_core.security.owner_principal import OwnerPrincipal, OwnerReviewRegistry
 
 _PERMISSION = "production.reference.batch"
@@ -107,12 +109,12 @@ def register_delegated_references(services, request: DelegatedReferenceBatchRequ
                                  authorize_delegate=authorize)
 
 
-def require_delegated_plan_key(source_by_shot, request) -> None:
+def require_delegated_plan_key(source_by_shot, request) -> bool:
     """One full Wan plan per delegated batch; reuse the existing idempotent store."""
     delegated = {row["approval_id"]: row for _, row in source_by_shot.values()
                  if "delegated_production" in json.loads(row["scope_json"])}
     if not delegated:
-        return
+        return False
     if (len(delegated) != 1 or len(source_by_shot) != 3
             or len(request.approved_reference_ids) != 1 or request.pilot_first_shot):
         raise ValueError("DELEGATED_REFERENCE_FULL_PLAN_REQUIRED")
@@ -120,6 +122,39 @@ def require_delegated_plan_key(source_by_shot, request) -> None:
     expected_key = "delegated-wan-v11-" + approval["approval_id"] + "-" + ApprovalService._request_digest(approval)
     if request.idempotency_key != expected_key:
         raise ValueError("DELEGATED_REFERENCE_PLAN_KEY_REQUIRED")
+    return True
+
+
+class DelegatedWanPreparationV1(BaseModel):
+    """Exact registered references and frozen plan; never a renderer lease."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    schema_version: Literal["delegated_wan_preparation.v1"] = "delegated_wan_preparation.v1"
+    reference_batch: ReferenceBatchReceiptV1
+    production_job: ProductionJobRecord
+
+
+def prepare_delegated_wan(services, request: DelegatedReferenceBatchRequestV1,
+                          principal: OwnerPrincipal) -> DelegatedWanPreparationV1:
+    """One local agent action from settled candidates to a durable Wan plan."""
+    # 01. Serialize the existing CPU operations under the existing Core RLock.
+    #     Each durable stage keeps its original transaction; no nested BEGIN.
+    #     A restart after registration reuses that batch instead of granting again.
+    with services.database._lock:
+        receipt = register_delegated_references(services, request, principal)
+        if receipt.status != "Approved":
+            raise ValueError("DELEGATED_REFERENCE_NOT_APPROVED")
+        # 02. Derive the only permitted plan key server-side. No caller-supplied
+        #     engine, job id, GPU permit, human checkbox or extra shot budget.
+        key = f"delegated-wan-v11-{receipt.approval_id}-{receipt.approval_request_digest}"
+        job = services.production.create_job_v11(ProductionJobCreateV11Request(
+            creative_package_id=receipt.creative_package_id,
+            approved_reference_ids=[receipt.approval_id],
+            idempotency_key=key,
+        ))
+        if job.plan_digest is None:
+            raise ValueError("DELEGATED_WAN_PLAN_NOT_FROZEN")
+        return DelegatedWanPreparationV1(reference_batch=receipt, production_job=job)
 
 
 class DelegatedWanAdmissionV1(BaseModel):

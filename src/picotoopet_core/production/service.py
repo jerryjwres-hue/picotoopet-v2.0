@@ -306,6 +306,12 @@ class ProductionService:
         return bridged
 
     def create_job_v11(self, request: ProductionJobCreateV11Request) -> ProductionJobRecord:
+        # 01. Serialize compile/freeze with the delegated preparation entrypoint.
+        #     The same repository lock already protects per-stage transactions.
+        with self.repository.database._lock:
+            return self._create_job_v11(request)
+
+    def _create_job_v11(self, request: ProductionJobCreateV11Request) -> ProductionJobRecord:
         """New opt-in job only. Never upgrade any frozen v1.0 job/plan.
 
         The Windows-reported SHA is an exact consent claim here, not proof that
@@ -366,7 +372,7 @@ class ProductionService:
         # 01. A delegated reference batch may create only its one full Wan plan.
         from .delegated_references import require_delegated_plan_key
 
-        require_delegated_plan_key(source_by_shot, request)
+        delegated = require_delegated_plan_key(source_by_shot, request)
 
         existing = self.repository.database.fetchone(
             "SELECT production_job_id FROM production_jobs WHERE idempotency_key=?",
@@ -446,6 +452,14 @@ class ProductionService:
             "schema_version": "1.1",
             "tasks": [task.model_dump(mode="json") for task in tasks],
         })
+        # 02. A standing three-image batch cannot silently add T2V or unsupported shots.
+        if delegated and (len(plan.tasks) != 3 or any(
+            task.render_intent != "IMAGE_TO_VIDEO"
+            or task.workflow_id != I2V_WORKFLOW_ID
+            or task.execution_disposition.value != "Executable"
+            or task.reference_asset is None for task in plan.tasks
+        )):
+            raise ValueError("DELEGATED_WAN_FULL_PLAN_REQUIRED")
         candidate_digest = self._digest(plan.model_dump(mode="json"))
         if existing is not None:
             old = self.repository.get_job(job_id)
