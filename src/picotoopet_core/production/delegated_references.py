@@ -1,8 +1,12 @@
 """Standing authority for verified B output -> one Wan reference batch; no GPU calls."""
 from __future__ import annotations
 
+import json
 import os
 from datetime import UTC, datetime
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from picotoopet_core.approvals.service import ApprovalService
 from picotoopet_core.config.owner_registry import load_owner_review_registry
@@ -105,15 +109,66 @@ def register_delegated_references(services, request: DelegatedReferenceBatchRequ
 
 def require_delegated_plan_key(source_by_shot, request) -> None:
     """One full Wan plan per delegated batch; reuse the existing idempotent store."""
-    import json
-
     delegated = {row["approval_id"]: row for _, row in source_by_shot.values()
                  if "delegated_production" in json.loads(row["scope_json"])}
     if not delegated:
         return
-    if len(delegated) != 1 or len(request.approved_reference_ids) != 1 or request.pilot_first_shot:
+    if (len(delegated) != 1 or len(source_by_shot) != 3
+            or len(request.approved_reference_ids) != 1 or request.pilot_first_shot):
         raise ValueError("DELEGATED_REFERENCE_FULL_PLAN_REQUIRED")
     approval = next(iter(delegated.values()))
     expected_key = "delegated-wan-v11-" + approval["approval_id"] + "-" + ApprovalService._request_digest(approval)
     if request.idempotency_key != expected_key:
         raise ValueError("DELEGATED_REFERENCE_PLAN_KEY_REQUIRED")
+
+
+class DelegatedWanAdmissionV1(BaseModel):
+    """Read-only proof of current standing authority, not a lease or GPU permit."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    schema_version: Literal["delegated_wan_admission.v1"] = "delegated_wan_admission.v1"
+    production_job_id: str
+    plan_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    approval_id: str
+    approval_request_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+def read_delegated_wan_admission(production, job_id: str) -> DelegatedWanAdmissionV1:
+    """Reuse the frozen-plan audit and live reference authority; make no writes."""
+    from .operator_trusted_host import audit_plan_locked
+    from .profile import I2V_WORKFLOW_ID
+
+    repository = production.repository
+    with repository.database.transaction() as connection:
+        job, plan, tasks = audit_plan_locked(repository, job_id)
+        # 01. A standing mode may select only one complete executable Wan round.
+        if (job.status.value not in {"Ready", "Claimed", "Rendering"}
+                or len(plan.tasks) != 3 or any(
+                    task.render_intent != "IMAGE_TO_VIDEO"
+                    or task.workflow_id != I2V_WORKFLOW_ID
+                    or task.execution_disposition.value != "Executable"
+                    or task.reference_asset is None for task in plan.tasks)
+                or any(task.status.value not in {"Pending", "Running", "Succeeded"}
+                       or task.attempt_count > 1 for task in tasks.values())):
+            raise ValueError("DELEGATED_WAN_FULL_PLAN_REQUIRED")
+        refs = [task.reference_asset for task in plan.tasks]
+        approval_ids = {ref.approval_id for ref in refs}
+        if len(approval_ids) != 1 or len({ref.sha256 for ref in refs}) != 3:
+            raise ValueError("DELEGATED_WAN_REFERENCE_SCOPE_INVALID")
+        approval_id = next(iter(approval_ids))
+        approval = connection.execute("SELECT * FROM approvals WHERE approval_id=?", (approval_id,)).fetchone()
+        if approval is None:
+            raise ValueError("DELEGATED_WAN_REFERENCE_SCOPE_INVALID")
+        scope = json.loads(approval["scope_json"])
+        digest = ApprovalService._request_digest(approval)
+        # 02. A legacy Owner approval or caller-chosen key prefix is not delegation.
+        if ("delegated_production" not in scope or scope.get("reference_count") != 3
+                or job.idempotency_key != f"delegated-wan-v11-{approval_id}-{digest}"):
+            raise ValueError("DELEGATED_WAN_REFERENCE_SCOPE_INVALID")
+        verify_delegated_reference_scope(approval, scope)
+        if not production._verify_dynamic_reference_scope(
+                production._creative_package_by_id(job.creative_package_id)):
+            raise ValueError("DELEGATED_WAN_CREATIVE_SCOPE_INVALID")
+        # 03. No claim, nonce, attempt, local permit or approval is created here.
+        return DelegatedWanAdmissionV1(production_job_id=job_id, plan_digest=job.plan_digest,
+                                      approval_id=approval_id, approval_request_digest=digest)

@@ -85,6 +85,9 @@ def test_delegated_full_round_is_audited_and_idempotent(context):
     record = approvals.get(initial["approval_id"])
     assert record.resolved_by == "production-delegate:agent-fixture:1:codex-fixture"
     assert approved["plan_digest"] == initial["plan_digest"]
+    # 01. Existing live snapshot authorization distinguishes delegated from legacy.
+    scope = service.reference_check(initial["job_id"], "S01", initial["plan_digest"])
+    assert scope["delegated_execution"] is True
     assert _approve(service, initial, settings.owner_review_registry) == approved
     assert db.scalar("SELECT COUNT(*) FROM production_attempts") == 0
     assert db.scalar("SELECT COUNT(*) FROM approvals") == 1

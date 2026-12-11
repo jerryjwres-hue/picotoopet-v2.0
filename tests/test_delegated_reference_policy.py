@@ -177,3 +177,116 @@ def test_one_delegated_batch_only_one_full_plan_key(batch_context):
     plan.idempotency_key=key; plan.pilot_first_shot=True
     with pytest.raises(ValueError,match='DELEGATED_REFERENCE_FULL_PLAN_REQUIRED'):
         delegated.require_delegated_plan_key(refs,plan)
+
+
+@pytest.fixture
+def wan_plan_context(batch_context):
+    """Real persisted v1.1 Plan/Task identity; synthetic rendered source facts only."""
+    import json
+    from uuid import uuid4
+
+    from picotoopet_core.production import delegated_references as delegated
+    from picotoopet_core.production.profile import I2V_WORKFLOW_ID
+    from picotoopet_core.production.repository import ProductionRepository
+    from picotoopet_core.production.service import ProductionService
+    from picotoopet_core.production.versioned_plan import ProductionPlanV11
+
+    db, services, request, principal = batch_context
+    receipt = delegated.register_delegated_references(services, request, principal)
+    scope = json.loads(db.fetchone('SELECT scope_json FROM approvals WHERE approval_id=?',
+                                   (receipt.approval_id,))['scope_json'])
+    repository = ProductionRepository(db)
+    job_id = str(uuid4())
+    key = f'delegated-wan-v11-{receipt.approval_id}-{receipt.approval_request_digest}'
+    tasks = []
+    for order, ref in enumerate(receipt.references, 1):
+        task_id = str(uuid4())
+        identity = dict(ref.model_dump(), schema_version='reference_asset.v1',
+                        goal_id=request.goal_id, creative_job_id=scope['creative_job_id'],
+                        creative_package_id=request.creative_package_id,
+                        creative_package_digest=request.creative_package_digest,
+                        production_job_id=job_id, production_task_id=task_id,
+                        rights_scope=SCOPE, approval_id=receipt.approval_id,
+                        approval_request_digest=receipt.approval_request_digest)
+        tasks.append(dict(production_task_id=task_id, shot_id=ref.shot_id, order=order,
+                          render_intent='IMAGE_TO_VIDEO', execution_disposition='Executable',
+                          workflow_id=I2V_WORKFLOW_ID, positive_prompt='fixture',
+                          negative_prompt_policy_id='wan22.safe-negative.v1', seed=order,
+                          width=480, height=832, fps=24, frame_count=97,
+                          target_duration_ms=4000, trusted_input_asset_ref=ref.input_relative_path,
+                          reference_asset=identity))
+    plan = ProductionPlanV11(schema_version='1.1', production_profile='production.comfyui.v1',
+                            production_job_id=job_id, creative_package_id=request.creative_package_id,
+                            creative_package_digest=request.creative_package_digest,
+                            project_key='goal-'+request.goal_id, output_profile_id='video.vertical.v1',
+                            target_runtime_ms=12000, tasks=tasks)
+    repository.create_job(production_job_id=job_id, creative_package_id=plan.creative_package_id,
+                          creative_package_digest=plan.creative_package_digest, project_key=plan.project_key,
+                          production_profile=plan.production_profile, idempotency_key=key)
+    repository.save_plan(job_id, plan, ProductionService._digest(plan.model_dump(mode='json')))
+    # 01. Source facts were synthetic in the shared batch fixture. Keep the real
+    #     repository/plan/approval/rights audit; no claim or renderer is mocked as PASS.
+    production = SimpleNamespace(repository=repository, _creative_package_by_id=lambda _: object(),
+                                 _verify_dynamic_reference_scope=lambda _: True)
+    return db, production, job_id, receipt
+
+
+def test_delegated_wan_admission_is_read_only_and_revocable(wan_plan_context, monkeypatch):
+    from picotoopet_core.production import delegated_references as delegated
+
+    db, production, job_id, receipt = wan_plan_context
+    changes_before = db.connection.total_changes
+    result = delegated.read_delegated_wan_admission(production, job_id)
+    assert result.production_job_id == job_id
+    assert result.plan_digest == production.repository.get_job(job_id).plan_digest
+    assert result.approval_id == receipt.approval_id
+    assert result.approval_request_digest == receipt.approval_request_digest
+    assert delegated.read_delegated_wan_admission(production, job_id) == result
+    assert db.connection.total_changes == changes_before
+    assert db.scalar('SELECT COUNT(*) FROM production_attempts WHERE production_job_id=?', (job_id,)) == 0
+    monkeypatch.setattr(delegated, '_registry', lambda: registry(enabled=False))
+    with pytest.raises(ValueError, match='DELEGATED_REFERENCE_GRANT_INACTIVE'):
+        delegated.read_delegated_wan_admission(production, job_id)
+
+
+@pytest.mark.parametrize('mutation, code', [
+    ("UPDATE production_jobs SET idempotency_key='fake-delegated-key' WHERE production_job_id=?",
+     'DELEGATED_WAN_REFERENCE_SCOPE_INVALID'),
+    ("UPDATE production_jobs SET status='Cancelled' WHERE production_job_id=?",
+     'DELEGATED_WAN_FULL_PLAN_REQUIRED'),
+    ("UPDATE production_tasks SET attempt_count=2 WHERE production_job_id=?",
+     'DELEGATED_WAN_FULL_PLAN_REQUIRED'),
+    ("UPDATE production_jobs SET plan_digest='bad' WHERE production_job_id=?",
+     'PRODUCTION_V11_PLAN_IDENTITY_MISMATCH'),
+])
+def test_delegated_wan_admission_rejects_conflicting_plan(wan_plan_context, mutation, code):
+    from picotoopet_core.production import delegated_references as delegated
+
+    db, production, job_id, _ = wan_plan_context
+    with db.transaction() as connection:
+        connection.execute(mutation, (job_id,))
+    with pytest.raises(ValueError, match=code):
+        delegated.read_delegated_wan_admission(production, job_id)
+
+
+def test_delegated_wan_admission_uses_existing_device_auth(wan_plan_context):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from picotoopet_core.api.errors import install_error_handlers
+    from picotoopet_core.api.routes.production import router
+
+    db, production, job_id, receipt = wan_plan_context
+    app = FastAPI()
+    device = 'synthetic-paired-device-token'
+    app.state.services = SimpleNamespace(production=production, settings=SimpleNamespace(api_token=device))
+    app.include_router(router, prefix='/api/v1')
+    install_error_handlers(app)
+    client = TestClient(app)
+    route = f'/api/v1/production/jobs/{job_id}/delegated-wan-admission'
+    before = db.connection.total_changes
+    assert client.get(route).status_code == 401
+    response = client.get(route, headers={'Authorization': f'Bearer {device}'})
+    assert response.status_code == 200, response.text
+    assert response.headers['Cache-Control'] == 'no-store, private'
+    assert response.json()['approval_id'] == receipt.approval_id
+    assert db.connection.total_changes == before

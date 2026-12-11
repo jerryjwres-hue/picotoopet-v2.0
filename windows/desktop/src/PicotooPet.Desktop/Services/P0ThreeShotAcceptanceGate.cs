@@ -14,7 +14,7 @@ internal static class P0ThreeShotAcceptanceGate
         "PicotooPetV2", "MediaWorker", "v1", "three-shot-acceptance.json");
 
     // ── 首次看到验收配置就写入持久 armed 标记；进程重启不解除门禁。 ──
-    private enum Mode { Unattended, Hold, Allow, AllowLtxBatch }
+    private enum Mode { Unattended, Hold, Allow, AllowLtxBatch, DelegatedWan }
     private sealed record Entry(string JobId, string PlanDigest);
     private sealed record Snapshot(Mode Mode, string? JobId = null, string? PlanDigest = null,
         Entry[]? Batch = null)
@@ -33,6 +33,15 @@ internal static class P0ThreeShotAcceptanceGate
     {
         var gate = Read();
         return gate.Mode == Mode.Allow && gate.JobId == jobId;
+    }
+
+    // 01. Candidate discovery only; the Core admission read is still required.
+    internal static bool MaySelectWanJob(ProductionJobRecord job)
+    {
+        var gate = Read();
+        return (gate.Mode == Mode.Allow && gate.JobId == job.ProductionJobId)
+            || (gate.Mode == Mode.DelegatedWan
+                && job.IdempotencyKey.StartsWith("delegated-wan-v11-", StringComparison.Ordinal));
     }
 
     // 02. Read the three explicitly named Core jobs in operator order.
@@ -152,10 +161,17 @@ internal static class P0ThreeShotAcceptanceGate
     {
         var gate = Read();
         if (gate.Mode == Mode.Unattended) return true;
-        if (gate.Mode != Mode.Allow || gate.JobId != jobId) return false;
+        if (gate.Mode != Mode.DelegatedWan && (gate.Mode != Mode.Allow || gate.JobId != jobId)) return false;
 
         try
         {
+            if (gate.Mode == Mode.DelegatedWan)
+            {
+                // 01. No new authority from the local mode alone or an idempotency key.
+                var proof = await session.GetDelegatedWanAdmissionAsync(jobId, cancellationToken)
+                    .ConfigureAwait(false);
+                return MatchesStandingWanAdmission(proof, jobId, null);
+            }
             var jobTask = session.GetProductionJobAsync(jobId, cancellationToken);
             var planTask = session.GetProductionPlanAsync(jobId, cancellationToken);
             await Task.WhenAll(jobTask, planTask).ConfigureAwait(false);
@@ -493,6 +509,54 @@ internal static class P0ThreeShotAcceptanceGate
         }
     }
 
+    // 01. Only shipping v1.1 uses this method. Legacy, LTX and generic permit
+    //     callers never acquire standing-mode permission. Hold the same local
+    //     read handle while Core checks the live grant and throughout claim/POST.
+    internal static Task<IDisposable> AcquireWanSubmissionPermitAsync(
+        ControlCenterSession session, string jobId, string planDigest, CancellationToken ct) =>
+        AcquireWanSubmissionPermitAtPathAsync(jobId, planDigest, DefaultPath,
+            token => session.GetDelegatedWanAdmissionAsync(jobId, token), ct);
+
+    internal static async Task<IDisposable> AcquireWanSubmissionPermitAtPathAsync(
+        string jobId, string planDigest, string path,
+        Func<CancellationToken, Task<ProductionDelegatedWanAdmissionRecord>> readAdmission,
+        CancellationToken ct)
+    {
+        FileStream? stream = null;
+        try
+        {
+            stream = OpenGate(path);
+            if (stream is null) throw new ProductionWorkerException("P0_THREE_SHOT_ACCEPTANCE_HELD");
+            var gate = Parse(stream);
+            if (gate.Mode == Mode.Allow && gate.JobId == jobId && gate.PlanDigest == planDigest)
+                return stream;
+            if (gate.Mode != Mode.DelegatedWan)
+                throw new ProductionWorkerException("P0_THREE_SHOT_ACCEPTANCE_HELD");
+            var proof = await readAdmission(ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            if (!MatchesStandingWanAdmission(proof, jobId, planDigest))
+                throw new ProductionWorkerException("P0_THREE_SHOT_ACCEPTANCE_HELD");
+            return stream;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            stream?.Dispose();
+            throw;
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            stream?.Dispose();
+            throw new ProductionWorkerException("P0_THREE_SHOT_ACCEPTANCE_HELD");
+        }
+    }
+
+    private static bool MatchesStandingWanAdmission(ProductionDelegatedWanAdmissionRecord? proof,
+        string jobId, string? expectedDigest) =>
+        proof is not null && proof.SchemaVersion == "delegated_wan_admission.v1"
+        && ValidJobId(jobId) && proof.ProductionJobId == jobId && ValidDigest(proof.PlanDigest)
+        && (expectedDigest is null || proof.PlanDigest == expectedDigest)
+        && ValidJobId(proof.ApprovalId) && ValidDigest(proof.ApprovalRequestDigest);
+
     // ── 参数化只读入口供现有 Windows smoke 使用；正式入口仍固定 LocalAppData。 ──
     internal static IDisposable? AcquireSubmissionPermitAtPath(string jobId, string planDigest, string path)
     {
@@ -627,6 +691,9 @@ internal static class P0ThreeShotAcceptanceGate
         if (version.GetString() != "1.0" || stream.Length > 512) return new(Mode.Hold);
         if (mode.GetString() == "hold" && count == 2)
             return new(Mode.Hold);
+        // 02. Explicit standing policy, not a reinterpretation of the old HOLD.
+        if (mode.GetString() == "delegated_wan" && count == 2)
+            return new(Mode.DelegatedWan);
         if (mode.GetString() != "allow" || count != 4
             || !root.TryGetProperty("production_job_id", out var job)
             || !root.TryGetProperty("plan_digest", out var digest)

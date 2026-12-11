@@ -276,7 +276,7 @@ public sealed class ProductionExecutionService : IProductionJobExecutor, IAsyncD
         {
             // ── 锁定当前授权至 claim 返回；切换 HOLD 不得产生新的 Core lease。 ──
             using var claimPermit = originalPlan.SchemaVersion == "1.1" && ShippingReferences is not null
-                ? P0ThreeShotAcceptanceGate.AcquireSubmissionPermit(productionJobId, originalDigest)
+                ? await ShippingReferences.AcquireSubmissionPermitAsync(productionJobId, originalDigest, cancellationToken).ConfigureAwait(false)
                 : _submissionPermit?.Invoke(productionJobId, originalDigest);
             if (originalPlan.SchemaVersion == "1.1" && ShippingReferences is not null && claimPermit is null)
                 throw new ProductionWorkerException("P0_THREE_SHOT_ACCEPTANCE_HELD");
@@ -580,7 +580,7 @@ public sealed class ProductionExecutionService : IProductionJobExecutor, IAsyncD
             // ── Opt-in acceptance gate holds the exact authorization file through the new POST. ──
             // ── No permit means ordinary unattended mode; a denied permit changes no attempt. ──
             using var permit = claim.Plan.SchemaVersion == "1.1" && ShippingReferences is not null
-                ? P0ThreeShotAcceptanceGate.AcquireSubmissionPermit(claim.ProductionJobId, planDigest)
+                ? await ShippingReferences.AcquireSubmissionPermitAsync(claim.ProductionJobId, planDigest, cancellationToken).ConfigureAwait(false)
                 : _submissionPermit?.Invoke(claim.ProductionJobId, planDigest);
             if (claim.Plan.SchemaVersion == "1.1" && ShippingReferences is not null && permit is null)
                 throw new ProductionWorkerException("P0_THREE_SHOT_ACCEPTANCE_HELD");

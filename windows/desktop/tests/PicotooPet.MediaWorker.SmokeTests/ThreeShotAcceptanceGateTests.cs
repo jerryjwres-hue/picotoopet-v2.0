@@ -57,6 +57,7 @@ internal static class ThreeShotAcceptanceGateTests
                 RecoveryTests.Assert(resumed is not null, "explicit restored ALLOW may resume same job");
             File.WriteAllText(path, "{\"schema_version\":\"1.0\",\"mode\":\"hold\"}");
             AssertHeld(path, JobId, Digest);
+            VerifyDelegatedWanMode(path);
             VerifyLtxBatch(path);
             VerifyStoryBatchLifecycle(Path.Combine(root, "lifecycle-acceptance.json"));
             Console.WriteLine("P0_THREE_SHOT_GATE_FILE_HOLD_ALLOW_RESTART=PASS");
@@ -65,6 +66,49 @@ internal static class ThreeShotAcceptanceGateTests
         {
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
+    }
+
+    private static void VerifyDelegatedWanMode(string path)
+    {
+        // 01. Synthetic Core proof; real Windows file locks, no claim or GPU POST.
+        var proof = new ProductionDelegatedWanAdmissionRecord("delegated_wan_admission.v1",
+            JobId, Digest, "10000000-0000-4000-8000-000000000001", new string('c', 64));
+        var mode = "{\"schema_version\":\"1.0\",\"mode\":\"delegated_wan\"}";
+        File.WriteAllText(path, mode);
+        AssertHeld(path, JobId, Digest); // legacy calls cannot consume delegated authority
+        IDisposable Acquire(Func<CancellationToken, Task<ProductionDelegatedWanAdmissionRecord>> read) =>
+            P0ThreeShotAcceptanceGate.AcquireWanSubmissionPermitAtPathAsync(
+                JobId, Digest, path, read, CancellationToken.None).GetAwaiter().GetResult();
+        void Reject(Func<CancellationToken, Task<ProductionDelegatedWanAdmissionRecord>> read)
+        {
+            try
+            {
+                using var denied = Acquire(read);
+                throw new InvalidOperationException("standing mode unexpectedly allowed");
+            }
+            catch (ProductionWorkerException error) when (error.Code == "P0_THREE_SHOT_ACCEPTANCE_HELD") { }
+        }
+        using (var permit = Acquire(_ => Task.FromResult(proof)))
+        {
+            var blocked = false;
+            try { File.WriteAllText(path, "{\"schema_version\":\"1.0\",\"mode\":\"hold\"}"); }
+            catch (IOException) { blocked = true; }
+            catch (UnauthorizedAccessException) { blocked = true; }
+            RecoveryTests.Assert(blocked, "standing permit must pin the existing emergency-stop file");
+        }
+        Reject(_ => Task.FromResult(proof with { PlanDigest = new string('d', 64) }));
+        Reject(_ => Task.FromResult(proof with { ProductionJobId = Guid.NewGuid().ToString("D") }));
+        Reject(_ => Task.FromResult(proof with { ApprovalRequestDigest = "" }));
+        Reject(_ => Task.FromException<ProductionDelegatedWanAdmissionRecord>(
+            new InvalidDataException("revoked or disconnected")));
+        // 02. True HOLD and corrupt or missing armed policy still deny even a good proof.
+        File.WriteAllText(path, "{\"schema_version\":\"1.0\",\"mode\":\"hold\"}");
+        Reject(_ => Task.FromResult(proof));
+        File.WriteAllText(path, "{\"schema_version\":\"1.0\",\"mode\":\"delegated_wan\",\"extra\":true}");
+        Reject(_ => Task.FromResult(proof));
+        File.Delete(path);
+        Reject(_ => Task.FromResult(proof));
+        Console.WriteLine("DELEGATED_WAN_GATE=PASS; GPU_POST=0");
     }
 
     private static void VerifyLtxBatch(string path)

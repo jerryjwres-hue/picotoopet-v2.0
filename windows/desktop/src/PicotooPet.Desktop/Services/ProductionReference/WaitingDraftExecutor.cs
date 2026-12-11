@@ -32,8 +32,8 @@ internal static class WaitingDraftExecutor
             || states.Any(t => t.GetProperty("status").GetString() != "Pending" || t.GetProperty("attempt_count").GetInt32() != 0))
             throw Invalid("WAITING_DRAFT_ROUND_NOT_FRESH_APPROVED");
 
-        // 01. Existing GPU lock, no partial-run reentry. Keep HOLD and armed
-        //     read-pinned for the entire round; never return/alter the LTX gate.
+        // 01. Existing GPU lock, no partial-run reentry. Pin the exact local
+        //     policy and armed marker for the entire round; never alter the gate.
         using var gpu = await journal.AcquireGpuForResearchAsync(ct).ConfigureAwait(false);
         if (journal.Pending().Count != 0 || tasks.Any(t => journal.Read(job, t.GetProperty("task_id").GetString()!) is not null))
             throw Invalid("WAITING_DRAFT_PRIOR_ATTEMPT_UNCERTAIN");
@@ -45,9 +45,19 @@ internal static class WaitingDraftExecutor
         if (gate.Length is <= 0 or > 512) throw Invalid("WAITING_DRAFT_HOLD_REQUIRED");
         using var gateJson = JsonDocument.Parse(gate);
         FinalVideoQaMediaProbe.RejectDuplicates(gateJson.RootElement);
+        var mode = gateJson.RootElement.GetProperty("mode").GetString();
         if (gateJson.RootElement.EnumerateObject().Count() != 2
             || gateJson.RootElement.GetProperty("schema_version").GetString() != "1.0"
-            || gateJson.RootElement.GetProperty("mode").GetString() != "hold") throw Invalid("WAITING_DRAFT_HOLD_REQUIRED");
+            || mode is not ("hold" or "delegated_wan")) throw Invalid("WAITING_DRAFT_HOLD_REQUIRED");
+        // 02. Legacy HOLD permits only the legacy explicit research workflow.
+        //     Standing rounds require the standing mode and live Core delegation.
+        void RequireMatchingAuthority(JsonElement live)
+        {
+            var delegated = live.TryGetProperty("delegated_execution", out var flag)
+                && flag.ValueKind == JsonValueKind.True;
+            if (delegated != (mode == "delegated_wan"))
+                throw Invalid("WAITING_DRAFT_DELEGATED_POLICY_MISMATCH");
+        }
         RequirePortsIdle();
         // 02. Reuse machine-local verified renderer installation. No old A
         //     LoRA or legacy jobs JSON. Only the new exact B graphs are sent.
@@ -80,6 +90,7 @@ internal static class WaitingDraftExecutor
             {
                 var shot = task.GetProperty("task_id").GetString()!;
                 var live = await core.ReadKeyframeScopeAsync(job, shot, plan, ct).ConfigureAwait(false);
+                RequireMatchingAuthority(live);
                 if (live.GetProperty("waiting_scope_digest").GetString() != scopeDigest
                     || !JsonNode.DeepEquals(JsonNode.Parse(live.GetProperty("task").GetRawText()), JsonNode.Parse(task.GetRawText())))
                     throw Invalid("WAITING_DRAFT_CORE_SCOPE_CHANGED");
@@ -166,6 +177,7 @@ internal static class WaitingDraftExecutor
                     var task = tasks[index]; var files = pins[index];
                     var shot = task.GetProperty("task_id").GetString()!;
                     var live = await core.ReadKeyframeScopeAsync(job, shot, plan, ct).ConfigureAwait(false);
+                    RequireMatchingAuthority(live);
                     var snapshots = new List<DurableReferenceSnapshot>();
                     try
                     {

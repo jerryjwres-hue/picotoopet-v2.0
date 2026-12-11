@@ -601,6 +601,9 @@ class KeyframeResearchService:
                     "task": spec.model_dump(mode="json"),
                     **({"waiting_scope_digest": request.waiting_draft.scope_digest}
                        if request.waiting_draft is not None else {}),
+                    # 01. _load already verified the current independent delegate grant.
+                    **({"delegated_execution": True}
+                       if (approval["resolved_by"] or "").startswith(self._DELEGATE_PREFIX) else {}),
                     "task_digest": _digest(spec.model_dump(mode="json"))}
 
     def _lease(self, db, job_id, task_id, executor_id, token):

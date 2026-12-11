@@ -25,6 +25,10 @@ internal sealed class ShippingReferenceComposition(ControlCenterSession session,
         SessionGuard();
     }
 
+    // 01. Retain the existing pinned gate and obtain live Core standing admission.
+    internal Task<IDisposable> AcquireSubmissionPermitAsync(string jobId, string planDigest, CancellationToken ct) =>
+        P0ThreeShotAcceptanceGate.AcquireWanSubmissionPermitAsync(session, jobId, planDigest, ct);
+
     internal async Task<ProductionClaimRecord> ClaimAsync(ProductionPlanRecord plan,
         IReadOnlyList<DurableReferenceSnapshot> snapshots, IReadOnlyDictionary<string, string> graphs,
         ProductionSubmissionJournal journal, ProductionSubmissionJournal.GpuLease gpu, CancellationToken ct)
