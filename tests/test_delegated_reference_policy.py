@@ -290,3 +290,70 @@ def test_delegated_wan_admission_uses_existing_device_auth(wan_plan_context):
     assert response.headers['Cache-Control'] == 'no-store, private'
     assert response.json()['approval_id'] == receipt.approval_id
     assert db.connection.total_changes == before
+
+
+def test_goal_projection_tracks_exact_delegated_plan_not_older_research(wan_plan_context):
+    """The original B research job coexists with the new video plan."""
+    from picotoopet_core.autonomous.video_continuation import GoalVideoContinuationService
+
+    db, production, job_id, receipt = wan_plan_context
+    job = production.repository.get_job(job_id)
+    import json
+    scope = json.loads(db.fetchone(
+        'SELECT scope_json FROM approvals WHERE approval_id=?', (receipt.approval_id,),
+    )['scope_json'])
+    service = GoalVideoContinuationService(
+        database=db, handoffs=SimpleNamespace(), creative=SimpleNamespace(),
+        production=production,
+    )
+    # 01. A real research record and video plan share the same package.
+    assert db.scalar('SELECT COUNT(*) FROM production_jobs WHERE creative_package_id=?',
+                     (job.creative_package_id,)) == 2
+    args = (scope['goal_id'], scope['creative_job_id'],
+            job.creative_package_id, job.creative_package_digest)
+    before = db.connection.total_changes
+    result = service._production_projection(*args)
+    assert result['production_job_id'] == job_id
+    assert result['status'] == 'Ready'
+    assert service._production_projection(*args)['production_job_id'] == job_id
+    assert db.connection.total_changes == before
+
+
+def test_goal_projection_waits_for_exact_plan_and_retains_history(wan_plan_context, monkeypatch):
+    import json
+
+    from picotoopet_core.autonomous.video_continuation import (
+        GoalVideoContinuationService, GoalVideoContinuationStateError,
+    )
+    from picotoopet_core.production import delegated_references as delegated
+
+    db, production, job_id, receipt = wan_plan_context
+    job = production.repository.get_job(job_id)
+    scope = json.loads(db.fetchone(
+        'SELECT scope_json FROM approvals WHERE approval_id=?', (receipt.approval_id,),
+    )['scope_json'])
+    service = GoalVideoContinuationService(
+        database=db, handoffs=SimpleNamespace(), creative=SimpleNamespace(),
+        production=production,
+    )
+    args = (scope['goal_id'], scope['creative_job_id'],
+            job.creative_package_id, job.creative_package_digest)
+    # 02. A different idempotency key cannot be silently selected.
+    with db.transaction() as conn:
+        conn.execute("UPDATE production_jobs SET idempotency_key='unrelated' WHERE production_job_id=?",
+                     (job_id,))
+    assert service._production_projection(*args) is None
+    with db.transaction() as conn:
+        conn.execute("UPDATE production_jobs SET idempotency_key=?, plan_digest=NULL WHERE production_job_id=?",
+                     (job.idempotency_key, job_id))
+    assert service._production_projection(*args) is None
+    # 03. Revoking a grant blocks admission, but must not erase the historical job.
+    with db.transaction() as conn:
+        conn.execute("UPDATE production_jobs SET plan_digest=? WHERE production_job_id=?",
+                     (job.plan_digest, job_id))
+    monkeypatch.setattr(delegated, '_registry', lambda: registry(enabled=False))
+    assert service._production_projection(*args)['production_job_id'] == job_id
+    with pytest.raises(ValueError, match='DELEGATED_REFERENCE_GRANT_INACTIVE'):
+        delegated.read_delegated_wan_admission(production, job_id)
+    with pytest.raises(GoalVideoContinuationStateError, match='BATCH_IDENTITY_INVALID'):
+        service._production_projection(*args[:-1], '0' * 64)
