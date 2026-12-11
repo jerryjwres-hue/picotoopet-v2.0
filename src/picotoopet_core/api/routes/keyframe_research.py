@@ -10,8 +10,12 @@ from picotoopet_core.production.waiting_keyframe_draft import (
     WaitingDraftScopeRequest, preview_waiting_draft_scope, waiting_draft_task_contract,
 )
 from picotoopet_core.security.auth import require_auth
+from picotoopet_core.security.owner_auth import require_production_principal
+from picotoopet_core.security.owner_principal import OwnerPrincipal
 
 router = APIRouter(dependencies=[Depends(require_auth)])
+# 01. Separate existing protected credential; never promote the device token.
+delegated_router = APIRouter()
 
 
 def _service(request: Request):
@@ -49,6 +53,13 @@ class Reauthorization(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     plan_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@delegated_router.post("/production/keyframe-research/{job_id}/delegated-approve")
+def delegated_approve(job_id: str, payload: Reauthorization, request: Request,
+                      principal: OwnerPrincipal = Depends(require_production_principal)):
+    return execute_production(lambda: _service(request).approve_delegated_round(
+        job_id, payload.request_digest, payload.plan_digest, principal))
 
 
 @router.post("/production/keyframe-research/{job_id}/reauthorize", status_code=201)

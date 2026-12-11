@@ -7,15 +7,18 @@ Remote owner-review access remains disabled until a verified encrypted transport
 from __future__ import annotations
 
 from ipaddress import ip_address
+import os
 
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from picotoopet_core.api.errors import ApiError
+from picotoopet_core.config.owner_registry import load_owner_review_registry
 
 from .owner_principal import (
     OwnerAuthFailure,
     OwnerPrincipal,
+    OwnerReviewRegistry,
     require_owner_actor,
     require_owner_scope,
     resolve_owner_principal,
@@ -96,4 +99,33 @@ def authorize_review_actor(principal: OwnerPrincipal, actor_id: str) -> None:
             code=error.code,
             message="当前审核人不匹配已冻结的审核身份。",
             retryable=False,
+        ) from error
+
+
+def current_production_registry(settings) -> OwnerReviewRegistry:
+    """Re-read the existing protected registry for live delegated execution checks."""
+    # 01. A configured file that disappears or fails Keychain validation is disabled.
+    #     Explicit settings injection remains available for embedded Core/test hosts.
+    path = os.getenv("PICOTOO_OWNER_REVIEW_REGISTRY_FILE")
+    return load_owner_review_registry(path) if path is not None else settings.owner_review_registry
+
+
+def require_production_principal(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(_owner_bearer),
+) -> OwnerPrincipal:
+    """Use the same independent credential and verified local transport as Owner review."""
+    _require_local_direct_peer(request)
+    settings = request.app.state.services.settings
+    supplied = (credentials.credentials if credentials is not None
+                and credentials.scheme.casefold() == "bearer" else None)
+    try:
+        return resolve_owner_principal(
+            supplied_token=supplied, device_token=settings.api_token,
+            registry=current_production_registry(settings),
+        )
+    except OwnerAuthFailure as error:
+        raise ApiError(
+            status_code=error.status_code, code=error.code,
+            message="本地生产代理认证失败。", retryable=False,
         ) from error

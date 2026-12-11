@@ -7,6 +7,8 @@ import hmac
 import json
 import secrets
 from datetime import UTC, datetime
+from collections.abc import Callable
+from sqlite3 import Connection, Row
 from typing import Literal
 from uuid import uuid4
 
@@ -167,6 +169,7 @@ class ApprovalService:
         idempotency_key: str,
         resolved_by: str,
         reason: str,
+        authorize: Callable[[Connection, Row], None] | None = None,
     ) -> ApprovalRecord:
         """校验当前摘要后执行终态决策；同方向重复点击安全返回原结果。"""
 
@@ -193,6 +196,11 @@ class ApprovalService:
             current_digest = self._request_digest(row)
             if not hmac.compare_digest(current_digest, request_digest):
                 raise ApprovalError("审批请求摘要已变化，请刷新后重新确认。")
+
+            # 01. Optional server-side authorization runs under the same write lock.
+            #     HTTP callers cannot supply this callback; legacy decisions are unchanged.
+            if authorize is not None:
+                authorize(connection, row)
 
             if row["status"] == target_status:
                 # 终态本身就是幂等边界；重复网络提交不得再次转换任务或追加副作用。

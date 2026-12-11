@@ -16,6 +16,9 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from picotoopet_core.approvals.service import ApprovalService
+from picotoopet_core.creative.execution import load_trusted_pet_creative_binding
+from picotoopet_core.security.owner_auth import current_production_registry
+from picotoopet_core.security.owner_principal import OwnerPrincipal
 from picotoopet_core.production.operator_trusted_host import require_b_key_locked
 from picotoopet_core.production.versioned_plan import WorkerWitnessV11
 from picotoopet_core.production.waiting_keyframe_draft import (
@@ -217,6 +220,87 @@ class KeyframeResearchService:
     def _task_uuid(job_id, task_id):
         return str(uuid5(NAMESPACE_URL, job_id + ":" + task_id))
 
+    # 01. Standing production grants reuse the protected credential registry.
+    #     A full B round has exactly three signed attempts, never a reroll budget.
+    _DELEGATE_PREFIX = "production-delegate:"
+    _DELEGATE_PERMISSION = "production.keyframe.full_round"
+
+    def _delegated_subject(self, request):
+        source = request.waiting_draft.source
+        package = self.services.creative_repository.get_package(source.creative_package_id)
+        job = self.services.creative_repository.get_job(package.creative_job_id)
+        binding = load_trusted_pet_creative_binding(self.database, job)
+        if binding.goal_id != source.goal_id or binding.commitment_id != source.commitment_id:
+            raise ValueError("DELEGATED_PRODUCTION_SCOPE_FORBIDDEN")
+        return binding.subject_key
+
+    @classmethod
+    def _delegate_actor(cls, principal):
+        return (f"{cls._DELEGATE_PREFIX}{principal.credential_id}:"
+                f"{principal.registry_revision}:{principal.actor_id}")
+
+    def _require_live_delegate(self, actor, subject):
+        registry = current_production_registry(self.services.settings)
+        instant = datetime.now(UTC)
+        for entry in registry.credentials:
+            identity = (f"{self._DELEGATE_PREFIX}{entry.credential_id}:"
+                        f"{entry.registry_revision}:{entry.actor_id}")
+            if (actor == identity and entry.enabled and subject in entry.subject_keys
+                    and self._DELEGATE_PERMISSION in entry.permissions
+                    and (entry.expires_at is None or entry.expires_at > instant)):
+                return
+        raise ValueError("DELEGATED_PRODUCTION_GRANT_INACTIVE")
+
+    def approve_delegated_round(self, job_id, request_digest, plan_digest, principal: OwnerPrincipal):
+        """Approve one verified full B round via the existing atomic approval decision."""
+        receipt = self.get(job_id)
+        actor = self._delegate_actor(principal)
+
+        def authorize(db, approval):
+            row, plan, request, bound, tasks = self._load(db, job_id, approved=False)
+            if (row["plan_digest"] != plan_digest or bound["approval_id"] != approval["approval_id"]):
+                raise ValueError("DELEGATED_PRODUCTION_STALE_SCOPE")
+            if (request.waiting_draft is None or request.waiting_draft.source.selection is not None
+                    or len(tasks) != 3 or plan.get("execution_task_ids") is not None):
+                raise ValueError("DELEGATED_PRODUCTION_FULL_ROUND_REQUIRED")
+            verify_waiting_draft_round(self.services, request)
+            subject = self._delegated_subject(request)
+            if (subject not in principal.subject_keys
+                    or self._DELEGATE_PERMISSION not in principal.permissions):
+                raise ValueError("DELEGATED_PRODUCTION_SCOPE_FORBIDDEN")
+            self._require_live_delegate(actor, subject)
+            if datetime.fromisoformat(approval["expires_at"]) <= datetime.now(UTC):
+                raise ValueError("DELEGATED_PRODUCTION_APPROVAL_EXPIRED")
+            if approval["status"] == "Approved":
+                # 02. Same-actor network replay is read-only, including after execution.
+                if approval["resolved_by"] != actor:
+                    raise ValueError("DELEGATED_PRODUCTION_DECISION_CONFLICT")
+                return
+            if (row["status"] != "NeedsHuman"
+                    or any(row[k] is not None for k in
+                           ("lease_executor_id", "lease_token_digest", "lease_expires_at"))
+                    or any(t["status"] != "Pending" or t["attempt_count"] != 0 for t in tasks)
+                    or db.execute("SELECT 1 FROM production_attempts WHERE production_job_id=? LIMIT 1",
+                                  (job_id,)).fetchone()):
+                raise ValueError("DELEGATED_PRODUCTION_PRIOR_ATTEMPT")
+            # 03. A separate round under the same Goal cannot acquire this standing budget.
+            #     Expired unused reauthorization of the IDENTICAL frozen request remains safe.
+            if db.execute(
+                "SELECT 1 FROM approvals WHERE approval_type=? AND status IN ('Approved','Revoked') "
+                "AND json_extract(scope_json,'$.request.waiting_draft.source.goal_id')=? "
+                "AND json_extract(scope_json,'$.request.package_sha256')<>? LIMIT 1",
+                (APPROVAL_TYPE, request.waiting_draft.source.goal_id, request.package_sha256),
+            ).fetchone():
+                raise ValueError("DELEGATED_PRODUCTION_BUDGET_EXHAUSTED")
+
+        self.approvals.decide_for_control_center(
+            approval_id=receipt["approval_id"], decision="approve", request_digest=request_digest,
+            idempotency_key="delegated-round-" + job_id + "-" + request_digest,
+            resolved_by=actor, reason="standing-local-production:one-full-keyframe-round",
+            authorize=authorize,
+        )
+        return self.get(job_id)
+
     def _load(self, db, job_id, *, approved=True):
         row = db.execute("SELECT * FROM production_jobs WHERE production_job_id=?", (job_id,)).fetchone()
         if row is None or row["production_profile"] != PROFILE:
@@ -239,6 +323,12 @@ class KeyframeResearchService:
             verify_waiting_draft_round(self.services, request)
             if plan.get("execution_task_ids") is not None:
                 raise ValueError("WAITING_DRAFT_CONTINUATION_FORBIDDEN")
+        if approved and (approval["resolved_by"] or "").startswith(self._DELEGATE_PREFIX):
+            # 04. Recheck before signed admission and pre-POST; no new GPU right
+            #     survives disabling the credential or advancing its grant revision.
+            if request.waiting_draft is None:
+                raise ValueError("DELEGATED_PRODUCTION_FULL_ROUND_REQUIRED")
+            self._require_live_delegate(approval["resolved_by"], self._delegated_subject(request))
         if approved and (approval["status"] != "Approved"
                          or datetime.fromisoformat(approval["expires_at"]) <= datetime.now(UTC)
                          or row["status"] in {"Failed", "Cancelled"}):

@@ -153,6 +153,7 @@ def create_app(settings: AppSettings) -> FastAPI:
     app.include_router(creative_intelligence.router, prefix=prefix, tags=["creative-intelligence"])
     app.include_router(production.router, prefix=prefix, tags=["production"])
     app.include_router(keyframe_research.router, prefix=prefix, tags=["production"])
+    app.include_router(keyframe_research.delegated_router, prefix=prefix, tags=["production"])
     app.include_router(reference_registration.router, prefix=prefix, tags=["reference-assets"])
     app.include_router(postproduction.router, prefix=prefix, tags=["postproduction"])
     app.include_router(deep_ai.router, prefix=prefix, tags=["deep-ai"])
