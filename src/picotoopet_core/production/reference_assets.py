@@ -124,6 +124,26 @@ def verify_persisted_ltx_reference_approval(
                             approved_until_revoked=True)
 
 
+def reference_approval_window_valid(
+    row: object, scope: dict, *, approved_until_revoked: bool = False,
+) -> bool:
+    """Check the request decision window only; never grant execution authority."""
+    # 01. Delegated Wan approval is decided atomically within the request TTL.
+    #     The live standing grant, exact reference identity and revoke checks
+    #     remain mandatory at every subsequent full reference verification.
+    try:
+        expires = datetime.fromisoformat(row["expires_at"])
+        if (scope.get("schema_version") == "reference_consent_batch.v1"
+                and scope.get("rights_scope") == _SCOPE
+                and "delegated_production" in scope):
+            requested = datetime.fromisoformat(row["requested_at"])
+            resolved = datetime.fromisoformat(row["resolved_at"])
+            return requested <= resolved < expires and resolved <= datetime.now(UTC)
+        return approved_until_revoked or expires > datetime.now(UTC)
+    except (KeyError, IndexError, TypeError, ValueError):
+        return False
+
+
 def _verify_reference_scope(
     database: Database, reference: ReferenceAssetIdentityV1, expected_scope: str,
     *, approved_until_revoked: bool = False,
@@ -140,8 +160,6 @@ def _verify_reference_scope(
         or row["approval_type"] != _APPROVAL_TYPE
         or row["task_id"] is not None
         or row["status"] != "Approved"
-        or (not approved_until_revoked
-            and datetime.fromisoformat(row["expires_at"]) <= datetime.now(UTC))
         or not row["resolved_by"]
         or not row["resolved_at"]
         or not hmac.compare_digest(
@@ -154,6 +172,11 @@ def _verify_reference_scope(
         scope = json.loads(row["scope_json"])
     except (ValueError, TypeError) as error:
         raise ValueError("REFERENCE_ASSET_APPROVAL_NOT_VERIFIED") from error
+
+    if not isinstance(scope, dict) or not reference_approval_window_valid(
+        row, scope, approved_until_revoked=approved_until_revoked,
+    ):
+        raise ValueError("REFERENCE_ASSET_APPROVAL_NOT_VERIFIED")
 
     # Approval occurs *after* Creative Package freeze, but *before* a new
     # Production Job/Task ID exists. Scope may bind only stable source identity.

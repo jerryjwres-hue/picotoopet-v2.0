@@ -43,7 +43,7 @@ from .repository import ProductionRepository
 from .store import ProductionArtifactStore
 from .reference_assets import (
     ReferenceAssetIdentityV1, approved_reference_descriptor,
-    verify_persisted_reference_approval,
+    reference_approval_window_valid, verify_persisted_reference_approval,
 )
 from .versioned_plan import (
     ApprovedReferenceAuthorizationV11, ProductionJobCreateV11Request,
@@ -348,10 +348,13 @@ class ProductionService:
             if (
                 row is None or row["approval_type"] != "production.reference_asset.v1"
                 or row["status"] != "Approved" or row["task_id"] is not None
-                or datetime.fromisoformat(row["expires_at"]) <= datetime.now(UTC)
             ):
                 raise ValueError("PRODUCTION_V11_REFERENCE_NOT_APPROVED")
             scope = json.loads(row["scope_json"])
+            # 01. Apply the same decision-window rule as the live reference gate.
+            #     Every selected asset still requires the complete live verification.
+            if not isinstance(scope, dict) or not reference_approval_window_valid(row, scope):
+                raise ValueError("PRODUCTION_V11_REFERENCE_NOT_APPROVED")
             if (
                 scope.get("schema_version") != "reference_consent_batch.v1"
                 or scope.get("creative_package_id") != package.creative_package_id

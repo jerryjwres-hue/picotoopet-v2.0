@@ -418,8 +418,17 @@ def test_prepare_wan_compiles_one_plan_from_actual_registered_batch(batch_contex
         store=SimpleNamespace(),
     )
     monkeypatch.setattr(services.production, '_verify_dynamic_reference_scope', lambda _: True)
-    # 01. Resume from a durably registered batch after a hypothetical interruption.
+    # 01. Resume after the original request window has elapsed. No mutation of
+    #     the recorded approval, digest or live standing grant is permitted.
+    from picotoopet_core.production import reference_assets
     batch = delegated.register_delegated_references(services, request, principal)
+
+    class AfterDecisionWindow(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return batch.expires_at + timedelta(seconds=1)
+
+    monkeypatch.setattr(reference_assets, 'datetime', AfterDecisionWindow)
     prepared = delegated.prepare_delegated_wan(services, request, principal)
     assert prepared.reference_batch == batch
     job = prepared.production_job
@@ -445,3 +454,39 @@ def test_prepare_wan_compiles_one_plan_from_actual_registered_batch(batch_contex
     with pytest.raises(ValueError, match='DELEGATED_REFERENCE_GRANT_INACTIVE'):
         delegated.prepare_delegated_wan(services, request, principal)
     assert db.scalar('SELECT COUNT(*) FROM production_jobs') == 2
+
+
+def test_delegated_decision_window_preserves_legacy_and_late_denials(wan_plan_context, monkeypatch):
+    import json
+
+    from picotoopet_core.production import reference_assets as refs
+    from picotoopet_core.production import delegated_references as delegated
+
+    db, production, job_id, receipt = wan_plan_context
+    row = dict(db.fetchone("SELECT * FROM approvals WHERE approval_id=?", (receipt.approval_id,)))
+    scope = json.loads(row["scope_json"])
+
+    # 01. Advance only the request-window clock, not immutable persisted facts.
+    class AfterDecisionWindow(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return receipt.expires_at + timedelta(seconds=1)
+
+    monkeypatch.setattr(refs, 'datetime', AfterDecisionWindow)
+    assert refs.reference_approval_window_valid(row, scope)
+    legacy = {key: value for key, value in scope.items() if key != 'delegated_production'}
+    assert not refs.reference_approval_window_valid(row, legacy)
+    assert not refs.reference_approval_window_valid(
+        dict(row, resolved_at=(receipt.expires_at + timedelta(seconds=1)).isoformat()), scope,
+    )
+    assert delegated.read_delegated_wan_admission(production, job_id).approval_id == receipt.approval_id
+    # 02. An expired or disabled standing grant must still stop live admission.
+    monkeypatch.setattr(delegated, '_registry', lambda: registry(
+        expires_at=datetime.now(UTC) - timedelta(seconds=1)))
+    with pytest.raises(ValueError, match='DELEGATED_REFERENCE_GRANT_INACTIVE'):
+        delegated.read_delegated_wan_admission(production, job_id)
+    monkeypatch.setattr(delegated, '_registry', registry)
+    with db.transaction() as conn:
+        conn.execute("UPDATE approvals SET status='Revoked' WHERE approval_id=?", (receipt.approval_id,))
+    with pytest.raises(ValueError, match='REFERENCE_ASSET_APPROVAL_NOT_VERIFIED'):
+        delegated.read_delegated_wan_admission(production, job_id)
