@@ -363,6 +363,11 @@ class ProductionService:
                     raise ValueError("PRODUCTION_V11_DUPLICATE_SHOT_GRANT")
                 source_by_shot[shot_id] = (entry, row)
 
+        # 01. A delegated reference batch may create only its one full Wan plan.
+        from .delegated_references import require_delegated_plan_key
+
+        require_delegated_plan_key(source_by_shot, request)
+
         existing = self.repository.database.fetchone(
             "SELECT production_job_id FROM production_jobs WHERE idempotency_key=?",
             (request.idempotency_key,),

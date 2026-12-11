@@ -6,8 +6,8 @@ import hashlib
 import hmac
 import json
 import secrets
-from datetime import UTC, datetime
 from collections.abc import Callable
+from datetime import UTC, datetime
 from sqlite3 import Connection, Row
 from typing import Literal
 from uuid import uuid4

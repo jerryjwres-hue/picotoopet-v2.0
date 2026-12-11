@@ -207,3 +207,7 @@ def _verify_reference_scope(
     )}
     if exact not in refs:
         raise ValueError("REFERENCE_ASSET_APPROVAL_SCOPE_MISMATCH")
+    if "delegated_production" in scope:
+        # 01. Revalidate the live standing grant at each existing reference gate.
+        from .delegated_references import verify_delegated_reference_scope
+        verify_delegated_reference_scope(row, scope)

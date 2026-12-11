@@ -7,15 +7,32 @@ from fastapi import APIRouter, Depends, Header, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from picotoopet_core.api.errors import ApiError
+from picotoopet_core.api.routes.production import execute_production
+from picotoopet_core.production.delegated_references import register_delegated_references
 from picotoopet_core.approvals.service import ApprovalError
 from picotoopet_core.production.reference_registration import (
     ReferenceBatchRequestV1,
+    DelegatedReferenceBatchRequestV1,
     ReferenceBatchReceiptV1,
     ReferenceRegistrationService,
 )
 from picotoopet_core.security.auth import require_auth
+from picotoopet_core.security.owner_auth import require_production_principal
+from picotoopet_core.security.owner_principal import OwnerPrincipal
 
 router = APIRouter(dependencies=[Depends(require_auth)])
+delegated_router = APIRouter()
+
+
+@delegated_router.post("/production/references/batches/delegated", response_model=ReferenceBatchReceiptV1,
+                       response_model_exclude_none=True, status_code=201)
+def register_delegated_reference_batch(
+    payload: DelegatedReferenceBatchRequestV1, request: Request,
+    principal: OwnerPrincipal = Depends(require_production_principal),
+) -> ReferenceBatchReceiptV1:
+    """One exact settled candidate batch, no synthetic Owner checkbox or GPU action."""
+    return execute_production(lambda: _run(lambda: register_delegated_references(
+        request.app.state.services, payload, principal)))
 
 
 def _run(action: Callable[[], ReferenceBatchReceiptV1]) -> ReferenceBatchReceiptV1:

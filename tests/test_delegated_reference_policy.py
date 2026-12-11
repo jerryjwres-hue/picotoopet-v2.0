@@ -1,0 +1,179 @@
+"""Exercise standing reference authority without real credentials or GPU work."""
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from picotoopet_core.security.owner_principal import OwnerCredentialConfig, OwnerReviewRegistry
+from picotoopet_core.production.delegated_references import require_reference_grant
+
+ACTOR = 'production-delegate:fixture:1:agent'
+SCOPE = 'wan22.i2v.production.v1'
+SOURCE = {'source_reference': 'LICENSED', 'source_digest': 'a' * 64, 'rights_scope': SCOPE}
+
+
+def registry(**changes):
+    # 01. A source grant is explicit evidence authorization, not inferred from generation.
+    data = dict(credential_id='fixture', actor_id='agent', token_sha256='b' * 64,
+                subject_keys=('pet:fixture',), permissions=('production.reference.batch',),
+                registry_revision=1, enabled=True, reference_source_grants=(SOURCE,))
+    data.update(changes)
+    return OwnerReviewRegistry(credentials=(OwnerCredentialConfig(**data),))
+
+
+def test_standing_scope_accepts_exact_source():
+    require_reference_grant(registry(), ACTOR, 'pet:fixture', SCOPE, [SOURCE])
+
+
+@pytest.mark.parametrize('changes', [dict(enabled=False), dict(registry_revision=2),
+    dict(subject_keys=('pet:other',)), dict(permissions=('owner_facts.review',)),
+    dict(reference_source_grants=()), dict(expires_at=datetime.now(UTC)-timedelta(seconds=1))])
+def test_revoked_or_wrong_scope_denied(changes):
+    with pytest.raises(ValueError, match='DELEGATED_REFERENCE_GRANT_INACTIVE'):
+        require_reference_grant(registry(**changes), ACTOR, 'pet:fixture', SCOPE, [SOURCE])
+
+
+@pytest.mark.parametrize('source', [dict(SOURCE, source_digest='c'*64),
+    dict(SOURCE, source_reference='USER_SUPPLIED'), dict(SOURCE, rights_scope='ltx.desktop.local.i2v.production.v1')])
+def test_no_implicit_rights_or_engine_transfer(source):
+    with pytest.raises(ValueError, match='DELEGATED_REFERENCE_GRANT_INACTIVE'):
+        require_reference_grant(registry(), ACTOR, 'pet:fixture', source['rights_scope'], [source])
+
+
+@pytest.fixture
+def batch_context(tmp_path, monkeypatch):
+    # 02. Synthetic settled renderer facts, real SQLite + real immutable ZIP registration.
+    import json
+    from uuid import uuid4
+    from picotoopet_core.config.paths import RuntimePaths
+    from picotoopet_core.creative.store import CreativeArtifactStore
+    from picotoopet_core.db.database import Database
+    from picotoopet_core.handoffs.approvals import HandoffApprovalService
+    from picotoopet_core.production.keyframe_research import KeyframeResearchRequest, KeyframeResearchService
+    from picotoopet_core.production.reference_registration import DelegatedReferenceBatchRequestV1
+    from picotoopet_core.queue.repository import QueueRepository
+    from picotoopet_core.security.owner_principal import OwnerPrincipal
+    from picotoopet_core.production import delegated_references as delegated
+
+    db = Database(tmp_path/'core.db'); db.open(); db.apply_migrations()
+    approval_service = HandoffApprovalService(db, QueueRepository(db))
+    store = CreativeArtifactStore(RuntimePaths.from_root(tmp_path/'runtime'))
+    goal, package, job = [str(uuid4()) for _ in range(3)]
+    stamp = datetime.now(UTC).isoformat()
+    hashes = {f'S0{i}': str(i)*64 for i in (1, 2, 3)}
+    manifest = dict(creative_job_id=job, creative_package_id=package, quality_outcome='PASS',
+                    source_set_digest='a'*64, stage_results={'shot_plan.v1': {'shots': [
+                        dict(shot_id=shot, render_intent='IMAGE_TO_VIDEO') for shot in hashes]}})
+    relpath, digest = store.write_creative_package(package, manifest)
+    with db.transaction() as con:
+        con.execute('INSERT INTO autonomous_goals(goal_id,origin,intent_type,priority_class,objective,constraints_json,budget_class,status,idempotency_key,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                    (goal,'manual','creative','normal','fixture','{}','local','Completed','fixture-goal',stamp,stamp))
+        con.execute('INSERT INTO creative_jobs(creative_job_id,project_key,creative_profile,objective_digest,source_set_digest,status,idempotency_key,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)',
+                    (job,'goal-'+goal,'creative.content_plan.v2','b'*64,'a'*64,'creative_ready','fixture-creative',stamp,stamp))
+        con.execute('INSERT INTO creative_packages VALUES (?,?,?,?,?,?,?,?)', (package,job,'a'*64,digest,relpath,json.dumps(manifest),'PASS',stamp))
+        con.execute('INSERT INTO creative_goal_source_sets VALUES (?,?,?,?,?,?,?)', (job,goal,'c'*64,'d'*64,'a'*64,'{}',stamp))
+    services = SimpleNamespace(database=db, approvals=approval_service, creative_store=store,
+                               creative_repository=SimpleNamespace(get_package=lambda _: SimpleNamespace(creative_job_id=job),
+                                                                  get_job=lambda _: SimpleNamespace()))
+    monkeypatch.setattr('picotoopet_core.production.keyframe_research.verify_waiting_draft_round', lambda *_: {})
+    monkeypatch.setattr('picotoopet_core.production.waiting_keyframe_draft.verify_waiting_draft_round', lambda *_: {})
+    monkeypatch.setattr(delegated,'load_trusted_pet_creative_binding',lambda *_: SimpleNamespace(goal_id=goal,commitment_id='fixture',subject_key='pet:fixture'))
+    monkeypatch.setattr(delegated,'_registry',registry)
+    research = KeyframeResearchService(db, approval_service, services)
+    frozen = KeyframeResearchRequest.model_validate(dict(experiment_id='waiting-fixture',package_sha256='e'*64,waiting_draft={'source':dict(creative_package_id=package,creative_package_sha256=digest,kit_digest='f'*64,goal_id=goal,commitment_id='fixture',motion_digest='f'*64,assets={}), 'scope_digest':'f'*64},tasks=[dict(task_id=shot,seed=i,workflow_sha256='f'*64,positive_prompt_sha256='f'*64,negative_prompt_sha256='f'*64,assets=[dict(name='character.png',sha256='a'*64,bytes=100),dict(name='scene.png',sha256='b'*64,bytes=100)],model_sha256={'model':'c'*64}) for i,shot in enumerate(hashes,1)]))
+    pending = research.register(frozen)
+    approval_service.decide_for_control_center(approval_id=pending['approval_id'], decision='approve', request_digest=pending['request_digest'],idempotency_key='fixture',resolved_by='fixture',reason='synthetic CPU fixture')
+    with db.transaction() as con:
+        for shot,sha in hashes.items():
+            task = research._task_uuid(pending['job_id'],shot)
+            con.execute("UPDATE production_tasks SET status='Succeeded',attempt_count=1,comfy_prompt_id=?,output_sha256=? WHERE production_task_id=?",(shot,sha,task))
+            con.execute('INSERT INTO production_attempts(production_attempt_id,production_job_id,production_task_id,attempt_number,executor_id,comfy_prompt_id,status,started_at,finished_at) VALUES (?,?,?,?,?,?,?,?,?)',(str(uuid4()),pending['job_id'],task,1,'fixture',shot,'Succeeded',stamp,stamp))
+        con.execute("UPDATE production_jobs SET failure_code='KEYFRAME_RESEARCH_REVIEW_REQUIRED' WHERE production_job_id=?",(pending['job_id'],))
+    request = DelegatedReferenceBatchRequestV1(goal_id=goal,creative_package_id=package,creative_package_digest=digest,research_job_id=pending['job_id'],selected_references=[dict(shot_id=shot,input_relative_path=f'PicotooPet/references/{sha}/{shot}.png',sha256=sha,bytes=4096,**SOURCE) for shot,sha in hashes.items()])
+    principal=OwnerPrincipal(actor_id='agent',credential_id='fixture',subject_keys=('pet:fixture',),permissions=('production.reference.batch',),registry_revision=1)
+    try:
+        yield db, services, request, principal
+    finally:
+        db.close()
+
+
+def test_atomic_registration_and_live_reference_verification(batch_context, monkeypatch):
+    from picotoopet_core.production import delegated_references as delegated
+    from picotoopet_core.production.reference_assets import ReferenceAssetIdentityV1, verify_persisted_reference_approval
+    import json
+    db,services,request,principal=batch_context
+    receipt=delegated.register_delegated_references(services,request,principal)
+    assert receipt.status=='Approved'
+    row=db.fetchone('SELECT * FROM approvals WHERE approval_id=?',(receipt.approval_id,))
+    assert row['resolved_by']==row['requested_by']==ACTOR
+    assert json.loads(row['scope_json'])['delegated_production']['research_job_id']==request.research_job_id
+    assert delegated.register_delegated_references(services,request.model_copy(update={'selected_references':list(reversed(request.selected_references))}),principal)==receipt
+    assert db.scalar('SELECT COUNT(*) FROM approvals')==2
+    reference=ReferenceAssetIdentityV1(schema_version='reference_asset.v1',**receipt.references[0].model_dump(),goal_id=request.goal_id,creative_job_id=json.loads(row['scope_json'])['creative_job_id'],creative_package_id=request.creative_package_id,creative_package_digest=request.creative_package_digest,production_job_id='future-job',production_task_id='future-task',rights_scope=SCOPE,approval_id=receipt.approval_id,approval_request_digest=receipt.approval_request_digest)
+    verify_persisted_reference_approval(db,reference)
+    monkeypatch.setattr(delegated,'_registry',lambda:registry(enabled=False))
+    with pytest.raises(ValueError,match='DELEGATED_REFERENCE_GRANT_INACTIVE'):
+        verify_persisted_reference_approval(db,reference)
+    assert db.scalar('SELECT COUNT(*) FROM production_jobs')==1
+
+
+def test_changed_output_unlicensed_and_wrong_engine_leave_no_batch(batch_context):
+    from picotoopet_core.production import delegated_references as delegated
+    db,services,request,principal=batch_context
+    first=request.selected_references[0]
+    for changes in ({'sha256':'9'*64,'input_relative_path':f"PicotooPet/references/{'9'*64}/S01.png"}, {'source_digest':'9'*64}):
+        changed=request.model_copy(update={'selected_references':[first.model_copy(update=changes),*request.selected_references[1:]]})
+        with pytest.raises(ValueError):
+            delegated.register_delegated_references(services,changed,principal)
+    other=request.model_copy(update={'selected_references':[x.model_copy(update={'rights_scope':'ltx.desktop.local.i2v.production.v1'}) for x in request.selected_references]})
+    with pytest.raises(ValueError):
+        delegated.register_delegated_references(services,other,principal)
+    assert db.scalar('SELECT COUNT(*) FROM approvals')==1
+
+
+def test_delegated_http_requires_independent_local_authority(batch_context, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from picotoopet_core.api.errors import install_error_handlers
+    from picotoopet_core.api.routes.reference_registration import delegated_router
+    from picotoopet_core.security.owner_principal import owner_token_fingerprint
+    from picotoopet_core.production import delegated_references as delegated
+    db,services,request,_=batch_context
+    token='a'*43
+    device='fixture-device-not-owner'
+    grant=registry(token_sha256=owner_token_fingerprint(token))
+    services.settings=SimpleNamespace(api_token=device,owner_review_registry=grant)
+    monkeypatch.delenv('PICOTOO_OWNER_REVIEW_REGISTRY_FILE',raising=False)
+    monkeypatch.setattr(delegated,'_registry',lambda:grant)
+    app=FastAPI(); app.state.services=services
+    app.include_router(delegated_router,prefix='/api/v1'); install_error_handlers(app)
+    local=TestClient(app,client=('127.0.0.1',12345))
+    remote=TestClient(app,client=('192.0.2.1',12345))
+    route='/api/v1/production/references/batches/delegated'
+    body=request.model_dump(mode='json')
+    assert local.post(route,json=body).status_code==401
+    assert local.post(route,json=body,headers={'Authorization':f'Bearer {device}'}).status_code==403
+    assert remote.post(route,json=body,headers={'Authorization':f'Bearer {token}'}).status_code==403
+    assert local.post(route,json=body|{'user_confirms_preview_and_rights':True},headers={'Authorization':f'Bearer {token}'}).status_code==422
+    assert db.scalar('SELECT COUNT(*) FROM approvals')==1
+    reply=local.post(route,json=body,headers={'Authorization':f'Bearer {token}'})
+    assert reply.status_code==201,reply.text
+    assert reply.json()['status']=='Approved'
+    assert db.scalar('SELECT COUNT(*) FROM approvals')==2
+
+
+def test_one_delegated_batch_only_one_full_plan_key(batch_context):
+    from picotoopet_core.production import delegated_references as delegated
+    db,services,request,principal=batch_context
+    receipt=delegated.register_delegated_references(services,request,principal)
+    row=db.fetchone('SELECT * FROM approvals WHERE approval_id=?',(receipt.approval_id,))
+    refs={ref.shot_id:(ref.model_dump(),row) for ref in receipt.references}
+    key='delegated-wan-v11-'+receipt.approval_id+'-'+receipt.approval_request_digest
+    plan=SimpleNamespace(approved_reference_ids=[receipt.approval_id],pilot_first_shot=False,idempotency_key=key)
+    delegated.require_delegated_plan_key(refs,plan)
+    plan.idempotency_key='another-plan'
+    with pytest.raises(ValueError,match='DELEGATED_REFERENCE_PLAN_KEY_REQUIRED'):
+        delegated.require_delegated_plan_key(refs,plan)
+    plan.idempotency_key=key; plan.pilot_first_shot=True
+    with pytest.raises(ValueError,match='DELEGATED_REFERENCE_FULL_PLAN_REQUIRED'):
+        delegated.require_delegated_plan_key(refs,plan)
