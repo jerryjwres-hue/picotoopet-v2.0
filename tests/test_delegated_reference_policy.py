@@ -293,7 +293,7 @@ def test_delegated_wan_admission_uses_existing_device_auth(wan_plan_context):
 
 
 def test_goal_projection_tracks_exact_delegated_plan_not_older_research(wan_plan_context):
-    """The original B research job coexists with the new video plan."""
+    """An older production job coexists with the new delegated video plan."""
     from picotoopet_core.autonomous.video_continuation import GoalVideoContinuationService
 
     db, production, job_id, receipt = wan_plan_context
@@ -306,7 +306,13 @@ def test_goal_projection_tracks_exact_delegated_plan_not_older_research(wan_plan
         database=db, handoffs=SimpleNamespace(), creative=SimpleNamespace(),
         production=production,
     )
-    # 01. A real research record and video plan share the same package.
+    # 01. Persist an additional older production identity for this same package.
+    from uuid import uuid4
+    production.repository.create_job(
+        production_job_id=str(uuid4()), creative_package_id=job.creative_package_id,
+        creative_package_digest=job.creative_package_digest, project_key=job.project_key,
+        production_profile=job.production_profile, idempotency_key='older-video-fixture',
+    )
     assert db.scalar('SELECT COUNT(*) FROM production_jobs WHERE creative_package_id=?',
                      (job.creative_package_id,)) == 2
     args = (scope['goal_id'], scope['creative_job_id'],
@@ -355,5 +361,10 @@ def test_goal_projection_waits_for_exact_plan_and_retains_history(wan_plan_conte
     assert service._production_projection(*args)['production_job_id'] == job_id
     with pytest.raises(ValueError, match='DELEGATED_REFERENCE_GRANT_INACTIVE'):
         delegated.read_delegated_wan_admission(production, job_id)
+    # 04. Reference revocation writes the revoking Owner as resolver.
+    with db.transaction() as conn:
+        conn.execute("UPDATE approvals SET status='Revoked',resolved_by='owner' WHERE approval_id=?",
+                     (receipt.approval_id,))
+    assert service._production_projection(*args)['production_job_id'] == job_id
     with pytest.raises(GoalVideoContinuationStateError, match='BATCH_IDENTITY_INVALID'):
         service._production_projection(*args[:-1], '0' * 64)

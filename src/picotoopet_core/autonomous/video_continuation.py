@@ -148,7 +148,8 @@ class GoalVideoContinuationService:
         if (not isinstance(meta, dict)
                 or not meta.get("actor") or not meta.get("research_job_id")
                 or batch["requested_by"] != meta["actor"]
-                or batch["resolved_by"] != meta["actor"]
+                or (batch["status"] == "Approved" and batch["resolved_by"] != meta["actor"])
+                or (batch["status"] == "Revoked" and batch["resolved_by"] != "owner")
                 or not batch["resolved_at"]
                 or batch["status"] not in {"Approved", "Revoked"}
                 or batch["task_id"] is not None
