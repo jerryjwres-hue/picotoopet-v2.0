@@ -48,6 +48,10 @@ internal static class FinalVideoAssemblyServiceSmokeTests
         SmokeAssert.True(File.Exists(result.ManifestPath), "最终视频有据 manifest 未落盘");
         SmokeAssert.True(File.ReadAllBytes(first.Path).SequenceEqual(firstBefore), "合成修改了第一个源 WebM");
         SmokeAssert.True(File.ReadAllBytes(second.Path).SequenceEqual(secondBefore), "合成修改了第二个源 WebM");
+        // 01. Test the actual C004 producer bytes, not only ReadAllText which
+        //     silently removes a preamble.
+        SmokeAssert.True(!File.ReadAllBytes(result.ManifestPath).AsSpan().StartsWith(new byte[] { 0xef, 0xbb, 0xbf }),
+            "new C004 manifest must be UTF-8 without BOM");
         var manifestText = File.ReadAllText(result.ManifestPath);
         SmokeAssert.True(!manifestText.Contains(fixture.OutputRoot, StringComparison.OrdinalIgnoreCase), "manifest 泄露源绝对路径");
         SmokeAssert.True(!manifestText.Contains(fixture.FinalRoot, StringComparison.OrdinalIgnoreCase), "manifest 泄露成品绝对路径");

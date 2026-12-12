@@ -43,6 +43,10 @@ internal static class CoordinatorIntegrationTests
         }
         using (var fixture = new Fixture())
         {
+            await fixture.LegacyMemoDoesNotBlockCorrectedValidationAsync().ConfigureAwait(false);
+        }
+        using (var fixture = new Fixture())
+        {
             await fixture.TransientMasterFailureNeverPersistsNegativeMemoAsync()
                 .ConfigureAwait(false);
         }
@@ -292,6 +296,37 @@ internal static class CoordinatorIntegrationTests
             }
             Check(_composeCalls == 2, "changed upstream bytes must allow exactly one recheck");
             Check(_qaCalls >= 1, "repaired content must pass the existing QA step");
+        }
+
+        public async Task LegacyMemoDoesNotBlockCorrectedValidationAsync()
+        {
+            const string goal = "legacy-visual-goal";
+            const string job = "legacy-visual-job";
+            var root = Path.Combine(_root, "VisualFailureMemo");
+            var legacy = Path.Combine(root, "v1");
+            Directory.CreateDirectory(legacy);
+            var path = Path.Combine(legacy, Sha(goal + "\u001f" + job) + ".json");
+            // 01. Simulate the old durable negative observation. The corrected
+            //     namespace must never delete it or use it as a new PASS.
+            var old = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                schema = "picotoo.c009.master-visual-failure.v1",
+                code = MasterCompositionException.VisualInvalid,
+                fingerprint = Digest,
+            });
+            await File.WriteAllBytesAsync(path, old).ConfigureAwait(false);
+            var memo = new MasterVisualFailureMemoStore(Path.Combine(root, "v2"), _finalRoot,
+                Path.Combine(_root, "Overlay"));
+            await using (var corrected = NewCoordinator(true, false, memo))
+            {
+                await AwaitPhaseAsync(corrected, goal, Continuation(goal, job), GoalDeliveryPhase.DeliveryReady)
+                    .ConfigureAwait(false);
+                Check(corrected.CurrentSnapshot.CanOpen, "new validation still needs QA");
+            }
+            Check(_composeCalls == 1 && _qaCalls >= 1, "old negative memo cannot suppress corrected validation");
+            Check(Convert.ToHexString(await File.ReadAllBytesAsync(path).ConfigureAwait(false))
+                == Convert.ToHexString(old), "legacy negative evidence must remain unchanged");
+            Console.WriteLine("C009_LEGACY_FAILURE_MEMO_REVALIDATION=PASS");
         }
 
         public async Task TransientMasterFailureNeverPersistsNegativeMemoAsync()
