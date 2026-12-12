@@ -210,6 +210,28 @@ def mutate(root: Path, action: str) -> None:
             assert db.scalar("SELECT COUNT(*) FROM production_attempts") == 0
             assert db.scalar("SELECT COUNT(*) FROM production_tasks WHERE attempt_count<>0 OR comfy_prompt_id IS NOT NULL") == 0
             print("REAL_B_ATOMIC_SQLITE=PASS; NONCE=CONSUMED_ONCE; LEASE=1; ATTEMPT=0; COMFY_POST=0")
+        elif action == "expire-prepared-lease":
+            # 01. Only the disposable test lease ages; never alter attempt identity.
+            assert os.environ.get("P0_OPERATOR_TRUSTED_PILOT_CI_ONLY") == "1"
+            attempts = db.fetchall("SELECT * FROM production_attempts")
+            assert len(attempts) == 1 and attempts[0]["status"] == "Running"
+            assert attempts[0]["comfy_prompt_id"] is None
+            (root / "prepared-attempt-before.json").write_text(json.dumps(dict(attempts[0])), encoding="utf-8")
+            db.execute("UPDATE production_jobs SET lease_expires_at=? WHERE production_job_id=?",
+                       ((datetime.now(UTC) - timedelta(seconds=1)).isoformat(), manifest["job_id"]))
+        elif action == "assert-prepared":
+            assert os.environ.get("P0_OPERATOR_TRUSTED_PILOT_CI_ONLY") == "1"
+            attempts = db.fetchall("SELECT * FROM production_attempts")
+            baseline = json.loads((root / "prepared-attempt-before.json").read_text(encoding="utf-8"))
+            assert len(attempts) == 1 and dict(attempts[0]) == baseline
+            job = db.fetchone("SELECT * FROM production_jobs WHERE production_job_id=?", (manifest["job_id"],))
+            assert job["plan_digest"] == manifest["plan_digest"]
+            assert db.scalar("SELECT COUNT(*) FROM production_worker_challenges WHERE consumed_at IS NOT NULL") == 2
+            row = db.fetchone("SELECT * FROM production_worker_challenges WHERE admitted_lease_token_digest=?",
+                              (job["lease_token_digest"],))
+            assert row is not None
+            assert json.loads(row["admitted_witness_json"])["journal_state"] == "PREPARED_NO_POST"
+            print("REAL_B_PREPARED_SQLITE=PASS; ORIGINAL_ATTEMPT_PRESERVED=1; GPU_POST=0")
         elif action == "revoke":
             db.execute(
                 "UPDATE approvals SET status='Rejected' WHERE approval_id=?",
@@ -268,7 +290,7 @@ def mutate(root: Path, action: str) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("seed", "serve", "assert", "assert-pilot", "revoke", "expire"))
+    parser.add_argument("action", choices=("seed", "serve", "assert", "assert-pilot", "revoke", "expire", "expire-prepared-lease", "assert-prepared"))
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--identity", type=Path)
     parser.add_argument("--port", type=int)

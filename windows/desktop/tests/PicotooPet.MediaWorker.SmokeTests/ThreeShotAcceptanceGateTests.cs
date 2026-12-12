@@ -171,6 +171,25 @@ internal static class ThreeShotAcceptanceGateTests
         P0ThreeShotAcceptanceGate.DisableDelegatedWanAtPath(path);
         P0ThreeShotAcceptanceGate.DisableDelegatedWanAtPath(path);
         RecoveryTests.Assert(Mode() == "hold" && File.Exists(path + ".armed"), "stop must preserve durable HOLD");
+        // 05. Reproduce the upgrade HOLD with the same single durable reservation.
+        var recovery = new ProductionSubmission(JobId, Guid.NewGuid().ToString("D"), Digest,
+            new string('e', 64), "Prepared", null);
+        journal.Save(recovery with { Phase = "Submitting" });
+        Reject("MEDIA_PENDING_RECONCILIATION", () => Enable(Good));
+        journal.Save(recovery with { PlanDigest = new string('f', 64) });
+        Reject("MEDIA_PENDING_RECONCILIATION", () => Enable(Good));
+        journal.Save(recovery);
+        Reject("DELEGATED_WAN_ADMISSION_REQUIRED", () => Enable(_ =>
+            Task.FromResult(proof with { PlanDigest = new string('f', 64) })));
+        RecoveryTests.Assert(Mode() == "hold" && journal.Read(JobId, recovery.TaskId) == recovery,
+            "wrong live admission preserves upgrade HOLD and original reservation");
+        Enable(Good);
+        RecoveryTests.Assert(Mode() == "delegated_wan" && journal.Pending().Single() == recovery,
+            "explicit upgrade resume retains the exact Prepared barrier");
+        P0ThreeShotAcceptanceGate.DisableDelegatedWanAtPath(path);
+        RecoveryTests.Assert(Mode() == "hold" && journal.Pending().Single() == recovery,
+            "stop preserves the original reservation");
+        Console.WriteLine("DELEGATED_WAN_PREPARED_UPGRADE=PASS; GPU_POST=0");
         Console.WriteLine("DELEGATED_WAN_CONFIGURATION=PASS; GPU_POST=0");
     }
 

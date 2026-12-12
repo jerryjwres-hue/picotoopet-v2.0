@@ -8,11 +8,22 @@ on:
       - tests/integration/real_core_worker_http_server.py
       - windows/desktop/**
       - .github/workflows/p0q2-operator-trusted-host-pilot.yml
+  pull_request:
+    paths:
+      - src/picotoopet_core/production/**
+      - src/picotoopet_core/api/routes/production.py
+      - tests/production/test_operator_trusted_host_pilot.py
+      - tests/integration/real_core_worker_http_server.py
+      - windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/**
+      - windows/desktop/src/PicotooPet.Desktop/Services/P0ThreeShotAcceptanceGate.cs
+      - windows/desktop/src/PicotooPet.Desktop/Services/ProductionExecutionService.cs
+      - windows/desktop/tests/PicotooPet.MediaWorker.SmokeTests/RealPythonCoreInteropTests.cs
+      - .github/workflows/p0q2-operator-trusted-host-pilot.yml
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: owner-pilot-${{ github.ref }}
+  group: owner-pilot-${{ github.event.pull_request.head.ref || github.ref }}
   cancel-in-progress: true
 jobs:
   native-mac-core-pilot:
@@ -20,6 +31,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -34,6 +47,8 @@ jobs:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-dotnet@v6
         with:
           global-json-file: windows/desktop/global.json
@@ -116,6 +131,16 @@ jobs:
             Invoke-Phase 'pilot'
             python tests/integration/real_core_worker_http_server.py assert-pilot --root $root
             if ($LASTEXITCODE -ne 0) { throw 'B_ATOMIC_SQLITE_ASSERT_FAILED' }
+            # 01. Reproduce an expired, unbound first reservation using real HTTP.
+            Invoke-Phase 'pilot-prepare'
+            python tests/integration/real_core_worker_http_server.py expire-prepared-lease --root $root
+            if ($LASTEXITCODE -ne 0) { throw 'B_FIXTURE_PREPARED_EXPIRY_FAILED' }
+            Stop-Process -Id $server.Id -Force
+            $server.WaitForExit(10000) | Out-Null
+            Start-Fixture
+            Invoke-Phase 'pilot-recover'
+            python tests/integration/real_core_worker_http_server.py assert-prepared --root $root
+            if ($LASTEXITCODE -ne 0) { throw 'B_PREPARED_SQLITE_ASSERT_FAILED' }
             python tests/integration/real_core_worker_http_server.py revoke --root $root
             if ($LASTEXITCODE -ne 0) { throw 'B_FIXTURE_REVOKE_FAILED' }
             Invoke-Phase 'pilot-after-revoke'
@@ -124,9 +149,9 @@ jobs:
             $server.WaitForExit(10000) | Out-Null
             Start-Fixture
             Invoke-Phase 'pilot-after-revoke'
-            python tests/integration/real_core_worker_http_server.py assert-pilot --root $root
+            python tests/integration/real_core_worker_http_server.py assert-prepared --root $root
             if ($LASTEXITCODE -ne 0) { throw 'B_RESTART_SQLITE_ASSERT_FAILED' }
-            Write-Output 'REAL_B_OWNER_PILOT_HTTP=PASS; LEASE=ONE; REPLAY=DENIED; REVOCATION=DENIED; RESTART=DENIED; COMFY_POST=0; HARDWARE_ATTESTATION=NO'
+            Write-Output 'REAL_B_OWNER_PILOT_HTTP=PASS; LEASE=ROTATED_ONCE; ATTEMPT=1; REPLAY=DENIED; REVOCATION=DENIED; PREPARED_RECOVERY=PASS; COMFY_POST=0; HARDWARE_ATTESTATION=NO'
           }
           finally {
             if ($server -and !$server.HasExited) { Stop-Process -Id $server.Id -Force; $server.WaitForExit(10000) | Out-Null }

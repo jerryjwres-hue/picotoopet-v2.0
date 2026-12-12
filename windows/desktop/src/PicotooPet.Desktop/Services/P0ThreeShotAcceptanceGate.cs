@@ -510,7 +510,7 @@ internal static class P0ThreeShotAcceptanceGate
     }
 
     // 01. Deliberate local configuration only. Neither the worker nor a Goal
-    //     invokes this method. The same GPU lock and journal must be clear.
+    //     invokes this method. A single exact Prepared intent may survive upgrade HOLD.
     internal static async Task EnableDelegatedWanAtPathAsync(string jobId, string planDigest,
         string path, ProductionSubmissionJournal journal,
         Func<CancellationToken, Task<ProductionDelegatedWanAdmissionRecord>> readAdmission,
@@ -520,7 +520,11 @@ internal static class P0ThreeShotAcceptanceGate
             throw new ProductionWorkerException("DELEGATED_WAN_CONFIGURATION_INVALID");
         ct.ThrowIfCancellationRequested();
         using var gpu = journal.AcquireGpu();
-        if (journal.Pending().Count != 0)
+        var pending = journal.Pending();
+        if (pending.Count != 0 && (pending.Count != 1
+            || !ValidJobId(pending[0].TaskId) || !ValidDigest(pending[0].GraphDigest)
+            || pending[0] != new ProductionSubmission(jobId, pending[0].TaskId,
+                planDigest, pending[0].GraphDigest, "Prepared", null)))
             throw new ProductionWorkerException("MEDIA_PENDING_RECONCILIATION");
 
         // 02. Keep the existing gate exclusively open through the live Core
@@ -531,6 +535,10 @@ internal static class P0ThreeShotAcceptanceGate
         ct.ThrowIfCancellationRequested();
         if (!MatchesStandingWanAdmission(proof, jobId, planDigest))
             throw new ProductionWorkerException("DELEGATED_WAN_ADMISSION_REQUIRED");
+        // 03. Configuration never settles the journal or grants a recovery lease.
+        //     The signed claimant must still prove the exact prior reservation.
+        if (!journal.Pending().SequenceEqual(pending))
+            throw new ProductionWorkerException("MEDIA_PENDING_RECONCILIATION");
         if (mode == Mode.Hold)
             WriteStandingPolicy(stream, "delegated_wan");
     }
