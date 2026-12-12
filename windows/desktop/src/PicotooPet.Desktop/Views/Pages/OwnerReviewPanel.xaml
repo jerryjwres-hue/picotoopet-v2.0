@@ -69,6 +69,13 @@
             <CheckBox Content="我已核对动态镜头、动作路径与状态变化，授权本次确切动作策略（非 GPU 授权）"
                       IsChecked="{Binding DynamicPetStorySelected, Mode=TwoWay}" IsEnabled="{Binding HasDynamicMotion}"
                       Margin="0,8,0,0" AutomationProperties.AutomationId="OwnerReviewDynamicStoryOptIn"/>
+            <!-- 研究规则必须按 Core 的确切摘要选择；默认不勾选。 -->
+            <TextBox Text="{Binding ResearchGuidanceText, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap"
+                     MaxHeight="220" VerticalScrollBarVisibility="Auto" Margin="0,8,0,0"
+                     AutomationProperties.AutomationId="OwnerReviewResearchGuidance"/>
+            <CheckBox Content="我已核对本次研究风格建议，同意用于创意（非事实或生产授权）"
+                      IsChecked="{Binding ResearchGuidanceSelected, Mode=TwoWay}" IsEnabled="{Binding HasResearchGuidance}"
+                      Margin="0,8,0,0" AutomationProperties.AutomationId="OwnerReviewResearchGuidanceOptIn"/>
             <Button Content="2. 生成预览（不写入）" Command="{Binding PreviewCommand}" Margin="0,8,0,0" HorizontalAlignment="Left"
                     AutomationProperties.AutomationId="OwnerReviewPreview"/>
             <TextBox Text="{Binding PreviewSummary, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" Margin="0,8,0,0"

@@ -11,8 +11,10 @@ import hashlib
 import hmac
 import json
 import zipfile
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
+from sqlite3 import Connection
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -67,7 +69,7 @@ class ReferenceCandidateV1(BaseModel):
         return self
 
 
-class ReferenceBatchRequestV1(BaseModel):
+class ReferenceBatchContentV1(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     schema_version: Literal["reference_batch.v1"] = "reference_batch.v1"
@@ -75,11 +77,10 @@ class ReferenceBatchRequestV1(BaseModel):
     creative_package_id: str = Field(min_length=1, max_length=128)
     creative_package_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     selected_references: list[ReferenceCandidateV1] = Field(min_length=1, max_length=12)
-    user_confirms_preview_and_rights: Literal[True]
     expires_seconds: int = Field(default=1800, ge=60, le=3600)
 
     @model_validator(mode="after")
-    def _no_ambiguous_shot_or_path(self) -> ReferenceBatchRequestV1:
+    def _no_ambiguous_shot_or_path(self) -> ReferenceBatchContentV1:
         shots = [x.shot_id for x in self.selected_references]
         paths = [x.input_relative_path.lower() for x in self.selected_references]
         # 02. One explicit consent decision never mixes rendering engines.
@@ -88,6 +89,14 @@ class ReferenceBatchRequestV1(BaseModel):
         if len(set(shots)) != len(shots) or len(set(paths)) != len(paths):
             raise ValueError("REFERENCE_BATCH_DUPLICATE_SHOT_OR_PATH")
         return self
+
+
+class ReferenceBatchRequestV1(ReferenceBatchContentV1):
+    user_confirms_preview_and_rights: Literal[True]
+
+
+class DelegatedReferenceBatchRequestV1(ReferenceBatchContentV1):
+    research_job_id: str = Field(min_length=1, max_length=128)
 
 
 class RegisteredReferenceV1(BaseModel):
@@ -171,7 +180,13 @@ class ReferenceRegistrationService:
             "SELECT * FROM approvals WHERE approval_id=?", (approval_id,)
         ))
 
-    def register(self, request: ReferenceBatchRequestV1, *, idempotency_key: str) -> ReferenceBatchReceiptV1:
+    def register(self, request: ReferenceBatchRequestV1 | DelegatedReferenceBatchRequestV1, *,
+                 idempotency_key: str,
+                 authorize_delegate: Callable[[Connection], dict[str, str]] | None = None
+                 ) -> ReferenceBatchReceiptV1:
+        # 01. The delegated wire contract never asserts a human checkbox.
+        if isinstance(request, DelegatedReferenceBatchRequestV1) != (authorize_delegate is not None):
+            raise ApprovalError("REFERENCE_DELEGATION_REQUIRED")
         if not 1 <= len(idempotency_key) <= 200 or not idempotency_key.strip():
             raise ApprovalError("REFERENCE_IDEMPOTENCY_KEY_REQUIRED")
         try:
@@ -189,6 +204,9 @@ class ReferenceRegistrationService:
                               ]})
         now = datetime.now(UTC)
         with self.database.transaction() as connection:
+            delegation = authorize_delegate(connection) if authorize_delegate is not None else None
+            if delegation is not None:
+                now = datetime.now(UTC)
             # Lookup and insert are under ONE IMMEDIATE lock: no duplicate approvals
             # even when two API requests race or worker restarts between responses.
             existing = connection.execute(
@@ -200,7 +218,17 @@ class ReferenceRegistrationService:
                 scope = json.loads(existing["scope_json"])
                 if not hmac.compare_digest(scope.get("request_fingerprint", ""), fingerprint):
                     raise ApprovalError("REFERENCE_IDEMPOTENCY_CONFLICT")
+                if scope.get("delegated_production") != delegation:
+                    raise ApprovalError("REFERENCE_DELEGATION_CONFLICT")
                 return self._receipt(existing)
+
+            if delegation is not None and connection.execute(
+                "SELECT 1 FROM approvals WHERE approval_type=? "
+                "AND json_extract(scope_json,'$.goal_id')=? "
+                "AND json_extract(scope_json,'$.delegated_production') IS NOT NULL LIMIT 1",
+                (_TYPE, request.goal_id),
+            ).fetchone():
+                raise ApprovalError("REFERENCE_DELEGATED_BATCH_ALREADY_EXISTS")
 
             package = connection.execute(
                 "SELECT * FROM creative_packages WHERE creative_package_id=?",
@@ -296,10 +324,22 @@ class ReferenceRegistrationService:
                 "shot_ids": ",".join(item["shot_id"] for item in references),
                 "references": references,
             }
+            # 02. Rights were verified from the protected standing grant, not a user click.
+            actor = "authenticated-reference-api"
+            if delegation is not None:
+                scope["delegated_production"] = delegation
+                actor = delegation["actor"]
             grant = self.approvals.request_resource_in_transaction(
-                connection, approval_type=_TYPE, scope=scope, requested_by="authenticated-reference-api",
+                connection, approval_type=_TYPE, scope=scope, requested_by=actor,
                 expires_at=now + timedelta(seconds=request.expires_seconds), requested_at=now,
             )
+            if delegation is not None:
+                # 03. Resource registration and the delegated decision are atomic.
+                connection.execute(
+                    "UPDATE approvals SET status='Approved',resolved_by=?,resolved_at=?,decision_reason=? "
+                    "WHERE approval_id=? AND status='Pending' AND task_id IS NULL",
+                    (actor, now.isoformat(), "standing-local-production:reference-batch", grant.approval_id),
+                )
             row = connection.execute(
                 "SELECT * FROM approvals WHERE approval_id=?", (grant.approval_id,)
             ).fetchone()

@@ -57,6 +57,8 @@ internal static class ThreeShotAcceptanceGateTests
                 RecoveryTests.Assert(resumed is not null, "explicit restored ALLOW may resume same job");
             File.WriteAllText(path, "{\"schema_version\":\"1.0\",\"mode\":\"hold\"}");
             AssertHeld(path, JobId, Digest);
+            VerifyDelegatedWanMode(path);
+            VerifyDelegatedWanConfiguration(Path.Combine(root, "delegated-config.json"));
             VerifyLtxBatch(path);
             VerifyStoryBatchLifecycle(Path.Combine(root, "lifecycle-acceptance.json"));
             Console.WriteLine("P0_THREE_SHOT_GATE_FILE_HOLD_ALLOW_RESTART=PASS");
@@ -65,6 +67,160 @@ internal static class ThreeShotAcceptanceGateTests
         {
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
+    }
+
+    private static void VerifyDelegatedWanMode(string path)
+    {
+        // 01. Synthetic Core proof; real Windows file locks, no claim or GPU POST.
+        var proof = new ProductionDelegatedWanAdmissionRecord("delegated_wan_admission.v1",
+            JobId, Digest, "10000000-0000-4000-8000-000000000001", new string('c', 64));
+        var mode = "{\"schema_version\":\"1.0\",\"mode\":\"delegated_wan\"}";
+        File.WriteAllText(path, mode);
+        AssertHeld(path, JobId, Digest); // legacy calls cannot consume delegated authority
+        IDisposable Acquire(Func<CancellationToken, Task<ProductionDelegatedWanAdmissionRecord>> read) =>
+            P0ThreeShotAcceptanceGate.AcquireWanSubmissionPermitAtPathAsync(
+                JobId, Digest, path, read, CancellationToken.None).GetAwaiter().GetResult();
+        void Reject(Func<CancellationToken, Task<ProductionDelegatedWanAdmissionRecord>> read)
+        {
+            try
+            {
+                using var denied = Acquire(read);
+                throw new InvalidOperationException("standing mode unexpectedly allowed");
+            }
+            catch (ProductionWorkerException error) when (error.Code == "P0_THREE_SHOT_ACCEPTANCE_HELD") { }
+        }
+        using (var permit = Acquire(_ => Task.FromResult(proof)))
+        {
+            var blocked = false;
+            try { File.WriteAllText(path, "{\"schema_version\":\"1.0\",\"mode\":\"hold\"}"); }
+            catch (IOException) { blocked = true; }
+            catch (UnauthorizedAccessException) { blocked = true; }
+            RecoveryTests.Assert(blocked, "standing permit must pin the existing emergency-stop file");
+        }
+        Reject(_ => Task.FromResult(proof with { PlanDigest = new string('d', 64) }));
+        Reject(_ => Task.FromResult(proof with { ProductionJobId = Guid.NewGuid().ToString("D") }));
+        Reject(_ => Task.FromResult(proof with { ApprovalRequestDigest = "" }));
+        Reject(_ => Task.FromException<ProductionDelegatedWanAdmissionRecord>(
+            new InvalidDataException("revoked or disconnected")));
+        // 02. True HOLD and corrupt or missing armed policy still deny even a good proof.
+        File.WriteAllText(path, "{\"schema_version\":\"1.0\",\"mode\":\"hold\"}");
+        Reject(_ => Task.FromResult(proof));
+        File.WriteAllText(path, "{\"schema_version\":\"1.0\",\"mode\":\"delegated_wan\",\"extra\":true}");
+        Reject(_ => Task.FromResult(proof));
+        File.Delete(path);
+        Reject(_ => Task.FromResult(proof));
+        Console.WriteLine("DELEGATED_WAN_GATE=PASS; GPU_POST=0");
+    }
+
+    private static void VerifyDelegatedWanConfiguration(string path)
+    {
+        // 01. Real Windows file locks with synthetic Core authority and
+        //     isolated journal. No model, GPU, device credentials or network.
+        const string hold = "{\"schema_version\":\"1.0\",\"mode\":\"hold\"}";
+        var journal = new ProductionSubmissionJournal(Path.Combine(Path.GetDirectoryName(path)!, "delegated-config-journal"));
+        var proof = new ProductionDelegatedWanAdmissionRecord("delegated_wan_admission.v1",
+            JobId, Digest, "10000000-0000-4000-8000-000000000001", new string('c', 64));
+        var reads = 0;
+        void Enable(Func<CancellationToken, Task<ProductionDelegatedWanAdmissionRecord>> read) =>
+            P0ThreeShotAcceptanceGate.EnableDelegatedWanAtPathAsync(JobId, Digest, path, journal,
+                ct => { reads++; return read(ct); }, CancellationToken.None).GetAwaiter().GetResult();
+        void Reject(string code, Action action)
+        {
+            try { action(); throw new InvalidOperationException("configuration unexpectedly accepted"); }
+            catch (ProductionWorkerException error) when (error.Code == code) { }
+        }
+        Task<ProductionDelegatedWanAdmissionRecord> Good(CancellationToken _) => Task.FromResult(proof);
+        string Mode() => JsonElement.Parse(File.ReadAllText(path)).GetProperty("mode").GetString()!;
+
+        // 02. Missing marker, active exact-job permit and malformed policy
+        //     cannot be silently converted into standing authorization.
+        File.WriteAllText(path, hold);
+        Reject("DELEGATED_WAN_CONFIGURATION_INVALID", () => Enable(Good));
+        RecoveryTests.Assert(reads == 0 && !File.Exists(path + ".armed"), "configuration must not arm missing marker");
+        AssertHeld(path, JobId, Digest);
+        File.WriteAllText(path, Allow(JobId, Digest));
+        Reject("DELEGATED_WAN_CONFIGURATION_INVALID", () => Enable(Good));
+        RecoveryTests.Assert(Mode() == "allow" && reads == 0, "existing permit must stay unchanged");
+        File.WriteAllText(path, hold);
+        using (var busy = journal.AcquireGpu())
+            Reject("MEDIA_WORKER_BUSY", () => Enable(Good));
+        journal.Save(new ProductionSubmission(JobId, "fixture-task", Digest, Digest, "Prepared", null));
+        Reject("MEDIA_PENDING_RECONCILIATION", () => Enable(Good));
+        RecoveryTests.Assert(reads == 0 && Mode() == "hold", "busy/pending must not read admission or change policy");
+        journal.Save(new ProductionSubmission(JobId, "fixture-task", Digest, Digest, "Settled", null));
+
+        // 03. No valid live admission, no change; exact grant can configure
+        //     once. Repeated explicit invocation still requires fresh proof.
+        Reject("DELEGATED_WAN_ADMISSION_REQUIRED", () => Enable(_ => Task.FromResult(proof with { PlanDigest = new string('b', 64) })));
+        RecoveryTests.Assert(Mode() == "hold", "wrong plan must retain HOLD");
+        Enable(Good);
+        Enable(Good);
+        RecoveryTests.Assert(Mode() == "delegated_wan" && reads == 3, "enable and retry require live admission");
+        AssertHeld(path, JobId, Digest); // old permit path remains denied
+
+        // 04. Permission cannot be edited while a renderer holds the read
+        //     permit. After disposal explicit stop restores persistent HOLD.
+        using (var permit = P0ThreeShotAcceptanceGate.AcquireWanSubmissionPermitAtPathAsync(
+            JobId, Digest, path, Good, CancellationToken.None).GetAwaiter().GetResult())
+        {
+            var blocked = false;
+            try { P0ThreeShotAcceptanceGate.DisableDelegatedWanAtPath(path); }
+            catch (IOException) { blocked = true; }
+            RecoveryTests.Assert(blocked, "in-flight permit must prevent policy changes");
+        }
+        P0ThreeShotAcceptanceGate.DisableDelegatedWanAtPath(path);
+        P0ThreeShotAcceptanceGate.DisableDelegatedWanAtPath(path);
+        RecoveryTests.Assert(Mode() == "hold" && File.Exists(path + ".armed"), "stop must preserve durable HOLD");
+        // 05. Reproduce the upgrade HOLD with the same single durable reservation.
+        var recovery = new ProductionSubmission(JobId, Guid.NewGuid().ToString("D"), Digest,
+            new string('e', 64), "Prepared", null);
+        journal.Save(recovery with { Phase = "Submitting" });
+        Reject("MEDIA_PENDING_RECONCILIATION", () => Enable(Good));
+        journal.Save(recovery with { PlanDigest = new string('f', 64) });
+        Reject("MEDIA_PENDING_RECONCILIATION", () => Enable(Good));
+        journal.Save(recovery);
+        Reject("DELEGATED_WAN_ADMISSION_REQUIRED", () => Enable(_ =>
+            Task.FromResult(proof with { PlanDigest = new string('f', 64) })));
+        RecoveryTests.Assert(Mode() == "hold" && journal.Read(JobId, recovery.TaskId) == recovery,
+            "wrong live admission preserves upgrade HOLD and original reservation");
+        Enable(Good);
+        RecoveryTests.Assert(Mode() == "delegated_wan" && journal.Pending().Single() == recovery,
+            "explicit upgrade resume retains the exact Prepared barrier");
+        P0ThreeShotAcceptanceGate.DisableDelegatedWanAtPath(path);
+        RecoveryTests.Assert(Mode() == "hold" && journal.Pending().Single() == recovery,
+            "stop preserves the original reservation");
+        // 06. A legacy rejected request is reconciled only with exact paired logs.
+        var submitted = recovery with { Phase = "Submitting" };
+        journal.Save(submitted);
+        var now = DateTimeOffset.UtcNow;
+        const string image = "PicotooPet/references/example/worker.png";
+        var worker = $"{now:O}\tINFO\tP0_SHOT_METRIC job={submitted.JobId} task={submitted.TaskId} attempts_at_claim=1 known_prompt=False wall_ms=5 result=TRANSPORT_UNCERTAIN visual_quality=UNVERIFIED\n"
+            + $"{now:O}\tERROR\tP0 journal 恢复失败，禁止调度新 GPU 作业 | HttpRequestException: COMFY_HTTP_ERROR:400\n";
+        var server = "got prompt\nFailed to validate prompt for output 1\nInvalid image file: " + image
+            + "\nOutput will be ignored\ninvalid prompt: prompt_outputs_failed_validation";
+        Reject("MEDIA_REJECTION_RECONCILIATION_UNVERIFIED", () =>
+            DelegatedWanConfigurationCommand.RequireHistoricalRejection(submitted, image, now, worker, "empty history"));
+        Reject("MEDIA_REJECTION_RECONCILIATION_UNVERIFIED", () =>
+            DelegatedWanConfigurationCommand.RequireHistoricalRejection(submitted, image, now, worker.Replace("400", "500"), server));
+        var evidence = DelegatedWanConfigurationCommand.RequireHistoricalRejection(submitted, image, now, worker, server);
+        using (var gpu = journal.AcquireGpu())
+        {
+            var prepared = journal.RecordRejectedBeforeEnqueue(submitted, evidence, "local_operator_log_reconciliation_v1", gpu);
+            RecoveryTests.Assert(prepared.IsPreparedFor(JobId, recovery.TaskId, Digest)
+                && prepared.RejectionEvidenceSha256 == evidence, "audited rejection stays on same intent");
+            journal.Save(prepared with { Phase = "Submitting" });
+            Reject("MEDIA_REJECTION_RECONCILIATION_UNVERIFIED", () =>
+                journal.RecordRejectedBeforeEnqueue(prepared with { Phase = "Submitting" }, evidence,
+                    "local_operator_log_reconciliation_v1", gpu));
+            journal.Save(prepared);
+        }
+        Enable(Good);
+        RecoveryTests.Assert(journal.Pending().Single().RejectionEvidenceSha256 == evidence,
+            "configuration cannot erase rejection evidence");
+        P0ThreeShotAcceptanceGate.DisableDelegatedWanAtPath(path);
+        Console.WriteLine("DELEGATED_WAN_REJECTED_RECONCILIATION=PASS; GPU_POST=0");
+        Console.WriteLine("DELEGATED_WAN_PREPARED_UPGRADE=PASS; GPU_POST=0");
+        Console.WriteLine("DELEGATED_WAN_CONFIGURATION=PASS; GPU_POST=0");
     }
 
     private static void VerifyLtxBatch(string path)

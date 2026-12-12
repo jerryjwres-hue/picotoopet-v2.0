@@ -104,7 +104,11 @@ internal sealed class ProductionReferenceSnapshotStore
         if (extension is not (".png" or ".jpg" or ".jpeg" or ".webp"))
             throw new ProductionWorkerException("I2V_REFERENCE_FORMAT_INVALID");
         var category = reference.RightsScope == "research.keyframe.v1" ? "research/references" : "references";
-        return $"PicotooPet/{category}/{reference.Sha256}/worker-{ProductionSubmissionJournal.Hash(planDigest + "\n" + reference.ProductionTaskId)}{extension}";
+        // B may intentionally use equal bytes for distinct roles; bind its
+        // snapshot identity to the role without changing historical paths.
+        var identity = planDigest + "\n" + reference.ProductionTaskId;
+        if (reference.SourceReference == "external-waiting-draft") identity += "\n" + reference.AssetId;
+        return $"PicotooPet/{category}/{reference.Sha256}/worker-{ProductionSubmissionJournal.Hash(identity)}{extension}";
     }
 
     public void RequireInputRoot(string? inputRoot)

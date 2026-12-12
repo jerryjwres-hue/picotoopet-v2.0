@@ -158,6 +158,7 @@ public sealed class OwnerReviewViewModel : ObservableObject
     private bool _ownerConfirmed;
     private bool _staticPetStorySelected;
     private bool _dynamicPetStorySelected;
+    private bool _researchGuidanceSelected;
     private bool _busy;
 
     private readonly bool _livePinnedSsh;
@@ -192,6 +193,16 @@ public sealed class OwnerReviewViewModel : ObservableObject
     public string CredentialStatus { get; private set; } = string.Empty;
     public bool HasProposal => _draft is not null;
     public bool HasDynamicMotion => _draft?.HasDynamicMotion == true;
+    public bool HasResearchGuidance => _draft?.HasResearchGuidance == true;
+    public string ResearchGuidanceText =>
+        _draft?.Proposal.ResearchGuidance is JsonElement guidance && guidance.ValueKind == JsonValueKind.Object
+        ? "来源归属未核实；仅限本地创作建议，不是身份事实、动作许可或 GPU 授权。\n"
+            + string.Join("\n\n", guidance.GetProperty("rules").EnumerateArray().Select(rule =>
+                $"{rule.GetProperty("rule_id").GetString()} · {rule.GetProperty("category").GetString()}\n"
+                + $"{rule.GetProperty("guidance").GetString()}\n"
+                + $"声明的研究来源 SHA256：{rule.GetProperty("source_artifact_sha256").GetString()}"))
+            + $"\n\nCore 规则摘要：{_draft.ResearchGuidanceDigest}"
+        : string.Empty;
     public bool CanSelectStaticStory => HasProposal && !HasDynamicMotion;
     public string DynamicMotionText => _draft?.Proposal.DynamicMotionProposal is JsonElement motion
         && motion.ValueKind == JsonValueKind.Object
@@ -241,6 +252,20 @@ public sealed class OwnerReviewViewModel : ObservableObject
             if (value && !HasDynamicMotion) return;
             if (!SetProperty(ref _dynamicPetStorySelected, value)) return;
             if (_draft is not null) _draft.DynamicPetStorySelected = value;
+            PreviewSummary = string.Empty;
+            OwnerConfirmed = false;
+            CommitCommand.NotifyCanExecuteChanged();
+        }
+    }
+
+    public bool ResearchGuidanceSelected
+    {
+        get => _researchGuidanceSelected;
+        set
+        {
+            if (value && !HasResearchGuidance) return;
+            if (!SetProperty(ref _researchGuidanceSelected, value)) return;
+            if (_draft is not null) _draft.ResearchGuidanceSelected = value;
             PreviewSummary = string.Empty;
             OwnerConfirmed = false;
             CommitCommand.NotifyCanExecuteChanged();
@@ -375,11 +400,14 @@ public sealed class OwnerReviewViewModel : ObservableObject
         CommitSummary = string.Empty;
         ErrorText = string.Empty;
         OwnerConfirmed = false;
+        ResearchGuidanceSelected = false;
         StatusText = "已离开审核；未提交任何内容。";
         RaisePropertyChanged(nameof(HasProposal));
         RaisePropertyChanged(nameof(HasDynamicMotion));
         RaisePropertyChanged(nameof(CanSelectStaticStory));
         RaisePropertyChanged(nameof(DynamicMotionText));
+        RaisePropertyChanged(nameof(HasResearchGuidance));
+        RaisePropertyChanged(nameof(ResearchGuidanceText));
         return Task.CompletedTask;
     }
 
@@ -399,6 +427,8 @@ public sealed class OwnerReviewViewModel : ObservableObject
         _ownerConfirmed = false;
         _staticPetStorySelected = false;
         _dynamicPetStorySelected = false;
+        _researchGuidanceSelected = false;
+        RaisePropertyChanged(nameof(ResearchGuidanceSelected));
         RaisePropertyChanged(nameof(OwnerConfirmed));
         RaisePropertyChanged(nameof(StaticPetStorySelected));
         RaisePropertyChanged(nameof(DynamicPetStorySelected));
@@ -412,6 +442,8 @@ public sealed class OwnerReviewViewModel : ObservableObject
         RaisePropertyChanged(nameof(HasDynamicMotion));
         RaisePropertyChanged(nameof(CanSelectStaticStory));
         RaisePropertyChanged(nameof(DynamicMotionText));
+        RaisePropertyChanged(nameof(HasResearchGuidance));
+        RaisePropertyChanged(nameof(ResearchGuidanceText));
         PreviewCommand.NotifyCanExecuteChanged();
         CommitCommand.NotifyCanExecuteChanged();
     }
@@ -436,6 +468,7 @@ public sealed class OwnerReviewViewModel : ObservableObject
         + $"preview_digest={preview.PreviewDigest}\n"
         + $"故事策略：{preview.StoryPolicyOptIn ?? "未选择（保持原验收规则）"}\n"
         + (preview.ConfirmedMotionDigest is { } motion ? $"motion_digest={motion}\n" : string.Empty)
+        + (preview.ConfirmedGuidanceDigest is { } guidance ? $"research_guidance_digest={guidance}\n" : string.Empty)
         + "（以上摘要全部由 Core 计算，Windows 不生成替代摘要。）";
 
     private void ShowError(Exception error)
@@ -458,7 +491,10 @@ public sealed class OwnerReviewViewModel : ObservableObject
                     RaisePropertyChanged(nameof(HasDynamicMotion));
                     RaisePropertyChanged(nameof(CanSelectStaticStory));
                     RaisePropertyChanged(nameof(DynamicMotionText));
+                    RaisePropertyChanged(nameof(HasResearchGuidance));
+                    RaisePropertyChanged(nameof(ResearchGuidanceText));
                     PreviewCommand.NotifyCanExecuteChanged();
+                    ResearchGuidanceSelected = false;
                     StatusText = "数据已过期，必须重新加载提案才能再次预览或提交。";
                 }
                 break;

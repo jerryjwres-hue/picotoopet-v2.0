@@ -16,7 +16,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from picotoopet_core.creative.dynamic_pet_story import (
-    DynamicFeedingV1,
+    DynamicMotion,
     build_dynamic_motion_proposal,
 )
 from picotoopet_core.production.profile import frame_count_for_duration
@@ -72,7 +72,7 @@ class StoryPackV1(_Strict):
     story: StoryIntent
     shots: list[StoryShot] = Field(min_length=1, max_length=30)
     # Explicit opt-in; absent on legacy packs. Never infer movement from free text.
-    dynamic_motion: DynamicFeedingV1 | None = None
+    dynamic_motion: DynamicMotion | None = None
 
     @model_validator(mode="after")
     def check_dependencies(self) -> StoryPackV1:

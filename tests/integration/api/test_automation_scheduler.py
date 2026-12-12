@@ -64,7 +64,13 @@ def test_core_scheduler_materializes_and_advances_workflow_without_manual_reconc
         workflow_id = created.json()["workflow_id"]
         services = client.app.state.services
 
-        _eventually(lambda: services.database.scalar("SELECT COUNT(*) FROM tasks") == 1)
+        # 01. Task insertion can become visible before the workflow link is committed.
+        #     Wait for the actual linked step, not an unrelated count alone.
+        _eventually(lambda: any(
+            step.step_key == "one" and step.task_id is not None
+            for step in services.workflows.get_workflow(workflow_id).steps
+        ))
+        assert services.database.scalar("SELECT COUNT(*) FROM tasks") == 1
         workflow = services.workflows.get_workflow(workflow_id)
         first = next(step for step in workflow.steps if step.step_key == "one")
         assert first.task_id is not None
@@ -72,7 +78,12 @@ def test_core_scheduler_materializes_and_advances_workflow_without_manual_reconc
         services.queue.transition(first.task_id, TaskStatus.RUNNING, "scheduler-test-running")
         services.queue.transition(first.task_id, TaskStatus.COMPLETED, "scheduler-test-completed")
 
-        _eventually(lambda: services.database.scalar("SELECT COUNT(*) FROM tasks") == 2)
+        # 02. The second step must also have a durable link and Running state.
+        _eventually(lambda: any(
+            step.step_key == "two" and step.task_id is not None and step.status.value == "Running"
+            for step in services.workflows.get_workflow(workflow_id).steps
+        ))
+        assert services.database.scalar("SELECT COUNT(*) FROM tasks") == 2
         workflow = services.workflows.get_workflow(workflow_id)
         second = next(step for step in workflow.steps if step.step_key == "two")
         assert second.task_id is not None

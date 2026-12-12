@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using PicotooPet.Desktop.Core.Networking;
 using PicotooPet.Desktop.Core.Contracts;
 
@@ -56,6 +57,8 @@ public sealed partial class CreativeIntelligencePanelViewModel
     public void LoadMaotaiDinnerPilotDraft()
     {
         StoryPackJson = MaotaiDinnerPilotDraft;
+        // 显式载入指定宠物的示例，不代表已核实身份或批准任何动作。
+        StoryOwnerSubjectKey = "pet:maotai";
         StoryPackPreviewStatus = "茅台三镜头示例已载入；角色、场景和风格资产均未验证。点击只读检查，不会生成任务。";
     }
 
@@ -71,6 +74,7 @@ public sealed partial class CreativeIntelligencePanelViewModel
     private long _goalDraftRevision = -1;
     private string? _submittedGoalDigest;
     private bool _isStoryGoalBusy;
+    private string _storyOwnerSubjectKey = string.Empty;
     private string _storyGoalStatus = "先执行只读 StoryPack 检查，才可主动创建标准本地 Goal。";
 
     /// <summary>仅保留当前内存中粘贴的草稿；不上传历史、日志或本地缓存。</summary>
@@ -113,9 +117,36 @@ public sealed partial class CreativeIntelligencePanelViewModel
         !_isAssetImportBusy && !IsStoryPackPreviewBusy && !_isStoryGoalBusy
         && !string.IsNullOrWhiteSpace(StoryPackJson);
 
+    /// <summary>影视工作台共用同一个主体选择；不得从任意草稿名称推测身份。</summary>
+    public string StoryOwnerSubjectKey
+    {
+        get => _storyOwnerSubjectKey;
+        set
+        {
+            if (SetProperty(ref _storyOwnerSubjectKey, value ?? string.Empty))
+            {
+                RaisePropertyChanged(nameof(CanCreateStoryGoal));
+            }
+        }
+    }
+
+    public static bool IsValidStoryOwnerSubject(string? key) =>
+        key is not null && Regex.IsMatch(key.Trim(), @"\Apet:[a-z0-9][a-z0-9-]{1,63}\z",
+            RegexOptions.CultureInvariant);
+
+    // 旧三镜入口同样必须携带明确选择的主体键；Core 决定实际身份与审核权限。
+    public static HumanGoalCreateRequest CreateBoundStoryGoalRequest(string objective, string subjectKey)
+    {
+        if (!IsValidStoryOwnerSubject(subjectKey))
+            throw new ArgumentException("请先选择有效宠物身份键。", nameof(subjectKey));
+        return new HumanGoalCreateRequest("video.creative", objective, "standard", subjectKey.Trim());
+    }
+
     /// <summary>新路径复用现有 Human Goal；只有有效最新预览和显式用户点击才可提交。</summary>
     public bool CanCreateStoryGoal =>
         !_isAssetImportBusy && !IsStoryPackPreviewBusy && !_isStoryGoalBusy && _goalDraftObjective is not null
+        && StoryStyleIndex == 0 // B must use the guidance-aware scoped route.
+        && IsValidStoryOwnerSubject(StoryOwnerSubjectKey)
         && _goalDraftDigest is not null && _goalDraftRevision == Volatile.Read(ref _storyPackRevision)
         && !string.Equals(_submittedGoalDigest, _goalDraftDigest, StringComparison.Ordinal);
 
@@ -219,13 +250,14 @@ public sealed partial class CreativeIntelligencePanelViewModel
         var revision = Volatile.Read(ref _storyPackRevision);
         var objective = _goalDraftObjective!;
         var digest = _goalDraftDigest!;
+        var goalRequest = CreateBoundStoryGoalRequest(objective, StoryOwnerSubjectKey);
         _isStoryGoalBusy = true;
         RaisePropertyChanged(nameof(CanCreateStoryGoal));
         StoryGoalStatus = "正在向 Mac Core 提交现有 video.creative Goal；不会创建 GPU 任务……";
         try
         {
             var created = await RequireSession().CreateGoalAsync(
-                new HumanGoalCreateRequest("video.creative", objective, "standard"),
+                goalRequest,
                 "studio-storypack-goal-v1-" + digest,
                 cancellationToken);
             if (Volatile.Read(ref _storyPackRevision) == revision)
@@ -289,8 +321,8 @@ public sealed partial class CreativeIntelligencePanelViewModel
                     _goalDraftObjective = objective;
                     _goalDraftDigest = digest;
                     _goalDraftRevision = revision;
-                    StoryGoalStatus = "已核验：可主动创建现有 Mac 本地 video.creative Goal。"
-                        + " 这只是创意研究入口，资产、Owner、GPU 均未批准。";
+                    StoryGoalStatus = "已核验：选择真实宠物身份键后，可提交本地创意 Goal。"
+                        + " 动态故事请使用影视工作台的范围绑定入口；资产、Owner、GPU 均未批准。";
                     RaisePropertyChanged(nameof(CanCreateStoryGoal));
                 }
             }

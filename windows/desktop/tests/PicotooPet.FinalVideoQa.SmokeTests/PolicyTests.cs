@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using PicotooPet.Desktop.Services;
+using PicotooPet.Desktop.Core.Contracts;
+using PicotooPet.Desktop.Core.Production;
 
 namespace PicotooPet.FinalVideoQa.SmokeTests;
 
@@ -69,8 +71,59 @@ internal static class PolicyTests
             rough with { Video = rough.Video with { PacketCount = 287 } }));
         Reject("AUDIO_STREAM_INVALID", () => FinalVideoQaMediaProbe.ValidateLtxRoughCut(
             rough with { Audio = new(1, "aac", "LC", 48000, 1, "mono", 12_000_000), StreamCount = 2 }));
+        VerifyDelegatedWanLineage();
         Console.WriteLine("QA_BOUNDARIES=PASS");
     }
+    private static void VerifyDelegatedWanLineage()
+    {
+        // 01. Pure identity fixture: actual media/decode gates are unchanged.
+        var jobId = Guid.NewGuid().ToString("D");
+        var goalId = Guid.NewGuid().ToString("D");
+        var creativeJob = Guid.NewGuid().ToString("D");
+        var package = Guid.NewGuid().ToString("D");
+        var approval = Guid.NewGuid().ToString("D");
+        var digest = new string('a', 64);
+        var requestDigest = new string('b', 64);
+        var tasks = Enumerable.Range(1, 3).Select(i =>
+        {
+            var taskId = Guid.NewGuid().ToString("D");
+            var shot = "shot-" + i;
+            var sha = new string((char)('0' + i), 64);
+            var path = "PicotooPet/references/" + sha + "/frame.png";
+            var reference = new ProductionReferenceAssetV11Record("reference_asset.v1",
+                Guid.NewGuid().ToString("D"), goalId, creativeJob, package, jobId, taskId, shot,
+                digest, path, sha, 4096, "USER_SUPPLIED", digest,
+                "wan22.i2v.production.v1", approval, requestDigest);
+            return new ProductionTaskPlanRecord(taskId, shot, i, "IMAGE_TO_VIDEO", "Executable",
+                ComfyWorkflowTemplateValidator.I2VWorkflowId, "fixture", "fixed", i,
+                832, 480, 24, 97, 4000, path, reference);
+        }).ToArray();
+        var plan = new ProductionPlanRecord("1.1", "production.comfyui.v1", jobId, package,
+            digest, "goal-" + goalId, "video.landscape.v1", 12000, tasks);
+        var goal = new GoalVideoContinuationRecord(goalId, digest, digest, creativeJob,
+            package, digest, "creative_ready", jobId, "production_ready");
+        var job = new ProductionJobRecord(jobId, package, digest, plan.ProjectKey, plan.ProductionProfile,
+            digest, "production_ready", null, null, null, null,
+            "delegated-wan-v11-" + approval + "-" + requestDigest,
+            DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null);
+        void Check(bool expected, ProductionPlanRecord candidate, ProductionJobRecord identity)
+        {
+            if (FinalVideoQaLineageValidator.IsSupportedPlan(goal, identity, candidate) != expected)
+                throw new InvalidOperationException("delegated Wan QA lineage decision mismatch");
+        }
+        Check(true, plan, job);
+        Check(false, plan with { SchemaVersion = "1.2" }, job);
+        Check(false, plan with { Tasks = tasks.Take(1).ToArray() }, job);
+        Check(false, plan, job with { IdempotencyKey = "legacy" });
+        Check(false, plan with { Tasks = [tasks[0], tasks[1], tasks[2] with {
+            ReferenceAsset = tasks[2].ReferenceAsset! with { ApprovalId = Guid.NewGuid().ToString("D") }
+        }] }, job);
+        Check(false, plan with { Tasks = [tasks[0], tasks[1], tasks[2] with {
+            ReferenceAsset = tasks[2].ReferenceAsset! with { CreativeJobId = Guid.NewGuid().ToString("D") }
+        }] }, job);
+        Console.WriteLine("DELEGATED_WAN_QA_LINEAGE=PASS");
+    }
+
     private static void Reject(string error, Action action)
     {
         try { action(); throw new InvalidOperationException("Expected FINAL_QA_" + error); }

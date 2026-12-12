@@ -146,6 +146,62 @@ def stage_inputs(*, batch_dir: Path, runner: Path, stage: Path, comfy_input: Pat
         proof = json.loads(proof_raw, object_pairs_hook=bridge._json_pairs)
         if job["refs"] != [entry["relative_path"] for entry in proof["references"]]:
             raise ValueError("FLUX_DRAFT_REFERENCE_SCOPE_MISMATCH")
+        if "draft_guidance" in batch or batch.get("character_pilot") is True:
+            # The pinned runner consumes the jobs file, not a caller-edited
+            # candidate graph. Both must carry the same reviewed draft text.
+            graph_raw = bridge._read_regular(
+                _safe_path(folder / "flux_board_candidate_api_graph.json"),
+            )
+            graph = json.loads(graph_raw, object_pairs_hook=bridge._json_pairs)
+            prompt = job.get("prompt")
+            if (
+                not isinstance(prompt, str)
+                or bridge._sha(prompt.encode("utf-8")) != record.get("applied_prompt_sha256")
+                or bridge._sha(graph_raw) != record.get("api_graph_sha256")
+                or graph.get("4", {}).get("inputs", {}).get("text") != prompt
+            ):
+                raise ValueError("FLUX_DRAFT_GUIDANCE_PROMPT_MISMATCH")
+        if "style_pilot" in batch:
+            # 06a. The alternative graph and runner job must agree on the
+            #      pinned model and the explicitly chosen pilot strength.
+            strength = batch["style_pilot"]["lora_strength"]
+            if (
+                strength != bridge.STYLE_PILOT_STRENGTHS.get(batch["variant"])
+                or proof.get("style_pilot") is not True
+                or proof.get("lora_strength") != strength
+                or job.get("lora") != {"name": "maotai_lora_v2.safetensors", "strength": strength}
+                or graph.get("6", {}).get("inputs", {}).get("strength_model") != strength
+                or proof["references"][-1].get("role") != "style_reference"
+            ):
+                raise ValueError("FLUX_DRAFT_STYLE_PILOT_MISMATCH")
+        if batch.get("character_pilot") is True:
+            # 06b. A character-only draft has two named references and no
+            #      inherited production package, scene, or arbitrary prompt.
+            style_first = batch.get("style_first") is True
+            if (
+                batch.get("schema") != bridge.CHARACTER_BATCH_SCHEMA
+                or len(batch["shots"]) != 1
+                or proof.get("schema") != bridge.CHARACTER_HANDOFF_SCHEMA
+                or proof.get("character_request_sha256") != batch["character_request_sha256"]
+                or (proof.get("style_first") is True) != style_first
+                or [entry["role"] for entry in proof["references"]] != (
+                    ["style_reference"] if style_first else ["character_master", "style_reference"])
+                or job.get("prompt") != (bridge.STYLE_FIRST_PROMPT if style_first else bridge.CHARACTER_PROMPT)
+                or job.get("seeds") != [bridge.CHARACTER_SEED]
+                or (style_first and (
+                    "lora" in job
+                    or proof.get("character_master_sha256") is not None
+                    or proof.get("lora_v2_sha256") is not None
+                    or proof["references"][0]["sha256"] != bridge.STYLE_FIRST_REFERENCE_SHA256
+                    or any("lora" in str(node.get("class_type", "")).lower() for node in graph.values())
+                    or graph.get("24", {}).get("inputs", {}).get("model") != ["1", 0]
+                ))
+                or (not style_first and (
+                    job.get("lora") != {"name": "maotai_lora_v2.safetensors", "strength": bridge.CHARACTER_STRENGTH}
+                    or graph.get("6", {}).get("inputs", {}).get("strength_model") != bridge.CHARACTER_STRENGTH
+                ))
+            ):
+                raise ValueError("FLUX_DRAFT_CHARACTER_SCOPE_MISMATCH")
         for entry in proof["references"]:
             relative = entry["relative_path"]
             original = _safe_path(bridge._resolve_ref(runner.parent, relative))
@@ -175,9 +231,64 @@ def stage_inputs(*, batch_dir: Path, runner: Path, stage: Path, comfy_input: Pat
     return batch
 
 
+def collect_character_batch(batch_dir: Path, output_root: Path, batch: dict) -> dict:
+    """Reuse exact embedded-PNG graph checks, never the E01 approval schema."""
+    from collect_local_keyframe_outputs import verified_output, _without_exact_load_image_input_hashes
+    from comfy_png_embedded_evidence import recover_embedded_png
+
+    # 01. Caller has rebuilt and staged the exact approved preview.
+    #     Recheck on-disk graph, handoff, output geometry and embedded bytes.
+    record = batch["shots"][0]
+    folder = batch_dir / record["relative_directory"]
+    graph_raw = bridge._read_regular(_safe_path(folder / "flux_board_candidate_api_graph.json"))
+    proof_raw = bridge._read_regular(_safe_path(folder / "flux_board_handoff_manifest.json"))
+    if (bridge._sha(graph_raw) != record["api_graph_sha256"]
+        or bridge._sha(proof_raw) != record["handoff_manifest_sha256"]):
+        raise ValueError("FLUX_DRAFT_CHARACTER_PROOF_CHANGED")
+    proof = json.loads(proof_raw, object_pairs_hook=bridge._json_pairs)
+    filename = record["runner_output_filename"]
+    path, data, dimensions = verified_output(output_root, "", filename)
+    embedded, evidence = recover_embedded_png(data, filename)
+    refs = {"PTV2_" + Path(item["relative_path"]).name: item["sha256"]
+            for item in proof["references"]}
+    embedded = _without_exact_load_image_input_hashes(embedded, refs)
+    sha = bridge._sha(data)
+    if (dimensions != (832, 480) or bridge._sha(embedded) != record["graph_canonical_sha256"]
+        or evidence["source_image_sha256"] != sha):
+        raise ValueError("FLUX_DRAFT_CHARACTER_EMBEDDED_GRAPH_MISMATCH")
+    return {
+        "schema": "picotoo.flux-character-master-result.v1",
+        **({"style_first": True} if batch.get("style_first") is True else {}),
+        "character_request_sha256": batch["character_request_sha256"],
+        "batch_manifest_sha256": _hash(batch_dir / "batch_manifest.json"),
+        "output_relative_path": (Path(batch["runner_output_directory"]) / path).as_posix(),
+        "sha256": sha, "bytes": len(data), "width": 832, "height": 480,
+        "graph_canonical_sha256": record["graph_canonical_sha256"],
+        "embedded_prompt_graph_verified": True,
+        "visual_review": "UNREVIEWED", "owner_approved": False,
+        "production_authorized": False, "reference_approved": False,
+    }
+
+
 def execute(args: argparse.Namespace) -> Path:
     if sys.platform != "win32":
         raise ValueError("FLUX_DRAFT_WINDOWS_REQUIRED")
+    # 01. An explicit CPU-preview hash is mandatory for pilot execution.
+    style_pilot = getattr(args, "style_pilot", False)
+    expected_pilot = getattr(args, "pilot_batch_sha256", None)
+    character_request = getattr(args, "character_request", None)
+    if character_request is not None:
+        if (style_pilot or args.package is not None or args.package_sha256 is not None
+            or args.reference_map is not None or args.reference_catalog is not None
+            or args.shot is not None or args.variant != 0):
+            raise ValueError("FLUX_DRAFT_CHARACTER_SCOPE_MISMATCH")
+        bridge._validate_sha(expected_pilot)
+    elif style_pilot:
+        if args.reference_map is None:
+            raise ValueError("FLUX_DRAFT_STYLE_PILOT_MAP_REQUIRED")
+        bridge._validate_sha(expected_pilot)
+    elif expected_pilot is not None:
+        raise ValueError("FLUX_DRAFT_STYLE_PILOT_SCOPE_INVALID")
     # 07. Explicit standalone creative draft, only while the existing
     #     acceptance gate is HOLD. Never modify the gate or a Core job.
     local = os.environ.get("LOCALAPPDATA")
@@ -222,23 +333,31 @@ def execute(args: argparse.Namespace) -> Path:
             batch_dir = stage / "prepared"
             # 08. Regenerate from the exact frozen ZIP and existing builder.
             #     This is not a generic arbitrary-graph execution endpoint.
-            if args.reference_catalog is not None:
-                # 08a. Resolve an exact reusable scene/subject binding from
-                #      the frozen package; missing bindings stop before GPU.
-                bindings = bridge.resolve_reusable_bindings(
-                    _safe_path(args.package), args.package_sha256,
-                    _safe_path(args.reference_catalog), args.shot,
+            if character_request is not None:
+                bridge.prepare_character_batch(
+                    request_file=_safe_path(character_request),
+                    runner_file=_safe_path(args.runner), lora_file=lora, output_dir=batch_dir,
                 )
-                binding_file = stage / "resolved-reference-map.json"
-                _write_new(binding_file, json.dumps(bindings, ensure_ascii=False,
-                                                     sort_keys=True).encode("utf-8"))
             else:
-                binding_file = _safe_path(args.reference_map)
-            bridge.prepare_package_batch(
-                package_file=_safe_path(args.package), package_sha=args.package_sha256,
-                bindings_file=binding_file, runner_file=_safe_path(args.runner),
-                lora_file=lora, output_dir=batch_dir, variant=args.variant, selected_shot=args.shot,
-            )
+                if args.reference_catalog is not None:
+                    # 08a. Resolve the exact reusable scene/subject binding.
+                    bindings = bridge.resolve_reusable_bindings(
+                        _safe_path(args.package), args.package_sha256,
+                        _safe_path(args.reference_catalog), args.shot,
+                    )
+                    binding_file = stage / "resolved-reference-map.json"
+                    _write_new(binding_file, json.dumps(bindings, ensure_ascii=False,
+                                                         sort_keys=True).encode("utf-8"))
+                else:
+                    binding_file = _safe_path(args.reference_map)
+                bridge.prepare_package_batch(
+                    package_file=_safe_path(args.package), package_sha=args.package_sha256,
+                    bindings_file=binding_file, runner_file=_safe_path(args.runner),
+                    lora_file=lora, output_dir=batch_dir, variant=args.variant, selected_shot=args.shot,
+                    style_pilot=style_pilot,
+                )
+            if (style_pilot or character_request is not None) and _hash(batch_dir / "batch_manifest.json") != expected_pilot:
+                raise ValueError("FLUX_DRAFT_STYLE_PILOT_PREVIEW_CHANGED")
             batch = stage_inputs(batch_dir=batch_dir, runner=args.runner, stage=stage,
                                  comfy_input=comfy_input)
             # 09. Durable marker before starting any GPU process. On timeout,
@@ -246,8 +365,10 @@ def execute(args: argparse.Namespace) -> Path:
             _write_new(marker, json.dumps({
                 "schema": "picotoo.flux-draft-in-progress.v1",
                 "batch_sha256": _hash(batch_dir / "batch_manifest.json"),
-                "creative_package_sha256": args.package_sha256,
-                "variant": args.variant,
+                **({"character_request_sha256": batch["character_request_sha256"]}
+                   if character_request is not None else {
+                       "creative_package_sha256": args.package_sha256, "variant": args.variant,
+                   }),
             }, sort_keys=True).encode())
             # Keep the original verified runner and its fixed private Comfy
             # startup. It receives only the newly staged, hash-bound jobs file.
@@ -263,6 +384,12 @@ def execute(args: argparse.Namespace) -> Path:
             # 10. The legacy runner can exit zero after a failed individual
             #     shot; exact embedded-graph collection must pass ALL shots.
             out = stage / batch["runner_output_directory"]
+            if character_request is not None:
+                receipt = collect_character_batch(batch_dir, _safe_path(out), batch)
+                report = stage / "character-master-result.json"
+                _write_new(report, json.dumps(receipt, ensure_ascii=False, sort_keys=True).encode())
+                marker.unlink()
+                return report
             candidates = collect_flux_batch(batch_dir, None, _safe_path(out))
             # Keep a common root across multiple variants: select run_dir.parent
             # once in the existing desktop candidate preview.
@@ -270,7 +397,9 @@ def execute(args: argparse.Namespace) -> Path:
             for shot in candidates["shots"]:
                 for candidate in shot["candidates"]:
                     candidate["output_relative_path"] = prefix + "/" + candidate["output_relative_path"]
-            report = stage / "keyframe-candidates.json"
+            # 10a. Experimental pixels must never appear in the existing
+            #      frozen E01 candidate-approval entry automatically.
+            report = stage / ("style-pilot-result.json" if style_pilot else "keyframe-candidates.json")
             _write_new(report, json.dumps(candidates, ensure_ascii=False, sort_keys=True).encode())
             marker.unlink()
             return report
@@ -278,9 +407,11 @@ def execute(args: argparse.Namespace) -> Path:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--package", type=Path, required=True)
-    parser.add_argument("--package-sha256", required=True)
-    bindings = parser.add_mutually_exclusive_group(required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--package", type=Path)
+    source.add_argument("--character-request", type=Path)
+    parser.add_argument("--package-sha256")
+    bindings = parser.add_mutually_exclusive_group()
     bindings.add_argument("--reference-map", type=Path)
     bindings.add_argument("--reference-catalog", type=Path)
     parser.add_argument("--runner", type=Path, required=True)
@@ -288,8 +419,14 @@ def main() -> int:
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--variant", type=int, default=0)
     parser.add_argument("--shot")
+    parser.add_argument("--style-pilot", action="store_true")
+    parser.add_argument("--pilot-batch-sha256")
     parser.add_argument("--execute", action="store_true", help="explicit local GPU draft consent")
     args = parser.parse_args()
+    if args.package is not None and (
+        args.package_sha256 is None or (args.reference_map is None and args.reference_catalog is None)
+    ):
+        parser.error("--package requires --package-sha256 and one reference binding")
     if not args.execute:
         parser.error("--execute is required; use prepare_existing_flux_board_shot.py for CPU-only preparation")
     report = execute(args)

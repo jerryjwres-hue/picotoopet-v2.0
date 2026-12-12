@@ -335,7 +335,9 @@ def collect_flux_batch(batch_dir: Path, listing: dict | None, output_root: Path)
     inference, GPU POST, asset registration or silent source approval.
     """
     # 01. Read the actual batch, individual handoff and graph bytes.
-    from prepare_existing_flux_board_shot import RUNNER_SHA256, LORA_V2_SHA256, CORE_DRAFT_PROFILES
+    from prepare_existing_flux_board_shot import (
+        RUNNER_SHA256, LORA_V2_SHA256, CORE_DRAFT_PROFILES, STYLE_PILOT_STRENGTHS,
+    )
 
     root = batch_dir.absolute()
     def read_file(relative: Path) -> bytes:
@@ -368,6 +370,20 @@ def collect_flux_batch(batch_dir: Path, listing: dict | None, output_root: Path)
         or not isinstance(shots, list) or len(shots) != (3 if selected is None else 1)
         or (listing is not None and (not isinstance(listing, dict) or len(listing) > MAX_HISTORY_ITEMS))):
         raise ValueError("FLUX_CANDIDATE_BATCH_INVALID")
+    pilot = batch.get("style_pilot")
+    if "style_pilot" in batch and (
+        not isinstance(pilot, dict) or pilot.get("schema") != "picotoo.flux-style-pilot.v1"
+        or pilot.get("profile") != "SHORTFORM_ORIGINAL_PILOT"
+        or variant not in STYLE_PILOT_STRENGTHS or selected is None or shots[0]["order"] != 1
+        or pilot.get("lora_strength") != STYLE_PILOT_STRENGTHS[variant]
+        or pilot.get("production_authorized") is not False
+        or pilot.get("target_attribution_verified") is not False
+    ):
+        raise ValueError("FLUX_CANDIDATE_STYLE_PILOT_INVALID")
+    # 01b. The existing desktop importer accepts the ordinary candidate
+    #      schema, not these research-only visual samples.
+    result_schema = ("picotoo.flux-style-pilot-result.v1" if pilot
+                     else "picotoo.local-keyframe-output-candidates.v1")
     package_sha = require_digest(batch["creative_package_sha256"])
     kit = require_digest(batch["keyframe_kit_digest"])
     prompt_identity(batch["creative_package_id"])
@@ -411,6 +427,12 @@ def collect_flux_batch(batch_dir: Path, listing: dict | None, output_root: Path)
             or handoff.get("production_authorized") is not False
             or handoff.get("owner_approved") is not False or handoff.get("gpu_post") != 0):
             raise ValueError("FLUX_CANDIDATE_HANDOFF_MISMATCH")
+        if pilot and (
+            handoff.get("style_pilot") is not True
+            or handoff.get("lora_strength") != pilot["lora_strength"]
+            or graph.get("6", {}).get("inputs", {}).get("strength_model") != pilot["lora_strength"]
+        ):
+            raise ValueError("FLUX_CANDIDATE_STYLE_PILOT_INVALID")
         references = handoff.get("references")
         if (not isinstance(references, list) or not references
             or any(not isinstance(item, dict) or not isinstance(item.get("relative_path"), str)
@@ -461,7 +483,8 @@ def collect_flux_batch(batch_dir: Path, listing: dict | None, output_root: Path)
                              "image_container_crc_verified": True, "embedded_prompt_graph_verified": True,
                              "pixels_decoded": False, "visual_review": "UNREVIEWED"}]})
         return {
-            "schema": "picotoo.local-keyframe-output-candidates.v1",
+            "schema": result_schema,
+            **({"style_pilot": pilot} if pilot else {}),
             "renderer": draft_profile, "source_output_profile": source_profile,
             "creative_package_id": batch["creative_package_id"], "creative_package_sha256": package_sha,
             "keyframe_kit_digest": kit, "batch_manifest_sha256": file_sha(raw),
@@ -512,7 +535,8 @@ def collect_flux_batch(batch_dir: Path, listing: dict | None, output_root: Path)
         rows.append({"shot_id": shot["shot_id"], "order": shot["order"], "prompt_id": prompt_id,
                      "prepared_graph_sha256": digest, "candidates": candidates, "selected_reference": None})
     return {
-        "schema": "picotoo.local-keyframe-output-candidates.v1",
+        "schema": result_schema,
+        **({"style_pilot": pilot} if pilot else {}),
         "renderer": draft_profile, "source_output_profile": source_profile,
         "creative_package_id": batch["creative_package_id"],
         "creative_package_sha256": package_sha, "keyframe_kit_digest": kit,

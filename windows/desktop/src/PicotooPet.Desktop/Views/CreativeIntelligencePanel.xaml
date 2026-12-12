@@ -39,6 +39,11 @@
                   Click="StoryPackPreview_Click" />
           <TextBlock x:Name="StoryPackPreviewSummary" Margin="0,7,0,0" FontWeight="SemiBold"
                      Text="{Binding StoryPackPreviewStatus, Mode=OneWay}" TextWrapping="Wrap" />
+          <!-- 与影视工作台已有宠物身份键共用同一选择，不从草稿标题推断主体。 -->
+          <TextBlock Text="宠物身份键（与已登记声明一致，如 pet:maotai）" Margin="0,7,0,0"/>
+          <TextBox Text="{Binding StoryOwnerSubjectKey, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                   MaxLength="68" Width="240" HorizontalAlignment="Left"
+                   AutomationProperties.AutomationId="StoryGoalOwnerSubjectKey"/>
           <!-- 只创建现有 Mac Core video.creative Goal；明确二次点击，绝不等同于 Production 批准。 -->
           <Button x:Name="CreateStoryGoalButton"
                   Content="下一步 · 创建本地视频创意 Goal（需确认）"

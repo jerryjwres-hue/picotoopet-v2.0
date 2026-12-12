@@ -23,6 +23,7 @@ internal static class Program
             ("identity ignores roots and timestamps", IdentityIgnoresRootsAndTimestampsAsync),
             ("identity changes with meaningful inputs", IdentityChangesWithMeaningfulInputsAsync),
             ("no postproduction returns C004 fallback", NoPostProductionReturnsFallbackAsync),
+            ("legacy C004 UTF-8 BOM is parsed without altering bytes", LegacyC004BomAsync),
         };
 
         foreach (var test in tests)
@@ -32,6 +33,31 @@ internal static class Program
         }
         Console.WriteLine("POSTPRODUCTION_MASTER_SMOKE=PASS");
         return 0;
+    }
+
+    private static async Task LegacyC004BomAsync()
+    {
+        using var fixture = await Fixture.CreateAsync(false, false);
+        var path = fixture.Input.C004.ManifestPath;
+        var plain = await File.ReadAllBytesAsync(path);
+        var bom = Encoding.UTF8.GetPreamble();
+        var original = bom.Concat(plain).ToArray();
+        await File.WriteAllBytesAsync(path, original);
+        var result = await fixture.Service.ComposeAsync(fixture.Input);
+        Assert(!result.Required && result.C004Fallback == fixture.Input.C004);
+        Assert((await File.ReadAllBytesAsync(path)).SequenceEqual(original));
+        Assert(fixture.Composer.Calls == 0);
+
+        // 01. Compatibility must not accept a second BOM or an invalid schema.
+        await File.WriteAllBytesAsync(path, bom.Concat(original).ToArray());
+        await ThrowsAsync(MasterCompositionException.VisualInvalid,
+            () => fixture.Service.ComposeAsync(fixture.Input));
+        var invalid = JsonNode.Parse(plain)!.AsObject();
+        invalid["unexpected"] = true;
+        await File.WriteAllBytesAsync(path, bom.Concat(Encoding.UTF8.GetBytes(invalid.ToJsonString())).ToArray());
+        await ThrowsAsync(MasterCompositionException.VisualInvalid,
+            () => fixture.Service.ComposeAsync(fixture.Input));
+        Console.WriteLine("C009_LEGACY_BOM_STRICT=PASS; ORIGINAL_BYTES_PRESERVED=YES");
     }
 
     private static async Task FirstComposeAndExactRestartAsync()

@@ -134,7 +134,7 @@ internal static class RealPythonCoreInteropTests
                 Console.WriteLine("REAL_CORE_REVOKED_BETWEEN_CHALLENGE_AND_SIGNING=DENIED");
                 return;
             }
-            if (mode is not ("run" or "pilot")) throw new InvalidOperationException("UNKNOWN_CI_ONLY_MODE");
+            if (mode is not ("run" or "pilot" or "pilot-prepare" or "pilot-recover")) throw new InvalidOperationException("UNKNOWN_CI_ONLY_MODE");
 
             var input = Path.Combine(root, "windows-input");
             var tokenStore = new CredentialManagerTokenStore("PicotooPet.CI.RealCore/" + Guid.NewGuid().ToString("N"));
@@ -168,7 +168,9 @@ internal static class RealPythonCoreInteropTests
                 var reference = plan.Tasks[0].ReferenceAsset!;
                 var original = Path.Combine(input, reference.InputRelativePath.Replace('/', Path.DirectorySeparatorChar));
                 Directory.CreateDirectory(Path.GetDirectoryName(original)!);
-                File.WriteAllBytes(original, Png);
+                if (mode == "pilot-recover" || mode == "pilot-prepare")
+                    Check(File.ReadAllBytes(original).SequenceEqual(Png), "RECOVERY_REUSES_EXISTING_SOURCE");
+                else File.WriteAllBytes(original, Png);
                 Check(SHA256.HashData(Png).SequenceEqual(Convert.FromHexString(reference.Sha256))
                     && Png.Length == reference.Bytes, "REAL_CORE_APPROVAL_MATCHES_DISK_BYTES");
                 var journal = new ProductionSubmissionJournal(Path.Combine(root, "windows-journal"));
@@ -179,7 +181,25 @@ internal static class RealPythonCoreInteropTests
                     comfySentinel.Start();
                     Console.WriteLine("REAL_WINDOWS_PHASE=WORKER_CLIENT_START");
                     using var client = session.CreateWorkerChallengePreflightClient();
-                    if (mode == "pilot")
+                    if (mode == "pilot-prepare")
+                    {
+                        Check(Environment.GetEnvironmentVariable("P0_OPERATOR_TRUSTED_PILOT_CI_ONLY") == "1", "B_FIXTURE_EXPLICIT_POLICY");
+                        using var gpu = journal.AcquireGpu();
+                        using var old = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(root, "pilot-lease-ci-only.json")));
+                        var task = plan.Tasks[0];
+                        var marker = new ProductionSubmission(job, task.ProductionTaskId, digest,
+                            new string('e', 64), "Prepared", null);
+                        journal.Save(marker);
+                        var reserved = await session.MarkProductionAttemptAsync(job, task.ProductionTaskId,
+                            new ProductionTaskAttemptRequest(Executor, old.RootElement.GetProperty("lease_token").GetString()!, null),
+                            CancellationToken.None);
+                        Check(reserved.TaskPlan == task && reserved.AttemptCount == 1 && reserved.Status == "Running"
+                            && reserved.ComfyPromptId is null, "REAL_V11_RESERVATION_WIRE_IDENTITY");
+                        Check(journal.Pending().Single() == marker && !comfySentinel.Pending(), "PREPARED_BEFORE_POST");
+                        Console.WriteLine("REAL_B_PREPARED_RESERVATION=PASS; GPU_POST=0");
+                        return;
+                    }
+                    if (mode is "pilot" or "pilot-recover")
                     {
                         Check(Environment.GetEnvironmentVariable("P0_OPERATOR_TRUSTED_PILOT_CI_ONLY") == "1", "B_FIXTURE_EXPLICIT_POLICY");
                         var snapshots = new List<DurableReferenceSnapshot>();
@@ -196,6 +216,27 @@ internal static class RealPythonCoreInteropTests
                                 CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(40));
                             Check(admitted.ProductionJobId == job && admitted.Plan.SchemaVersion == "1.1"
                                 && admitted.ExecutorId == Executor && !string.IsNullOrWhiteSpace(admitted.LeaseToken), "B_REAL_CLAIM_RESPONSE");
+                            if (mode == "pilot-recover")
+                            {
+                                // 01. Reopened process, actual expired Core lease and the same protected snapshot.
+                                var marker = journal.Pending().Single();
+                                var task = plan.Tasks[0];
+                                Check(admitted.Tasks.Single().TaskPlan == task && admitted.Tasks.Single().AttemptCount == 1
+                                    && admitted.Tasks.Single().Status == "Running" && admitted.Tasks.Single().ComfyPromptId is null,
+                                    "RECOVERY_RETURNS_SAME_ATTEMPT");
+                                for (var i = 0; i < 2; i++)
+                                {
+                                    var reserved = await session.MarkProductionAttemptAsync(job, task.ProductionTaskId,
+                                        new ProductionTaskAttemptRequest(Executor, admitted.LeaseToken, null), CancellationToken.None);
+                                    Check(reserved.TaskPlan == task && reserved.AttemptCount == 1
+                                        && reserved.ComfyPromptId is null, "RECOVERY_RESERVATION_REPLAY");
+                                }
+                                Check(journal.Pending().Single() == marker && !comfySentinel.Pending(), "RECOVERY_NO_POST_NO_JOURNAL_RESET");
+                                Console.WriteLine("REAL_B_PREPARED_RECOVERY_HTTP=PASS; ATTEMPT=1; GPU_POST=0");
+                                File.WriteAllText(Path.Combine(root, "pilot-lease-ci-only.json"), JsonSerializer.Serialize(new {
+                                    lease_token = admitted.LeaseToken, task_id = task.ProductionTaskId }));
+                                return;
+                            }
                             File.WriteAllText(Path.Combine(root, "pilot-lease-ci-only.json"), JsonSerializer.Serialize(new {
                                 lease_token = admitted.LeaseToken, task_id = plan.Tasks[0].ProductionTaskId }));
                             var wire = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "windows-witness-public.json")));

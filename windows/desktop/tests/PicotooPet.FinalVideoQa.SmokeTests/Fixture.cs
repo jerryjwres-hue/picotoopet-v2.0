@@ -74,13 +74,15 @@ internal sealed class Fixture : IDisposable
         else await File.WriteAllBytesAsync(finalPath, Encoding.ASCII.GetBytes("c004-video"));
         var finalSha = await ShaFileAsync(finalPath);
         var finalManifestPath = Path.Combine(finals, $"final-{jobHash[..32]}.final-video.json");
-        await WriteJsonAsync(finalManifestPath, new
+        // 01. Reproduce the historical C004 writer on the actual real-media
+        //     C009/C011 path; keep no-BOM fixtures in other contract cases.
+        await File.WriteAllTextAsync(finalManifestPath, JsonSerializer.Serialize(new
         {
             schema_version = "1.0", production_job_id = job, production_package_id = package,
             production_package_digest = packageDigest, source_output_sha256 = new[] { Sha("source") },
             final_file_name = finalName, final_sha256 = finalSha,
             final_bytes = new FileInfo(finalPath).Length, created_at = DateTimeOffset.UtcNow,
-        });
+        }), real || narrationRequired ? Encoding.UTF8 : new UTF8Encoding(false));
         var c004 = new FinalVideoArtifact(job, package, packageDigest, finalPath, finalManifestPath,
             finalSha, new FileInfo(finalPath).Length, false);
 

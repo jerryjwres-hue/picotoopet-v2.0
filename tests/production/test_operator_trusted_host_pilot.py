@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 
 from picotoopet_core.api.errors import install_error_handlers
 from picotoopet_core.api.routes import production
+from picotoopet_core.production.operator_trusted_host import prepared_journal_digest
 from picotoopet_core.production.versioned_plan import WorkerWitnessV11
 from picotoopet_core.production.versioned_plan import ProductionJobCreateV11Request
 from picotoopet_core.security.auth import require_auth
@@ -223,6 +224,81 @@ def test_mutation_guards_and_actual_writes_share_immediate_transaction(pilot, mo
         assert client.post(f"{p.task_root}/attempt", json={**lease, "comfy_prompt_id": "fake-prompt"}).status_code == 200
         assert client.post(f"{p.task_root}/failure", json={**lease, "comfy_prompt_id": "fake-prompt", "failure_code": "FIXTURE_FAILURE"}).status_code == 200
     assert len(checks) >= 4
+
+
+def test_http_v11_reservation_and_binding_preserve_full_frozen_task(pilot):
+    # 01. Real FastAPI serialization, not repository-only or mocked HTTP.
+    p = pilot
+    with TestClient(p.app) as client:
+        lease = admit(client, p)
+        for prompt in (None, None, "fake-prompt"):
+            response = client.post(f"{p.task_root}/attempt", json={**lease, "comfy_prompt_id": prompt})
+            assert response.status_code == 200, response.text
+            assert response.json()["task_plan"] == p.task.model_dump(mode="json")
+            assert response.json()["attempt_count"] == 1
+        response = client.post(f"{p.task_root}/result", json=result(p, lease))
+        assert response.status_code == 200, response.text
+        assert response.json()["task_plan"] == p.task.model_dump(mode="json")
+
+
+@pytest.mark.parametrize("reserved", [False, True])
+def test_signed_prepared_recovery_reuses_same_first_attempt(pilot, reserved):
+    p = pilot
+    with TestClient(p.app) as client:
+        original = signed(p.paired)
+        response = claim(client, p, original)
+        assert response.status_code == 200, response.text
+        lease = {"executor_id": original.executor_id, "lease_token": response.json()["lease_token"]}
+        if reserved:
+            assert client.post(f"{p.task_root}/attempt", json={**lease, "comfy_prompt_id": None}).status_code == 200
+        p.db.execute("UPDATE production_jobs SET lease_expires_at=?",
+                     ((datetime.now(UTC) - timedelta(seconds=1)).isoformat(),))
+        previous = facts(p)
+        request = {"worker_key_id": original.worker_key_id, "executor_id": original.executor_id,
+                   "plan_digest": original.plan_digest}
+        response = client.post(f"{p.root}/worker-challenge", json={**request, "prepared_recovery": True})
+        assert response.status_code == 200, response.text
+        nonce = response.json()["nonce"]
+        ref = next(item for item in original.references if item.production_task_id == p.task.production_task_id)
+        digest = prepared_journal_digest(p.job.production_job_id, p.task.production_task_id,
+                                         p.job.plan_digest, ref.graph_digest)
+        # 02. A valid signature with the wrong journal cannot consume the nonce.
+        wrong = signed(p.paired, nonce=nonce, journal_state="PREPARED_NO_POST",
+                       journal_generation=1, journal_digest="0" * 64)
+        assert claim(client, p, wrong).status_code == 409
+        assert facts(p) == previous
+        proof = signed(p.paired, nonce=nonce, journal_state="PREPARED_NO_POST",
+                       journal_generation=1, journal_digest=digest)
+        recovered = claim(client, p, proof)
+        assert recovered.status_code == 200, recovered.text
+        assert facts(p)[2] == previous[2]  # same attempt row, no reset or replacement
+        assert recovered.json()["lease_token"] != lease["lease_token"]
+        assert claim(client, p, proof).status_code == 409
+        assert client.post(f"{p.task_root}/attempt", json={**lease, "comfy_prompt_id": None}).status_code == 409
+        new_lease = {"executor_id": original.executor_id, "lease_token": recovered.json()["lease_token"]}
+        for _ in range(2):
+            again = client.post(f"{p.task_root}/attempt", json={**new_lease, "comfy_prompt_id": None})
+            assert again.status_code == 200, again.text
+            assert again.json()["attempt_count"] == 1
+            assert again.json()["task_plan"] == p.task.model_dump(mode="json")
+        assert p.db.scalar("SELECT COUNT(*) FROM production_attempts") == 1
+
+
+def test_prepared_recovery_never_admits_bound_prompt(pilot):
+    p = pilot
+    with TestClient(p.app) as client:
+        lease = admit(client, p)
+        assert client.post(f"{p.task_root}/attempt", json={**lease, "comfy_prompt_id": None}).status_code == 200
+        assert client.post(f"{p.task_root}/attempt", json={**lease, "comfy_prompt_id": "already-posted"}).status_code == 200
+        p.db.execute("UPDATE production_jobs SET lease_expires_at=?",
+                     ((datetime.now(UTC) - timedelta(seconds=1)).isoformat(),))
+        previous = facts(p)
+        response = client.post(f"{p.root}/worker-challenge", json={
+            "worker_key_id": p.paired[7], "executor_id": lease["executor_id"],
+            "plan_digest": p.job.plan_digest, "prepared_recovery": True,
+        })
+        assert response.status_code == 409
+        assert facts(p) == previous
 
 
 def test_restart_with_unresolved_attempt_cannot_claim_or_allocate_new_attempt(pilot):

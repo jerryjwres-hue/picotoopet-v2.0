@@ -15,6 +15,28 @@ internal static class KeyframeResearchGateTests
     private static readonly string Plan = new('a', 64), TaskDigest = new('b', 64), Graph = new('c', 64), Package = new('d', 64);
     public static async Task RunAsync()
     {
+        // 00. Selection is a strict subset of the sealed story, never an
+        //     implicit truncation of the original three-shot grant.
+        using var selectionShots = JsonDocument.Parse("""
+            [{"shot_id":"S01","order":1},{"shot_id":"S02","order":2},{"shot_id":"S03","order":3}]
+            """);
+        var sealedShots = selectionShots.RootElement.EnumerateArray().ToArray();
+        using var originalSource = JsonDocument.Parse("{}");
+        RecoveryTests.Assert(FrozenKeyframeResearchPackage.SelectWaitingTasks(originalSource.RootElement, sealedShots)
+            .SequenceEqual(new[] { "S01", "S02", "S03" }), "original round retains all shots");
+        using var selectedSource = JsonDocument.Parse("""
+            {"selection":{"shot_id":"S02","order":2,"candidate_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+            """);
+        RecoveryTests.Assert(FrozenKeyframeResearchPackage.SelectWaitingTasks(selectedSource.RootElement, sealedShots)
+            .SequenceEqual(new[] { "S02" }), "selection admits exactly one original shot");
+        using var wrongSelection = JsonDocument.Parse("""
+            {"selection":{"shot_id":"S02","order":1,"candidate_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+            """);
+        await Denied(() => {
+            FrozenKeyframeResearchPackage.SelectWaitingTasks(wrongSelection.RootElement, sealedShots);
+            return Task.CompletedTask;
+        });
+
         // 01. Native and portable separators describe the same frozen parent;
         //     never accept traversal, absolute paths, case changes or other roots.
         const string parent = "PicotooPet_Research/CPU";
@@ -69,6 +91,41 @@ internal static class KeyframeResearchGateTests
         RecoveryTests.Assert(!KeyframeResearchPngCollector.MatchesFrozenGraph(validGraph, expectedGraph, new string('b', 64))
             && !KeyframeResearchPngCollector.MatchesFrozenGraph(validGraph, expectedGraph, new string('0', 64)),
             "cache marker never supplies its own trusted asset digest");
+        // 03. Each B LoadImage annotation binds its own role hash. A valid
+        //     character hash must not authenticate a different scene or style.
+        using var waitingDoc = JsonDocument.Parse("""
+            {"100":{"class_type":"LoadImage","inputs":{"image":"character.png"}},
+             "110":{"class_type":"LoadImage","inputs":{"image":"scene.png"}},
+             "120":{"class_type":"LoadImage","inputs":{"image":"style.png"}},
+             "27":{"class_type":"SaveImage","inputs":{"filename_prefix":"PicotooPet_Research/waiting/shot"}}}
+            """);
+        var aliases = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["character.png"] = new string('a', 64),
+            ["scene.png"] = new string('b', 64),
+            ["style.png"] = new string('c', 64),
+        };
+        var waitingObserved = JsonNode.Parse(waitingDoc.RootElement.GetRawText())!.AsObject();
+        waitingObserved["100"]!["is_changed"] = Marker(aliases["character.png"]);
+        waitingObserved["110"]!["is_changed"] = Marker(aliases["scene.png"]);
+        waitingObserved["120"]!["is_changed"] = Marker(aliases["style.png"]);
+        RecoveryTests.Assert(KeyframeResearchPngCollector.MatchesWaitingGraph(waitingObserved, waitingDoc.RootElement, aliases),
+            "three independent role annotations accepted");
+        // The text-lock variant has two image annotations, no fake style image.
+        var twoGraph = JsonNode.Parse(waitingDoc.RootElement.GetRawText())!.AsObject();
+        twoGraph.Remove("120");
+        var twoObserved = waitingObserved.DeepClone().AsObject();
+        twoObserved.Remove("120");
+        var twoAliases = new Dictionary<string, string>(aliases, StringComparer.Ordinal);
+        twoAliases.Remove("style.png");
+        RecoveryTests.Assert(KeyframeResearchPngCollector.MatchesWaitingGraph(twoObserved,
+            JsonSerializer.SerializeToElement(twoGraph), twoAliases), "two image role annotations accepted");
+        twoObserved["110"]!["is_changed"] = Marker(aliases["character.png"]);
+        RecoveryTests.Assert(!KeyframeResearchPngCollector.MatchesWaitingGraph(twoObserved,
+            JsonSerializer.SerializeToElement(twoGraph), twoAliases), "two image role substitution denied");
+        waitingObserved["110"]!["is_changed"] = Marker(aliases["character.png"]);
+        RecoveryTests.Assert(!KeyframeResearchPngCollector.MatchesWaitingGraph(waitingObserved, waitingDoc.RootElement, aliases),
+            "role substitution must remain denied");
         await EncodingAndInputPinsAsync();
         var type = typeof(ProductionSubmissionJournal).Assembly.GetType("PicotooPet.Desktop.Core.Production.KeyframeResearchSubmissionGate");
         RecoveryTests.Assert(type is not null, "Missing keyframe research shared GPU and Journal gate");
@@ -130,6 +187,27 @@ internal static class KeyframeResearchGateTests
         RecoveryTests.Assert(Encoding.UTF8.GetString(encoded).StartsWith("picotoopet.research.keyframe.worker_witness.v1\n", StringComparison.Ordinal), "separate signature domain");
         await Denied(() => { WorkerWitnessEncoding.Payload(body); return Task.CompletedTask; });
         await Denied(() => { WorkerWitnessEncoding.LtxPayload(body); return Task.CompletedTask; });
+
+        // A B witness has one task/shot and three distinct reference roles.
+        var waiting = witness.DeepClone().AsObject();
+        var template = waiting["references"]![0]!.DeepClone();
+        var three = new JsonArray();
+        foreach (var role in new[] { "character", "scene", "style" })
+        {
+            var reference = template.DeepClone();
+            reference["shot_id"] = waiting["task_id"]!.GetValue<string>();
+            reference["asset_id"] = role + ".png";
+            reference["source_relative_path"] = "assets/" + role + ".png";
+            reference["snapshot_relative_path"] = "PicotooPet/research/" + role + ".png";
+            three.Add(reference);
+        }
+        waiting["references"] = three;
+        _ = WorkerWitnessEncoding.KeyframePayload(JsonSerializer.SerializeToElement(waiting));
+        var two = waiting.DeepClone().AsObject();
+        two["references"]!.AsArray().RemoveAt(2);
+        _ = WorkerWitnessEncoding.KeyframePayload(JsonSerializer.SerializeToElement(two));
+        three[1]!["asset_id"] = three[0]!["asset_id"]!.GetValue<string>();
+        await Denied(() => { WorkerWitnessEncoding.KeyframePayload(JsonSerializer.SerializeToElement(waiting)); return Task.CompletedTask; });
 
         var root = Path.Combine(Path.GetTempPath(), "research-file-pins-" + Guid.NewGuid().ToString("N"));
         var input = Path.Combine(root, "input"); var models = Path.Combine(root, "models", "diffusion_models");

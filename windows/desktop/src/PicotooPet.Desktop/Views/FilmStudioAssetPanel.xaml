@@ -7,6 +7,17 @@
       <TextBlock Text="先载入剧本，再选择已有项目和素材。Core 登记副本并核验内容；不移动原文件，不批准 Owner、MASTER 或 GPU。"
                  Margin="0,5,0,8" TextWrapping="Wrap" />
       <StackPanel x:Name="AssetControls">
+        <!-- 00. Separate session drafts; no automatic asset approval. -->
+        <WrapPanel Margin="0,0,0,6">
+          <TextBlock Text="制作风格" VerticalAlignment="Center" Margin="0,0,8,0" />
+          <ComboBox x:Name="StoryStyleSelector" Width="255" SelectedIndex="0"
+                    SelectionChanged="StoryStyle_SelectionChanged" AutomationProperties.Name="制作风格">
+            <ComboBoxItem Content="A · 原版 CGI" />
+            <ComboBoxItem Content="B · Soft CGI（独立素材）" />
+          </ComboBox>
+        </WrapPanel>
+        <TextBlock Text="分别保留会话草稿，并按项目、宠物和风格保存已登记素材引用。恢复后仍需 Core 核验；不替换另一风格资产。"
+                   TextWrapping="Wrap" Margin="0,0,0,6" />
         <Button x:Name="LoadDynamicPilotButton" Content="载入茅台动态三镜示例（发现 → 接近 → 进食）"
                 HorizontalAlignment="Left" Click="LoadDynamicPilot_Click" Margin="0,0,0,5" />
         <WrapPanel>
@@ -15,6 +26,7 @@
                     AutomationProperties.Name="影视素材所属项目" />
           <Button x:Name="RefreshAssetProjectsButton" Content="读取已有项目"
                   Click="RefreshProjects_Click" />
+          <Button Content="恢复本风格素材" Click="RestoreStyleAssets_Click" Margin="8,0,0,0" />
         </WrapPanel>
         <WrapPanel>
           <Button x:Name="ImportCharacterButton" Tag="character" Content="选择角色图片"
@@ -30,7 +42,8 @@
         <Expander Header="使用已有声明或首次填写宠物事实" IsExpanded="True" Margin="0,10,0,0">
           <StackPanel Margin="5">
             <TextBlock Text="宠物身份键（英文字母，如 pet:maotai）" />
-            <TextBox x:Name="ScopedSubjectInput" MaxLength="68" Width="240" HorizontalAlignment="Left" />
+            <TextBox x:Name="ScopedSubjectInput" MaxLength="68" Width="240" HorizontalAlignment="Left"
+                     Text="{Binding Creative.StoryOwnerSubjectKey, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
             <CheckBox x:Name="ReuseOwnerPacket" IsChecked="True" Margin="0,6,0,3"
                       Content="查找并核对与当前角色字节完全匹配的已有声明" />
             <TextBlock Text="首次使用或更新声明时填写以下真实内容；已有匹配声明时不必重复填写。" TextWrapping="Wrap" />

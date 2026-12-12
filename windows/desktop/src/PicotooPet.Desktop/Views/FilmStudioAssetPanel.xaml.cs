@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using PicotooPet.Desktop.Core.Contracts;
 using PicotooPet.Desktop.Core.Networking;
 using PicotooPet.Desktop.ViewModels;
+using PicotooPet.Desktop.Services;
 using WpfButton = System.Windows.Controls.Button;
 using WpfMessageBox = System.Windows.MessageBox;
 
@@ -15,10 +16,31 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
 {
     // 固定动态三镜事件序列，复用数组避免重复分配。
     private static readonly string[] DynamicEvents = ["NOTICE_BOWL", "APPROACH_BOWL", "BEGIN_EATING"];
+    private static readonly string[] WaitingEvents = ["SNIFF_EMPTY_BOWL", "LOOK_UP_DISAPPOINTED", "SIT_AND_WAIT"];
+
+    // 本地索引只负责复用；所有 Core 审核和 GPU 门禁保持原样。
+    private readonly StudioStyleAssetStore _styleAssets = StudioStyleAssetStore.CreateDefault();
 
     public FilmStudioAssetPanel()
     {
         InitializeComponent();
+    }
+
+    private void StoryStyle_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        // 00. Initialization may fire before the DataContext is assigned.
+        if (DataContext is not FilmStudioPageViewModel model || StoryStyleSelector is null)
+            return;
+        if (!model.Creative.TrySwitchStoryStyle(StoryStyleSelector.SelectedIndex))
+        {
+            StoryStyleSelector.SelectedIndex = model.Creative.StoryStyleIndex;
+            return;
+        }
+        OwnerIdentityInput?.Clear();
+        OwnerSceneInput?.Clear();
+        OwnerIntentInput?.Clear();
+        if (AssetStatus is not null)
+            AssetStatus.Text = "风格草稿已切换；核对本风格素材和声明后再提交。";
     }
 
     private void Project_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -44,11 +66,48 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
         if (DataContext is FilmStudioPageViewModel model && AssetControls.IsEnabled)
         {
             model.Creative.LoadDynamicDinnerPilotDraft();
-            if (string.IsNullOrWhiteSpace(ScopedSubjectInput.Text))
-            {
-                ScopedSubjectInput.Text = "pet:maotai";
-            }
+            // 用户主动载入指定的茅台示例；仅选择键，不生成事实或授权。
+            model.Creative.StoryOwnerSubjectKey = "pet:maotai";
+            if (AssetProjectSelector.SelectedItem is ProjectRecord { Status: "Active" } project)
+                RestoreStyleAssets(model, project, replaceExisting: false);
         }
+    }
+
+    private void RestoreStyleAssets_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is FilmStudioPageViewModel model && AssetControls.IsEnabled
+            && AssetProjectSelector.SelectedItem is ProjectRecord { Status: "Active" } project)
+            RestoreStyleAssets(model, project, replaceExisting: true);
+    }
+
+    // 02. 自动载入示例只补空缺；显式恢复允许替换同一草稿的已有角色引用。
+    private void RestoreStyleAssets(FilmStudioPageViewModel model, ProjectRecord project, bool replaceExisting)
+    {
+        var vm = model.Creative;
+        if (vm.IsStoryPackPreviewBusy || !vm.TryBeginAssetImport(vm.StoryPackJson)) return;
+        var count = 0;
+        try
+        {
+            foreach (var role in new[] { "character", "scene", "style" })
+            {
+                var id = _styleAssets.Read(project.ProjectId, vm.StoryOwnerSubjectKey, vm.StoryStyleIndex, role);
+                if (id is null) continue;
+                var draft = vm.StoryPackJson;
+                if (string.IsNullOrWhiteSpace(draft)) break;
+                using var json = JsonDocument.Parse(draft);
+                if (!replaceExisting && json.RootElement.ValueKind == JsonValueKind.Object
+                    && json.RootElement.TryGetProperty(role + "_ref", out var current)
+                    && current.ValueKind == JsonValueKind.String
+                    && current.GetString()!.StartsWith("asset-", StringComparison.Ordinal)) continue;
+                if (vm.TryBindImportedAsset(draft, role, id)) count++;
+            }
+            AssetStatus.Text = $"已恢复 {count} 项当前项目、宠物及风格的素材引用；请重新核验 Core。未恢复审批或 GPU 授权。";
+        }
+        catch (JsonException)
+        {
+            AssetStatus.Text = "草稿 JSON 无效；请载入有效剧本后恢复素材。";
+        }
+        finally { vm.EndAssetImport(); }
     }
 
     private async void SubmitScopedStory_Click(object sender, RoutedEventArgs e)
@@ -61,7 +120,8 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
         }
 
         var draft = model.Creative.StoryPackJson;
-        var subject = ScopedSubjectInput.Text.Trim();
+        var subject = model.Creative.StoryOwnerSubjectKey.Trim();
+        var preset = model.Creative.StoryGuidancePreset;
         if (!model.Creative.TryBeginScopedStorySubmission(draft))
         {
             AssetStatus.Text = "请先载入动态剧本，且避免与其他创意操作同时运行。";
@@ -118,6 +178,7 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
             var answer = WpfMessageBox.Show(
                 Window.GetWindow(this),
                 $"项目：{project.Title}\n宠物：{subject}\n角色字节 SHA256：{scope.CharacterSha}\n\n"
+                + "风格：" + (preset is null ? "A · 原版 CGI" : "B · Soft CGI（专属导演规则）") + "\n\n"
                 + claimSummary + "\n\n本次确定的动态动作：\n" + scope.MotionSummary
                 + "\n\n确认上述真实声明与本次剧本范围？仅登记声明并创建本地创意 Goal；"
                 + "正式主人结构化审核、关键帧批准及 GPU HOLD 仍独立有效。",
@@ -143,7 +204,7 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
             var id = await session.SubmitScopedStoryGoalAsync(
                 pack, project.ProjectId, scope.CharacterRef, scope.CharacterSha, subject,
                 packetDigest, scope.SubjectDigest, scope.StoryDigest, scope.MotionDigest,
-                CancellationToken.None);
+                preset, CancellationToken.None);
             status = "已创建/复用本地动态创意 Goal：" + id
                 + "。下一步在 Mac 完成正式主人结构化审核；GPU 未放行。";
         }
@@ -170,11 +231,12 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
 
     public static ScopedPreview ParseScopedPreview(JsonElement draft, JsonElement preview)
     {
-        // 服务端必须确认每一份实际角色/场景/风格字节；任何未批准字段缺失都拒绝。
+        // 核验已登记素材的真实字节。素材批准与新 Goal 的 Owner 审核、生产授权完全分离。
         if (CreativeIntelligencePanelViewModel.FormatReadOnlyStoryPackPreview(preview)
             .Contains("UNVERIFIED", StringComparison.Ordinal)
             || !preview.TryGetProperty("dynamic_motion_proposal", out var motion)
-            || !IsString(motion, "policy", "dynamic-pet-feeding-v1.0.0")
+            || !(IsString(motion, "policy", "dynamic-pet-feeding-v1.0.0")
+                || IsString(motion, "policy", "dynamic-pet-waiting-v1.0.0"))
             || !IsString(motion, "status", "DYNAMIC_PROPOSAL_REQUIRES_OWNER_REVIEW")
             || motion.GetProperty("owner_approved").ValueKind != JsonValueKind.False
             || motion.GetProperty("can_queue").ValueKind != JsonValueKind.False
@@ -210,7 +272,9 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
                 || !IsString(match, "artifact_type", "storypack_" + role)
                 || !IsString(match, "managed_object_integrity", "CONTENT_VERIFIED_UNAPPROVED")
                 || match.GetProperty("content_integrity_verified").ValueKind != JsonValueKind.True
-                || match.GetProperty("owner_approval_verified").ValueKind != JsonValueKind.False
+                // 允许复用已批准素材，但仍拒绝缺失或非布尔的批准状态。
+                || !match.TryGetProperty("owner_approval_verified", out var assetApproval)
+                || assetApproval.ValueKind is not (JsonValueKind.True or JsonValueKind.False)
                 || match.GetProperty("usable_for_generation").ValueKind != JsonValueKind.False)
             {
                 throw new InvalidOperationException("存在未验证或错误角色素材。");
@@ -221,9 +285,17 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
                 characterSha = sha;
             }
         }
+        // 01. Match the response to the exact authored policy, not just an allowed event list.
+        var waiting = IsString(motion, "policy", "dynamic-pet-waiting-v1.0.0");
+        if (waiting && (!draft.TryGetProperty("dynamic_motion", out var authored)
+            || !IsString(authored, "policy", "dynamic-pet-waiting-v1.0.0")
+            || !IsString(draft, "output_profile", "design_portrait")))
+        {
+            throw new InvalidOperationException("等待策略与竖屏草稿不匹配。");
+        }
         var shots = motion.GetProperty("shots").EnumerateArray().ToArray();
         if (shots.Length != 3 || !shots.Select(shot => shot.GetProperty("event").GetString()).SequenceEqual(
-            DynamicEvents))
+            waiting ? WaitingEvents : DynamicEvents))
         {
             throw new InvalidOperationException("不支持的动态故事动作序列。");
         }
@@ -290,6 +362,8 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
         }
 
         var originalDraft = model.Creative.StoryPackJson;
+        var assetStyle = model.Creative.StoryStyleIndex;
+        var assetSubject = model.Creative.StoryOwnerSubjectKey;
         if (string.IsNullOrWhiteSpace(originalDraft))
         {
             AssetStatus.Text = "请先在下方载入示例或打开自己的 StoryPack JSON，再选择素材。";
@@ -373,6 +447,10 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
                 : $"{roleLabel}已登记，但草稿已变化或无法绑定；未覆盖草稿。再次选择同一文件可幂等重试。\n{id}";
             if (bound)
             {
+                // 已核验的登记 ID 才可持久化；会话变化时不串用其他宠物或风格。
+                var saved = assetStyle == model.Creative.StoryStyleIndex
+                    && string.Equals(assetSubject, model.Creative.StoryOwnerSubjectKey, StringComparison.Ordinal)
+                    && _styleAssets.TrySave(project.ProjectId, assetSubject, assetStyle, role, id);
                 // 05. 登记完成仍未批准。必须第二次明确确认，才请求
                 //     现有审批中心创建 Pending；不自动点击 Owner 批准。
                 var digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(data));
@@ -382,6 +460,7 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
                 {
                     AssetStatus.Text = approval;
                 }
+                if (!saved) AssetStatus.Text += "\n素材已绑定，但本地风格索引未保存；请核对宠物身份键及本地存储。";
             }
         }
         catch (Exception)

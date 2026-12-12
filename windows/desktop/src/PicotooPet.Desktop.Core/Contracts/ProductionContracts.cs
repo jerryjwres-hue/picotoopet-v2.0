@@ -67,6 +67,14 @@ public sealed record ProductionReferenceAuthorizationV11Record(
     [property: JsonPropertyName("descriptor")] ProductionReferenceDescriptorV11Record Descriptor,
     [property: JsonPropertyName("reference_asset")] ProductionReferenceAssetV11Record ReferenceAsset);
 
+/// <summary>Core-verified exact standing Wan admission; never a worker lease.</summary>
+public sealed record ProductionDelegatedWanAdmissionRecord(
+    [property: JsonPropertyName("schema_version")] string SchemaVersion,
+    [property: JsonPropertyName("production_job_id")] string ProductionJobId,
+    [property: JsonPropertyName("plan_digest")] string PlanDigest,
+    [property: JsonPropertyName("approval_id")] string ApprovalId,
+    [property: JsonPropertyName("approval_request_digest")] string ApprovalRequestDigest);
+
 public sealed record ProductionReferenceDescriptorV11Record(
     [property: JsonPropertyName("approval_id")] string ApprovalId,
     [property: JsonPropertyName("shot_id")] string ShotId,

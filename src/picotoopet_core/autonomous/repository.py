@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from picotoopet_core.db.database import Database
 
+from .goal_recovery import original_goal_constraints
 from .models import GoalCreate, GoalOrigin, GoalRecord, GoalStatus, PriorityClass
 
 
@@ -122,13 +123,16 @@ class AutonomousGoalRepository:
     def _assert_same_request(row: Row, request: GoalCreate) -> None:
         """An idempotency key cannot silently describe a different Goal."""
 
+        original = original_goal_constraints(
+            json.loads(row["constraints_json"]), goal_id=row["goal_id"],
+        )
         stored = {
             "parent_goal_id": row["parent_goal_id"],
             "origin": row["origin"],
             "intent_type": row["intent_type"],
             "priority_class": row["priority_class"],
             "objective": row["objective"],
-            "constraints_json": row["constraints_json"],
+            "constraints_json": _json(original),
             "budget_class": row["budget_class"],
             "pinned": bool(row["pinned"]),
             "score": row["score"],

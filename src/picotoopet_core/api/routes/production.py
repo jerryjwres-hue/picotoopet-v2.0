@@ -11,6 +11,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from fastapi.responses import FileResponse
 
 from picotoopet_core.api.errors import ApiError
+from picotoopet_core.production.delegated_references import (
+    DelegatedWanAdmissionV1, read_delegated_wan_admission,
+)
 from picotoopet_core.production.models import (
     ProductionClaimRecord,
     ProductionClaimRequest,
@@ -27,7 +30,7 @@ from picotoopet_core.production.models import (
 )
 from picotoopet_core.production.versioned_plan import (
     ApprovedReferenceAuthorizationV11, ProductionJobCreateV11Request, ProductionPlanV11,
-    WorkerWitnessV11,
+    ProductionTaskRecordV11, WorkerWitnessV11,
 )
 from picotoopet_core.production.ltx_plan import (
     LtxPilotFreezeRequestV12, LtxPilotPlanV12, freeze_ltx_pilot_job,
@@ -118,6 +121,16 @@ def authorize_production_reference_v11(
     ))
 
 
+@router.get("/production/jobs/{production_job_id}/delegated-wan-admission",
+            response_model=DelegatedWanAdmissionV1)
+def delegated_wan_admission(production_job_id: str, request: Request, response: Response) -> DelegatedWanAdmissionV1:
+    # 01. Paired devices read a fresh Core decision; device credentials cannot create it.
+    result = execute_production(lambda: read_delegated_wan_admission(
+        request.app.state.services.production, production_job_id))
+    response.headers["Cache-Control"] = "no-store, private"
+    return result
+
+
 class WorkerChallengeRequestV11(BaseModel):
     """Scoped transport request. Bearer alone is NOT proof of a Worker identity."""
 
@@ -126,6 +139,11 @@ class WorkerChallengeRequestV11(BaseModel):
     worker_key_id: str = Field(min_length=16, max_length=128, pattern=r"^[A-Za-z0-9_.-]+$")
     executor_id: str = Field(min_length=1, max_length=120, pattern=r"^[A-Za-z0-9_.-]+$")
     plan_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class WanWorkerChallengeRequestV11(WorkerChallengeRequestV11):
+    # 01. Requests a recovery nonce, not a lease or GPU permission.
+    prepared_recovery: bool = Field(default=False, strict=True)
 
 
 class WorkerChallengeResponseV11(BaseModel):
@@ -149,7 +167,7 @@ class WorkerChallengeResponseV11(BaseModel):
 )
 def issue_worker_challenge_v11(
     production_job_id: str,
-    payload: WorkerChallengeRequestV11,
+    payload: WanWorkerChallengeRequestV11,
     request: Request,
     response: Response,
 ) -> WorkerChallengeResponseV11:
@@ -159,7 +177,8 @@ def issue_worker_challenge_v11(
     # ── Core DB facts checked atomically with the new random nonce insertion.
     nonce, issued_at, expires_at = execute_production(
         lambda: request.app.state.services.production.issue_worker_challenge_v11(
-            production_job_id, payload.worker_key_id, payload.executor_id, payload.plan_digest
+            production_job_id, payload.worker_key_id, payload.executor_id, payload.plan_digest,
+            prepared_recovery=payload.prepared_recovery,
         )
     )
     response.headers["Cache-Control"] = "no-store, private"
@@ -368,14 +387,14 @@ def heartbeat_production_job(
 
 @router.post(
     "/production/jobs/{production_job_id}/tasks/{production_task_id}/attempt",
-    response_model=ProductionTaskRecord,
+    response_model=ProductionTaskRecordV11 | ProductionTaskRecord,
 )
 def mark_production_attempt(
     production_job_id: str,
     production_task_id: str,
     payload: ProductionTaskAttemptRequest,
     request: Request,
-) -> ProductionTaskRecord:
+) -> ProductionTaskRecordV11 | ProductionTaskRecord:
     return execute_production(
         lambda: request.app.state.services.production.mark_attempt(
             production_job_id,
@@ -387,14 +406,14 @@ def mark_production_attempt(
 
 @router.post(
     "/production/jobs/{production_job_id}/tasks/{production_task_id}/failure",
-    response_model=ProductionTaskRecord,
+    response_model=ProductionTaskRecordV11 | ProductionTaskRecord,
 )
 def fail_production_task(
     production_job_id: str,
     production_task_id: str,
     payload: ProductionTaskFailureRequest,
     request: Request,
-) -> ProductionTaskRecord:
+) -> ProductionTaskRecordV11 | ProductionTaskRecord:
     # ── Renderer failure is an explicit bounded write, never a cancel alias ─
     return execute_production(
         lambda: request.app.state.services.production.fail_task(
@@ -407,14 +426,14 @@ def fail_production_task(
 
 @router.post(
     "/production/jobs/{production_job_id}/tasks/{production_task_id}/result",
-    response_model=ProductionTaskRecord,
+    response_model=ProductionTaskRecordV11 | ProductionTaskRecord,
 )
 def commit_production_result(
     production_job_id: str,
     production_task_id: str,
     payload: ProductionTaskCommitRequest,
     request: Request,
-) -> ProductionTaskRecord:
+) -> ProductionTaskRecordV11 | ProductionTaskRecord:
     return execute_production(
         lambda: request.app.state.services.production.commit_task(
             production_job_id,

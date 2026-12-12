@@ -90,6 +90,11 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="picotoopet-core")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("serve", help="启动 REST、WebSocket 和 OpenAPI 服务")
+    delegate = commands.add_parser("production-delegate", help="本地受权代理调用既有生产接口")
+    delegate.add_argument("action", choices=("approve-keyframes", "prepare-wan"))
+    delegate.add_argument("--credential-id", required=True)
+    delegate.add_argument("--request-file", required=True)
+    delegate.add_argument("--job-id")
     worker = commands.add_parser("worker", help="启动独立本地任务执行器")
     worker_mode = worker.add_mutually_exclusive_group(required=True)
     worker_mode.add_argument("--once", action="store_true", help="最多处理一个任务后退出")
@@ -510,6 +515,24 @@ def _run_worker(
 
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = _parser().parse_args(argv)
+    if arguments.command == "production-delegate":
+        from picotoopet_core.production.local_delegate import (
+            invoke_local_delegate,
+            read_local_delegate_request,
+        )
+
+        # 01. This is an agent adapter, not a new user-facing application.
+        #     Never print raw request, credential, server body or exception details.
+        try:
+            result = invoke_local_delegate(
+                load_settings(), arguments.credential_id, arguments.action,
+                read_local_delegate_request(arguments.request_file), job_id=arguments.job_id,
+            )
+        except (OSError, ValueError):
+            print(json.dumps({"status": "BLOCKED", "code": "LOCAL_DELEGATE_FAILED"}))
+            return 5
+        print(json.dumps(result, sort_keys=True))
+        return 0
     settings = load_settings()
     if arguments.command == "serve":
         import uvicorn

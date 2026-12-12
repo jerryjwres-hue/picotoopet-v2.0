@@ -54,7 +54,15 @@ def merge_owner_review_contract(
         for path, value in generated.get("paths", {}).items()
         if path.startswith(_PATH_PREFIX)
     }
-    if len(selected_paths) != 3:
+    # 01. Freeze the exact route set, not only its size; recovery is not approval.
+    expected_paths = {
+        _PATH_PREFIX + "goals/{goal_id}/proposal",
+        _PATH_PREFIX + "goals/{goal_id}/recover-subject",
+        _PATH_PREFIX + "goals/{goal_id}/resume-projection",
+        _PATH_PREFIX + "preview",
+        _PATH_PREFIX + "commit",
+    }
+    if set(selected_paths) != expected_paths:
         raise ValueError("OWNER_REVIEW_OPENAPI_PATH_SET_INVALID")
 
     generated_components = generated.get("components", {})

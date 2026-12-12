@@ -86,10 +86,10 @@ internal sealed partial class CoreWorkerChallengeClient
         new SessionBoundApproval(new KeyframeApproval(this, scope.Clone()), _requireCurrentSession);
 
     internal Task<DurableReferenceSnapshot> PrepareKeyframeResearchSnapshotAsync(JsonElement scope,
-        string inputRoot, ProductionSubmissionJournal journal, ProductionSubmissionJournal.GpuLease gpu, CancellationToken ct)
+        string inputRoot, ProductionSubmissionJournal journal, ProductionSubmissionJournal.GpuLease gpu, CancellationToken ct, int assetIndex = 0)
     {
         var store = new ProductionReferenceSnapshotStore(inputRoot, (_, _, _) => throw Invalid("KEYFRAME_VIDEO_ADAPTER_FORBIDDEN"));
-        return store.PrepareKeyframeResearchAsync(KeyframeReference(scope), scope.GetProperty("plan_digest").GetString()!,
+        return store.PrepareKeyframeResearchAsync(KeyframeReference(scope, assetIndex), scope.GetProperty("plan_digest").GetString()!,
             scope.GetProperty("task").GetProperty("workflow_sha256").GetString()!, KeyframeReferenceApproval(scope), journal, gpu, ct);
     }
 
@@ -97,11 +97,11 @@ internal sealed partial class CoreWorkerChallengeClient
     {
         public async Task<bool> IsApprovedAsync(TrustedReferenceDescriptor descriptor, CancellationToken ct)
         {
-            var asset = scope.GetProperty("task").GetProperty("assets")[0];
-            if (descriptor != new TrustedReferenceDescriptor(scope.GetProperty("approval_id").GetString()!,
-                scope.GetProperty("task_id").GetString()!, asset.GetProperty("name").GetString()!,
-                "assets/" + asset.GetProperty("name").GetString(), asset.GetProperty("sha256").GetString()!,
-                asset.GetProperty("bytes").GetInt64())) return false;
+            if (!scope.GetProperty("task").GetProperty("assets").EnumerateArray().Any(asset =>
+                descriptor == new TrustedReferenceDescriptor(scope.GetProperty("approval_id").GetString()!,
+                    scope.GetProperty("task_id").GetString()!, asset.GetProperty("name").GetString()!,
+                    "assets/" + asset.GetProperty("name").GetString(), asset.GetProperty("sha256").GetString()!,
+                    asset.GetProperty("bytes").GetInt64()))) return false;
             var live = await client.ReadKeyframeScopeAsync(scope.GetProperty("job_id").GetString()!,
                 scope.GetProperty("task_id").GetString()!, scope.GetProperty("plan_digest").GetString()!, ct).ConfigureAwait(false);
             return ProductionSubmissionJournal.GraphDigest(JsonNode.Parse(live.GetRawText())!.AsObject())
@@ -116,6 +116,15 @@ internal sealed partial class CoreWorkerChallengeClient
         ProductionSubmissionJournal journal, ProductionSubmissionJournal.GpuLease gpu,
         Func<JsonElement, CancellationToken, Task<string>> submit,
         Func<string, CancellationToken, Task<string>> collectOriginalPngSha256, CancellationToken ct,
+        Func<CancellationToken, Task>? beforePrepost = null) =>
+        await ExecuteKeyframeResearchTaskAsync(scope, keyRoot, executor, fingerprint, [snapshot], files,
+            journal, gpu, submit, collectOriginalPngSha256, ct, beforePrepost).ConfigureAwait(false);
+
+    internal async Task ExecuteKeyframeResearchTaskAsync(JsonElement scope, string keyRoot, string executor,
+        string fingerprint, IReadOnlyList<DurableReferenceSnapshot> snapshots, ProtectedWorkerSigningKey.ResearchFilePins files,
+        ProductionSubmissionJournal journal, ProductionSubmissionJournal.GpuLease gpu,
+        Func<JsonElement, CancellationToken, Task<string>> submit,
+        Func<string, CancellationToken, Task<string>> collectOriginalPngSha256, CancellationToken ct,
         Func<CancellationToken, Task>? beforePrepost = null)
     {
         gpu.RequireOwnedBy(journal);
@@ -125,25 +134,27 @@ internal sealed partial class CoreWorkerChallengeClient
         var plan = scope.GetProperty("plan_digest").GetString()!;
         var taskDigest = scope.GetProperty("task_digest").GetString()!;
         var frozen = scope.GetProperty("task");
-        var reference = KeyframeReference(scope);
+        if (snapshots.Count != frozen.GetProperty("assets").GetArrayLength() || snapshots.Count is not (1 or 2 or 3))
+            throw Invalid("KEYFRAME_REFERENCE_COUNT_MISMATCH");
+        var references = Enumerable.Range(0, snapshots.Count).Select(index => KeyframeReference(scope, index)).ToArray();
         var authority = KeyframeReferenceApproval(scope);
-        if (!await authority.IsApprovedAsync(new(reference.ApprovalId, task, reference.AssetId,
-            reference.InputRelativePath, reference.Sha256, reference.Bytes), ct).ConfigureAwait(false)) throw Invalid("KEYFRAME_APPROVAL_REQUIRED");
+        foreach (var reference in references)
+            if (!await authority.IsApprovedAsync(new(reference.ApprovalId, task, reference.AssetId,
+                reference.InputRelativePath, reference.Sha256, reference.Bytes), ct).ConfigureAwait(false)) throw Invalid("KEYFRAME_APPROVAL_REQUIRED");
         var key = ProtectedWorkerSigningKey.Open(keyRoot, executor, fingerprint);
-        using var snapshotPin = snapshot.RetainForWitness();
         using var executable = await MeasureProcessImageAsync(ct).ConfigureAwait(false);
         using var challenge = await PostAsync(KeyframeRoute(job) + "/worker-challenge",
             new { key_id = key.Identity.KeyId, executor_id = executor, plan_digest = plan }, HttpStatusCode.OK, ct).ConfigureAwait(false);
         var challengeScope = challenge.RootElement;
         if (challengeScope.GetProperty("task_digest").GetString() != taskDigest
-            || challengeScope.GetProperty("production_task_id").GetString() != reference.ProductionTaskId)
+            || challengeScope.GetProperty("production_task_id").GetString() != references[0].ProductionTaskId)
             throw Invalid("KEYFRAME_CHALLENGE_SCOPE_MISMATCH");
         var witness = await BuildMeasuredWitnessAsync("research.keyframe.worker_witness.v1", job, plan,
-            executor, key.Identity.KeyId, challengeScope, [(reference, snapshot)], executable, ct).ConfigureAwait(false);
+            executor, key.Identity.KeyId, challengeScope, references.Zip(snapshots).Select(pair => (pair.First, pair.Second)).ToArray(), executable, ct).ConfigureAwait(false);
         witness["task_id"] = task; witness["task_digest"] = taskDigest;
         witness["package_sha256"] = scope.GetProperty("package_sha256").GetString();
         witness["signature"] = await key.SignKeyframeResearchUnderLockAsync(JsonSerializer.SerializeToElement(witness),
-            frozen, files, snapshot, journal, gpu, DateTimeOffset.UtcNow, ct).ConfigureAwait(false);
+            frozen, files, snapshots, journal, gpu, DateTimeOffset.UtcNow, ct).ConfigureAwait(false);
         // A lost claim response also leaves durable uncertainty; never sign/retry it.
         var marker = new ProductionSubmission(job, task, plan, frozen.GetProperty("workflow_sha256").GetString()!,
             "Claiming", null, Renderer: ProductionSubmission.KeyframeResearchRenderer);
@@ -161,7 +172,7 @@ internal sealed partial class CoreWorkerChallengeClient
             // authorization check. Nothing may await /queue after this receipt.
             if (beforePrepost is not null) await beforePrepost(token).ConfigureAwait(false);
             files.RequireLive();
-            await snapshot.RecheckForWitnessAsync(token).ConfigureAwait(false);
+            foreach (var snapshot in snapshots) await snapshot.RecheckForWitnessAsync(token).ConfigureAwait(false);
             using var result = await PostAsync(KeyframeRoute(job) + "/prepost",
                 new { task_id = task, executor_id = executor, lease_token = lease }, HttpStatusCode.OK, token).ConfigureAwait(false);
             return result.RootElement.Clone();
@@ -189,15 +200,16 @@ internal sealed partial class CoreWorkerChallengeClient
 
     private static string KeyframeRoute(string job) => "api/v1/production/keyframe-research/" + Uri.EscapeDataString(job);
 
-    private static ProductionReferenceAssetV11Record KeyframeReference(JsonElement scope)
+    private static ProductionReferenceAssetV11Record KeyframeReference(JsonElement scope, int assetIndex = 0)
     {
-        var asset = scope.GetProperty("task").GetProperty("assets")[0];
+        var asset = scope.GetProperty("task").GetProperty("assets")[assetIndex];
         var job = scope.GetProperty("job_id").GetString()!;
         return new("reference_asset.v1", asset.GetProperty("name").GetString()!, "", "", "research-experiment:" + job,
             job, scope.GetProperty("production_task_id").GetString()!, scope.GetProperty("task_id").GetString()!,
             scope.GetProperty("package_sha256").GetString()!, "assets/" + asset.GetProperty("name").GetString(),
             asset.GetProperty("sha256").GetString()!, asset.GetProperty("bytes").GetInt64(),
-            "external-frozen-research-experiment", scope.GetProperty("package_sha256").GetString()!, "research.keyframe.v1",
+            scope.TryGetProperty("waiting_scope_digest", out _) ? "external-waiting-draft" : "external-frozen-research-experiment",
+            scope.GetProperty("package_sha256").GetString()!, "research.keyframe.v1",
             scope.GetProperty("approval_id").GetString()!, scope.GetProperty("approval_request_digest").GetString()!);
     }
 }

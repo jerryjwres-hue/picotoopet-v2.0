@@ -16,8 +16,14 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from picotoopet_core.approvals.service import ApprovalService
+from picotoopet_core.creative.execution import load_trusted_pet_creative_binding
+from picotoopet_core.security.owner_auth import current_production_registry
+from picotoopet_core.security.owner_principal import OwnerPrincipal
 from picotoopet_core.production.operator_trusted_host import require_b_key_locked
 from picotoopet_core.production.versioned_plan import WorkerWitnessV11
+from picotoopet_core.production.waiting_keyframe_draft import (
+    WaitingDraftRoundBinding, verify_waiting_draft_round,
+)
 from picotoopet_core.security.worker_pairing import PairedWorkerTrust, _verify_ed25519
 
 PROFILE = "research.keyframe.v1"
@@ -51,8 +57,8 @@ class KeyframeResearchTask(BaseModel):
     workflow_sha256: Sha
     positive_prompt_sha256: Sha
     negative_prompt_sha256: Sha
-    # This pilot intentionally has one approved C8B identity reference, no scene/prop.
-    assets: tuple[FrozenResearchAsset, ...] = Field(min_length=1, max_length=1)
+    # Legacy requests remain one-reference; B has two or three image references.
+    assets: tuple[FrozenResearchAsset, ...] = Field(min_length=1, max_length=3)
     model_sha256: dict[Name, Sha] = Field(min_length=1, max_length=8)
 
     @model_validator(mode="after")
@@ -68,11 +74,25 @@ class KeyframeResearchRequest(BaseModel):
     package_sha256: Sha
     tasks: tuple[KeyframeResearchTask, ...] = Field(min_length=1, max_length=4)
     expires_seconds: int = Field(default=600, ge=30, le=3600, strict=True)
+    waiting_draft: WaitingDraftRoundBinding | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode="after")
     def unique_tasks(self):
         if len({t.task_id for t in self.tasks}) != len(self.tasks):
             raise ValueError("KEYFRAME_DUPLICATE_TASK")
+        if self.waiting_draft is None:
+            if any(len(task.assets) != 1 for task in self.tasks) or self.experiment_id.startswith("waiting-"):
+                raise ValueError("KEYFRAME_LEGACY_SCOPE_INVALID")
+        else:
+            # 01. Only an explicitly selected candidate may narrow the task set.
+            #     The original three-shot contract remains exactly three.
+            selected = self.waiting_draft.source.selection
+            if (len(self.tasks) != (1 if selected is not None else 3)
+                or (selected is not None and self.tasks[0].task_id != selected.shot_id)
+                or any(len(task.assets) not in (2, 3) for task in self.tasks)):
+                raise ValueError("WAITING_DRAFT_ROUND_SCOPE_MISMATCH")
         return self
 
 
@@ -83,6 +103,21 @@ class KeyframeResearchWitness(WorkerWitnessV11):
     task_id: Name
     task_digest: Sha
     package_sha256: Sha
+
+    @model_validator(mode="after")
+    def _strict_witness_shape(self):
+        # The legacy video witness still requires unique tasks/shots. The
+        # research domain may bind two or three distinct images to ONE shot.
+        if len(self.references) == 1:
+            return super()._strict_witness_shape()
+        if (len(self.references) not in (2, 3)
+                or len({ref.production_task_id for ref in self.references}) != 1
+                or {ref.shot_id for ref in self.references} != {self.task_id}
+                or len({ref.asset_id for ref in self.references}) != len(self.references)
+                or len({ref.snapshot_relative_path for ref in self.references}) != len(self.references)):
+            raise ValueError("KEYFRAME_WAITING_WITNESS_SCOPE_MISMATCH")
+        WorkerWitnessV11._strict_witness_shape(self.model_copy(update={"references": self.references[:1]}))
+        return self
 
     def signed_payload(self) -> bytes:
         return (b"picotoopet.research.keyframe.worker_witness.v1\n"
@@ -123,8 +158,9 @@ class KeyframeRecoveryEvidence(BaseModel):
 
 
 class KeyframeResearchService:
-    def __init__(self, database, approvals):
+    def __init__(self, database, approvals, services=None):
         self.database, self.approvals = database, approvals
+        self.services = services
 
     @staticmethod
     def _scope(request, execution_task_ids=None):
@@ -138,6 +174,8 @@ class KeyframeResearchService:
     def register(self, request: KeyframeResearchRequest) -> dict:
         now = datetime.now(UTC)
         with self.database.transaction() as db:
+            if request.waiting_draft is not None:
+                verify_waiting_draft_round(self.services, request)
             existing = db.execute("SELECT production_job_id,plan_json FROM production_jobs "
                                   "WHERE idempotency_key=? OR (production_profile=? AND creative_package_id=?)",
                                   ("keyframe-research:" + request.package_sha256, PROFILE,
@@ -182,6 +220,87 @@ class KeyframeResearchService:
     def _task_uuid(job_id, task_id):
         return str(uuid5(NAMESPACE_URL, job_id + ":" + task_id))
 
+    # 01. Standing production grants reuse the protected credential registry.
+    #     A full B round has exactly three signed attempts, never a reroll budget.
+    _DELEGATE_PREFIX = "production-delegate:"
+    _DELEGATE_PERMISSION = "production.keyframe.full_round"
+
+    def _delegated_subject(self, request):
+        source = request.waiting_draft.source
+        package = self.services.creative_repository.get_package(source.creative_package_id)
+        job = self.services.creative_repository.get_job(package.creative_job_id)
+        binding = load_trusted_pet_creative_binding(self.database, job)
+        if binding.goal_id != source.goal_id or binding.commitment_id != source.commitment_id:
+            raise ValueError("DELEGATED_PRODUCTION_SCOPE_FORBIDDEN")
+        return binding.subject_key
+
+    @classmethod
+    def _delegate_actor(cls, principal):
+        return (f"{cls._DELEGATE_PREFIX}{principal.credential_id}:"
+                f"{principal.registry_revision}:{principal.actor_id}")
+
+    def _require_live_delegate(self, actor, subject):
+        registry = current_production_registry(self.services.settings)
+        instant = datetime.now(UTC)
+        for entry in registry.credentials:
+            identity = (f"{self._DELEGATE_PREFIX}{entry.credential_id}:"
+                        f"{entry.registry_revision}:{entry.actor_id}")
+            if (actor == identity and entry.enabled and subject in entry.subject_keys
+                    and self._DELEGATE_PERMISSION in entry.permissions
+                    and (entry.expires_at is None or entry.expires_at > instant)):
+                return
+        raise ValueError("DELEGATED_PRODUCTION_GRANT_INACTIVE")
+
+    def approve_delegated_round(self, job_id, request_digest, plan_digest, principal: OwnerPrincipal):
+        """Approve one verified full B round via the existing atomic approval decision."""
+        receipt = self.get(job_id)
+        actor = self._delegate_actor(principal)
+
+        def authorize(db, approval):
+            row, plan, request, bound, tasks = self._load(db, job_id, approved=False)
+            if (row["plan_digest"] != plan_digest or bound["approval_id"] != approval["approval_id"]):
+                raise ValueError("DELEGATED_PRODUCTION_STALE_SCOPE")
+            if (request.waiting_draft is None or request.waiting_draft.source.selection is not None
+                    or len(tasks) != 3 or plan.get("execution_task_ids") is not None):
+                raise ValueError("DELEGATED_PRODUCTION_FULL_ROUND_REQUIRED")
+            verify_waiting_draft_round(self.services, request)
+            subject = self._delegated_subject(request)
+            if (subject not in principal.subject_keys
+                    or self._DELEGATE_PERMISSION not in principal.permissions):
+                raise ValueError("DELEGATED_PRODUCTION_SCOPE_FORBIDDEN")
+            self._require_live_delegate(actor, subject)
+            if datetime.fromisoformat(approval["expires_at"]) <= datetime.now(UTC):
+                raise ValueError("DELEGATED_PRODUCTION_APPROVAL_EXPIRED")
+            if approval["status"] == "Approved":
+                # 02. Same-actor network replay is read-only, including after execution.
+                if approval["resolved_by"] != actor:
+                    raise ValueError("DELEGATED_PRODUCTION_DECISION_CONFLICT")
+                return
+            if (row["status"] != "NeedsHuman"
+                    or any(row[k] is not None for k in
+                           ("lease_executor_id", "lease_token_digest", "lease_expires_at"))
+                    or any(t["status"] != "Pending" or t["attempt_count"] != 0 for t in tasks)
+                    or db.execute("SELECT 1 FROM production_attempts WHERE production_job_id=? LIMIT 1",
+                                  (job_id,)).fetchone()):
+                raise ValueError("DELEGATED_PRODUCTION_PRIOR_ATTEMPT")
+            # 03. A separate round under the same Goal cannot acquire this standing budget.
+            #     Expired unused reauthorization of the IDENTICAL frozen request remains safe.
+            if db.execute(
+                "SELECT 1 FROM approvals WHERE approval_type=? AND status IN ('Approved','Revoked') "
+                "AND json_extract(scope_json,'$.request.waiting_draft.source.goal_id')=? "
+                "AND json_extract(scope_json,'$.request.package_sha256')<>? LIMIT 1",
+                (APPROVAL_TYPE, request.waiting_draft.source.goal_id, request.package_sha256),
+            ).fetchone():
+                raise ValueError("DELEGATED_PRODUCTION_BUDGET_EXHAUSTED")
+
+        self.approvals.decide_for_control_center(
+            approval_id=receipt["approval_id"], decision="approve", request_digest=request_digest,
+            idempotency_key="delegated-round-" + job_id + "-" + request_digest,
+            resolved_by=actor, reason="standing-local-production:one-full-keyframe-round",
+            authorize=authorize,
+        )
+        return self.get(job_id)
+
     def _load(self, db, job_id, *, approved=True):
         row = db.execute("SELECT * FROM production_jobs WHERE production_job_id=?", (job_id,)).fetchone()
         if row is None or row["production_profile"] != PROFILE:
@@ -200,6 +319,16 @@ class KeyframeResearchService:
                 or row["creative_package_digest"] != request.package_sha256
                 or row["project_key"] != "research:" + request.experiment_id):
             raise ValueError("KEYFRAME_APPROVAL_SCOPE_CHANGED")
+        if approved and request.waiting_draft is not None:
+            verify_waiting_draft_round(self.services, request)
+            if plan.get("execution_task_ids") is not None:
+                raise ValueError("WAITING_DRAFT_CONTINUATION_FORBIDDEN")
+        if approved and (approval["resolved_by"] or "").startswith(self._DELEGATE_PREFIX):
+            # 04. Recheck before signed admission and pre-POST; no new GPU right
+            #     survives disabling the credential or advancing its grant revision.
+            if request.waiting_draft is None:
+                raise ValueError("DELEGATED_PRODUCTION_FULL_ROUND_REQUIRED")
+            self._require_live_delegate(approval["resolved_by"], self._delegated_subject(request))
         if approved and (approval["status"] != "Approved"
                          or datetime.fromisoformat(approval["expires_at"]) <= datetime.now(UTC)
                          or row["status"] in {"Failed", "Cancelled"}):
@@ -268,6 +397,11 @@ class KeyframeResearchService:
                 raise ValueError("KEYFRAME_REAUTHORIZATION_STALE_SCOPE")
             if not self._reauthorization_eligible(db, row, approval, tasks, now):
                 raise ValueError("KEYFRAME_REAUTHORIZATION_NOT_ELIGIBLE")
+            # 02a. An unused B grant may expire before the Owner acts. Verify
+            #      the current exact sealed scope again before issuing a new
+            #      Pending grant; never change any task, seed, prompt or asset.
+            if request.waiting_draft is not None:
+                verify_waiting_draft_round(self.services, request)
             grant = self.approvals.request_resource_in_transaction(
                 db, approval_type=APPROVAL_TYPE, scope=self._scope(request),
                 requested_by="keyframe-research-api", requested_at=now,
@@ -314,11 +448,11 @@ class KeyframeResearchService:
         if len(proposals) > len(tasks):
             raise ValueError("KEYFRAME_RECOVERY_PROPOSAL_CONFLICT")
         running = [t for t in tasks if t["status"] == "Running" and t["attempt_count"] == 1]
-        recovery_task = (running[0]["shot_id"] if len(running) == 1 and expired
+        recovery_task = (running[0]["shot_id"] if request.waiting_draft is None and len(running) == 1 and expired
                          and approval["status"] == "Approved" and row["status"] == "Rendering"
                          and row["lease_token_digest"] and row["lease_expires_at"]
                          and datetime.fromisoformat(row["lease_expires_at"]) <= now else None)
-        continuation_candidate = bool(expired and approval["status"] == "Approved"
+        continuation_candidate = bool(request.waiting_draft is None and expired and approval["status"] == "Approved"
             and row["status"] == "NeedsHuman" and row["failure_code"] == "KEYFRAME_RESEARCH_REVIEW_REQUIRED"
             and plan.get("recovery_receipts") and all(row[k] is None for k in
                 ("lease_executor_id", "lease_token_digest", "lease_expires_at"))
@@ -327,6 +461,10 @@ class KeyframeResearchService:
                     or (t["status"] == "Pending" and t["attempt_count"] == 0 and t["output_sha256"] is None)
                     for t in tasks))
         return {"job_id": job_id, "approval_id": approval["approval_id"],
+                **({"waiting_draft": True, "execution_supported": True,
+                    "scope_digest": request.waiting_draft.scope_digest,
+                    "candidate_status": "PENDING_HUMAN_REVIEW", "auto_retry": False}
+                   if request.waiting_draft is not None else {}),
                 "recovery_request_task_id": recovery_task,
                 "recovery_proposals": proposals, "continuation_candidate": continuation_candidate,
                 "request_digest": ApprovalService._request_digest(approval),
@@ -341,6 +479,8 @@ class KeyframeResearchService:
     def _task_receipt(task, plan):
         item = {"task_id": task["shot_id"], "status": task["status"],
                 "attempt_count": task["attempt_count"]}
+        if plan["request"].get("waiting_draft") is not None:
+            item.update(output_sha256=task["output_sha256"], prompt_id=task["comfy_prompt_id"])
         for record in plan.get("recovery_receipts", []):
             if record["task_id"] == task["shot_id"]:
                 item.update(recovery_provenance=record["provenance"],
@@ -459,6 +599,11 @@ class KeyframeResearchService:
                     "approval_id": approval["approval_id"],
                     "approval_request_digest": plan["approval_request_digest"],
                     "task": spec.model_dump(mode="json"),
+                    **({"waiting_scope_digest": request.waiting_draft.scope_digest}
+                       if request.waiting_draft is not None else {}),
+                    # 01. _load already verified the current independent delegate grant.
+                    **({"delegated_execution": True}
+                       if (approval["resolved_by"] or "").startswith(self._DELEGATE_PREFIX) else {}),
                     "task_digest": _digest(spec.model_dump(mode="json"))}
 
     def _lease(self, db, job_id, task_id, executor_id, token):
@@ -493,10 +638,18 @@ class KeyframeResearchService:
 
     def finish(self, job_id, task_id, executor_id, lease_token, *, success, output_sha256=None):
         with self.database.transaction() as db:
-            _, _, _, task = self._lease(db, job_id, task_id, executor_id, lease_token)
+            _, _, request, task = self._lease(db, job_id, task_id, executor_id, lease_token)
             if success and (not isinstance(output_sha256, str) or len(output_sha256) != 64
                             or any(c not in "0123456789abcdef" for c in output_sha256)):
                 raise ValueError("KEYFRAME_OUTPUT_HASH_REQUIRED")
+            # B completion must bind the actual submitted renderer ID first.
+            # Preserve the historical single-reference protocol for old jobs.
+            if success and request.waiting_draft is not None:
+                attempt = self._attempt(db, job_id, task)
+                if (not task["comfy_prompt_id"] or attempt["comfy_prompt_id"] != task["comfy_prompt_id"]
+                        or attempt["status"] != "Running" or attempt["executor_id"] != executor_id
+                        or output_sha256 == "0" * 64):
+                    raise ValueError("WAITING_DRAFT_SUBMISSION_EVIDENCE_REQUIRED")
             now = datetime.now(UTC).isoformat()
             status = "Succeeded" if success else "Failed"
             db.execute("UPDATE production_tasks SET status=?,output_sha256=?,updated_at=?,finished_at=? "
@@ -553,6 +706,8 @@ class KeyframeResearchService:
     def _recovery_facts(self, db, job_id):
         row, plan, request, approval, tasks = self._load(db, job_id, approved=False)
         now = datetime.now(UTC)
+        if request.waiting_draft is not None:
+            raise ValueError("WAITING_DRAFT_RECOVERY_NOT_SUPPORTED")
         # 03. Recovery is collection only. It cannot take over a live lease or
         #     undo an Owner revocation, failed task, or unrelated GPU operation.
         if (row["status"] != "Rendering" or approval["status"] != "Approved"
@@ -737,7 +892,7 @@ class KeyframeResearchService:
         with self.database.transaction() as db:
             row, plan, request, approval, tasks = self._load(db, job_id, approved=False)
             now = datetime.now(UTC)
-            if (row["plan_digest"] != plan_digest
+            if (request.waiting_draft is not None or row["plan_digest"] != plan_digest
                     or ApprovalService._request_digest(approval) != request_digest
                     or approval["status"] != "Approved"
                     or datetime.fromisoformat(approval["expires_at"]) > now

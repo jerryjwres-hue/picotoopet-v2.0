@@ -33,6 +33,9 @@ MIN_SHOT_SECONDS = 2.0
 MAX_BIBLE_SHOTS = 24
 # Conservative bound under ProductionTaskPlan.positive_prompt (5000).
 PROMPT_BUDGET_CHARS = 4500
+# Compiled scene is copied verbatim into ShotPlanItem.environment (1200).
+# The Owner-authored base scene remains capped at 300 in StateFactsV1.
+COMPOSED_SCENE_MAX_CHARS = 1200
 _ID = r"^[A-Za-z0-9_.-]+$"
 _Phrase = Annotated[str, Field(min_length=1, max_length=200)]
 
@@ -140,6 +143,12 @@ class SceneSpec(_Strict):
     palette: list[str] = Field(min_length=1, max_length=6)
 
 
+class CompiledSceneSpec(SceneSpec):
+    """Core-only lossless dynamic projection, not a legacy model input schema."""
+
+    environment_phrase: str = Field(min_length=1, max_length=COMPOSED_SCENE_MAX_CHARS)
+
+
 class CameraRules(_Strict):
     screen_direction: Literal["LEFT_TO_RIGHT", "RIGHT_TO_LEFT", "NONE"] = "NONE"
     allowed_movements: list[CameraMovement] = Field(min_length=1, max_length=6)
@@ -190,11 +199,18 @@ class PetOnlyVideoBibleDraft(VideoBibleDraft):
     product: None = None
 
 
+class DynamicPetOnlyVideoBibleDraft(PetOnlyVideoBibleDraft):
+    """Used exclusively by the deterministic, Owner-bound dynamic projection."""
+
+    scenes: list[SceneSpec | CompiledSceneSpec] = Field(min_length=1, max_length=8)
+
+
 class VideoBible(VideoBibleDraft):
     """Sealed, source-bound Bible persisted as ``stage_results["video_bible.v1"]``."""
 
     # Legacy product narratives retain their exact bytes; the new pet-only mode seals null.
     product: ProductIdentity | None = None
+    scenes: list[SceneSpec | CompiledSceneSpec] = Field(min_length=1, max_length=8)
     bible_id: str = Field(pattern=_ID, max_length=80)
     goal_id: str = Field(min_length=1, max_length=120)
     source_set_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -203,6 +219,15 @@ class VideoBible(VideoBibleDraft):
 
     @model_validator(mode="after")
     def _digest_matches_content(self) -> VideoBible:
+        # The long compiled environment is legal only for the dynamic pet branch.
+        # A sealed legacy product/static Bible retains the original 300-char limit.
+        if any(len(scene.environment_phrase) > 300 for scene in self.scenes):
+            markers = [
+                note for note in self.global_continuity_notes
+                if re.fullmatch(r"dynamic_motion_digest=[0-9a-f]{64}", note)
+            ]
+            if self.product is not None or len(markers) != 1:
+                raise ValueError("COMPILED_SCENE_REQUIRES_DYNAMIC_PET")
         if self.bible_digest != compute_bible_digest(self.model_dump(mode="json")):
             raise ValueError("bible_digest does not match content")
         return self
@@ -653,6 +678,19 @@ def evaluate_story_storyboard(
     if draft.camera_rules.screen_direction == "NONE":
         add("STORY_SCREEN_DIRECTION_UNSET", detail="fix the subject's screen direction")
 
+    # Only the Core-compiled waiting policy may retain one fixed full-body camera.
+    # Normal model drafts and legacy feeding stories still require progression.
+    fixed_waiting = (
+        isinstance(draft, (DynamicPetOnlyVideoBibleDraft, VideoBible))
+        and not product_required and subject.kind == "PET"
+        and "dynamic_camera_policy=waiting_fixed_full_body" in draft.global_continuity_notes
+        and any(re.fullmatch(r"dynamic_motion_digest=[0-9a-f]{64}", note)
+                for note in draft.global_continuity_notes)
+        and len(shots) == 3
+        and len({shot.camera_framing for shot in shots}) == 1
+        and shots[0].camera_framing in ("wide full-body shot", "medium full-body shot")
+        and all(shot.camera_movement is CameraMovement.STATIC for shot in shots)
+    )
     # Cause and effect: each shot ends exactly where the next begins.
     for index, shot in enumerate(shots[:-1]):
         following = shots[index + 1]
@@ -663,7 +701,8 @@ def evaluate_story_storyboard(
         else:
             add("STORY_STATE_GAP", shot.shot_id, "closing_state must equal next opening_state")
         if (
-            shot.camera_framing.casefold() == following.camera_framing.casefold()
+            not fixed_waiting
+            and shot.camera_framing.casefold() == following.camera_framing.casefold()
             and shot.camera_movement is following.camera_movement
         ):
             add("STORY_CAMERA_NO_PROGRESSION", shot.shot_id, "change framing or movement")

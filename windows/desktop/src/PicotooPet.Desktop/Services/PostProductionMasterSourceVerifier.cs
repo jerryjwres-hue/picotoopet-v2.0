@@ -468,7 +468,14 @@ internal sealed class PostProductionMasterSourceVerifier
             throw new MasterCompositionException(code);
         }
         var bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
-        return JsonSerializer.Deserialize<T>(bytes, StrictJson) ?? throw new MasterCompositionException(code);
+        if (bytes.Length is <= 0 or > MaximumManifestBytes)
+            throw new MasterCompositionException(code);
+        // 01. Historical C004 used Encoding.UTF8, which emits EF BB BF.
+        //     Strip exactly one UTF-8 preamble for parsing only; the on-disk
+        //     bytes, lineage hashes, strict JSON and all field checks stay intact.
+        var offset = bytes.AsSpan().StartsWith(Encoding.UTF8.GetPreamble()) ? 3 : 0;
+        return JsonSerializer.Deserialize<T>(bytes.AsSpan(offset), StrictJson)
+            ?? throw new MasterCompositionException(code);
     }
 
     private static void EnsureExistingRoot(string root)

@@ -1,4 +1,6 @@
+using System.IO;
 using System.Text.Json;
+using PicotooPet.Desktop.Services;
 using System.Text.Json.Nodes;
 using PicotooPet.Desktop.Core.Contracts;
 using PicotooPet.Desktop.ViewModels;
@@ -10,12 +12,50 @@ internal static class StudioStoryPackPanelSmokeTests
 {
     public static void Run()
     {
+        // 持久化测试使用临时目录，验证跨实例恢复和角色/项目/宠物/风格隔离。
+        var root = Path.Combine(Path.GetTempPath(), "picotoo-style-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new StudioStyleAssetStore(root);
+            var a = "asset-" + new string('a', 64);
+            var b = "asset-" + new string('b', 64);
+            SmokeAssert.True(store.TrySave("project-a", "pet:maotai", 0, "character", a), "save A");
+            SmokeAssert.True(store.TrySave("project-a", "pet:maotai", 1, "character", b), "save B");
+            var reopened = new StudioStyleAssetStore(root);
+            SmokeAssert.Equal(a, reopened.Read("project-a", "pet:maotai", 0, "character"), "restore A");
+            SmokeAssert.Equal(b, reopened.Read("project-a", "pet:maotai", 1, "character"), "restore B");
+            SmokeAssert.True(reopened.Read("project-b", "pet:maotai", 0, "character") is null
+                && reopened.Read("project-a", "pet:other", 0, "character") is null
+                && reopened.Read("project-a", "pet:maotai", 0, "scene") is null, "no scope leak");
+            SmokeAssert.True(!reopened.TrySave("project-a", "pet:maotai", 0, "character", "invalid")
+                && !reopened.TrySave("project-a", "pet:maotai", 0, "../style", a), "reject invalid index");
+            SmokeAssert.Equal(a, reopened.Read("project-a", "pet:maotai", 0, "character"), "old index retained");
+            foreach (var path in Directory.GetFiles(root, "*.ref", SearchOption.AllDirectories))
+                File.WriteAllText(path, "corrupt");
+            SmokeAssert.True(reopened.Read("project-a", "pet:maotai", 1, "character") is null, "reject corruption");
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+
         var vm = CreativeIntelligencePanelViewModel.CreateForSmokeTest(
             Array.Empty<CreativeEligibleSourceRecord>());
         SmokeAssert.True(!vm.CanPreviewStoryPack, "空 StoryPack 不应允许预览");
         // 一键示例仅改内存草稿，不会接 Mac、创建 Job 或开启 GPU。
         vm.LoadMaotaiDinnerPilotDraft();
         SmokeAssert.True(vm.CanPreviewStoryPack, "三镜头草稿载入后应允许手动只读检查");
+        SmokeAssert.Equal("pet:maotai", vm.StoryOwnerSubjectKey, "显式试片主体键");
+        SmokeAssert.True(!CreativeIntelligencePanelViewModel.IsValidStoryOwnerSubject("")
+            && !CreativeIntelligencePanelViewModel.IsValidStoryOwnerSubject("pet:BAD")
+            && CreativeIntelligencePanelViewModel.IsValidStoryOwnerSubject("pet:synthetic"),
+            "禁止空主体或非法主体进入旧 Goal 入口");
+        var wireGoal = CreativeIntelligencePanelViewModel.CreateBoundStoryGoalRequest(
+            "纯宠物视频，3个镜头，每个镜头4秒。", "pet:synthetic");
+        var goalJson = JsonElement.Parse(JsonSerializer.Serialize(wireGoal));
+        SmokeAssert.Equal("pet:synthetic", goalJson.GetProperty("owner_subject_key").GetString(),
+            "旧入口必须真实传输已选择的主体键");
+        var legacyGeneric = JsonElement.Parse(JsonSerializer.Serialize(
+            new HumanGoalCreateRequest("product.research", "Fixture", "standard")));
+        SmokeAssert.True(!legacyGeneric.TryGetProperty("owner_subject_key", out _),
+            "非宠物通用 Goal 保持原有合同");
         var pilot = JsonElement.Parse(vm.StoryPackJson);
         SmokeAssert.Equal("maotai_dinner_p0_draft_v1",
             pilot.GetProperty("episode_id").GetString(), "载入了错误的首片示例");
@@ -180,6 +220,25 @@ internal static class StudioStoryPackPanelSmokeTests
         SmokeAssert.True(!vm.CanCreateStoryGoal && vm.StoryPackPreviewStatus.Contains("重新只读检查", StringComparison.Ordinal),
             "素材改变必须令原预览与 Goal 准入失效");
         Console.WriteLine("STUDIO_ASSET_DRAFT_BINDING=PASS; STALE_DRAFT_REJECTED=PASS");
+
+        // 04. A/B drafts remain independent, including registered IDs.
+        var originalStyleDraft = vm.StoryPackJson;
+        SmokeAssert.True(vm.TrySwitchStoryStyle(1), "B profile switch");
+        SmokeAssert.Equal(string.Empty, vm.StoryPackJson, "B must not inherit A assets");
+        vm.LoadDynamicDinnerPilotDraft();
+        SmokeAssert.Equal("shortform.soft_cgi.v1", vm.StoryGuidancePreset, "B preset");
+        SmokeAssert.True(!vm.StoryPackJson.Contains(characterId, StringComparison.Ordinal)
+            && !vm.StoryPackJson.Contains(sceneId, StringComparison.Ordinal)
+            && !vm.StoryPackJson.Contains(styleId, StringComparison.Ordinal), "A assets leaked into B");
+        var bDraft = vm.StoryPackJson;
+        SmokeAssert.True(vm.TrySwitchStoryStyle(0), "A profile switch");
+        SmokeAssert.Equal(originalStyleDraft, vm.StoryPackJson, "A draft unchanged");
+        SmokeAssert.True(vm.StoryGuidancePreset is null, "legacy no preset");
+        SmokeAssert.True(vm.TrySwitchStoryStyle(1), "B restore");
+        SmokeAssert.Equal(bDraft, vm.StoryPackJson, "B draft unchanged");
+        SmokeAssert.True(vm.TryBeginAssetImport(bDraft), "freeze during import");
+        SmokeAssert.True(!vm.TrySwitchStoryStyle(0), "busy style change denied");
+        vm.EndAssetImport();
 
         vm.StoryPackJson = string.Empty;
         SmokeAssert.True(!vm.CanPreviewStoryPack, "清空草稿应立即关闭按钮");

@@ -105,6 +105,13 @@ public sealed partial class MacCoreProductionClient : IAsyncDisposable
         }, cancellationToken);
     }
 
+    // 01. Read-only current Core authority, not a lease or a renderer call.
+    public Task<ProductionDelegatedWanAdmissionRecord> GetDelegatedWanAdmissionAsync(
+        string productionJobId, CancellationToken cancellationToken = default) =>
+        SendJsonAsync<ProductionDelegatedWanAdmissionRecord>(
+            HttpMethod.Get, $"api/v1/production/jobs/{Escape(productionJobId)}/delegated-wan-admission",
+            null, cancellationToken);
+
     public Task<ProductionPlanRecord> GetPlanAsync(
         string productionJobId,
         CancellationToken cancellationToken = default) =>

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using PicotooPet.Desktop.Core.Contracts;
+using PicotooPet.Desktop.Core.Production;
 
 namespace PicotooPet.Desktop.Services;
 
@@ -35,7 +36,7 @@ internal sealed class FinalVideoQaLineageValidator
             if (goal.ProductionJobId != job.ProductionJobId || goal.ProductionStatus != "production_ready"
                 || job.Status != "production_ready" || goal.CreativeStatus != "creative_ready"
                 || goal.CreativePackageId != job.CreativePackageId || goal.CreativePackageDigest != job.CreativePackageDigest
-                || plan.SchemaVersion != "1.0" || plan.ProductionJobId != job.ProductionJobId
+                || !IsSupportedPlan(goal, job, plan) || plan.ProductionJobId != job.ProductionJobId
                 || plan.CreativePackageId != job.CreativePackageId || plan.CreativePackageDigest != job.CreativePackageDigest
                 || plan.ProjectKey != job.ProjectKey || plan.ProductionProfile != job.ProductionProfile
                 || package.ProductionJobId != job.ProductionJobId || package.CreativePackageId != job.CreativePackageId
@@ -119,6 +120,35 @@ internal sealed class FinalVideoQaLineageValidator
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
         { throw new FinalVideoQaException("ARTIFACT_INVALID"); }
     }
+    // 01. Technical QA may observe completed delegated work even after its grant
+    //     expires or is revoked. This is not a claim, approval or GPU admission.
+    internal static bool IsSupportedPlan(GoalVideoContinuationRecord goal,
+        ProductionJobRecord job, ProductionPlanRecord plan)
+    {
+        if (plan.SchemaVersion == "1.0") return true;
+        if (plan.SchemaVersion != "1.1" || plan.Tasks is not { Length: 3 }
+            || plan.ProductionProfile != "production.comfyui.v1"
+            || plan.ProjectKey != "goal-" + goal.GoalId
+            || plan.Tasks.Any(t => t.RenderIntent != "IMAGE_TO_VIDEO" || t.ReferenceAsset is null))
+            return false;
+        try
+        {
+            // 02. Reuse the shipping Worker reference identity validator, not a
+            //     parallel QA policy that treats arbitrary v1.1 input as trusted.
+            ProductionExecutionService.ValidateV11FrozenReferenceIdentities(job.ProductionJobId, plan);
+        }
+        catch (ProductionWorkerException) { return false; }
+        var refs = plan.Tasks.Select(t => t.ReferenceAsset!).ToArray();
+        var first = refs[0];
+        return refs.All(r => r.GoalId == goal.GoalId && r.CreativeJobId == goal.CreativeJobId
+                    && r.ApprovalId == first.ApprovalId
+                    && r.ApprovalRequestDigest == first.ApprovalRequestDigest
+                    && FinalQaIdentity.Sha(r.ApprovalRequestDigest)
+                    && FinalQaIdentity.Sha(r.SourceDigest))
+            && refs.Select(r => r.Sha256).Distinct(StringComparer.Ordinal).Count() == 3
+            && job.IdempotencyKey == "delegated-wan-v11-" + first.ApprovalId + "-" + first.ApprovalRequestDigest;
+    }
+
     private static bool Id(string? s) => s is { Length: > 0 and <= 160 } && !s.Any(char.IsControl);
     internal static long ValidateTiming(ProductionPlanRecord plan)
     {

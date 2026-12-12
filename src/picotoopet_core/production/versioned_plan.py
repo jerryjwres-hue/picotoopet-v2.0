@@ -177,7 +177,7 @@ class WorkerWitnessV11(BaseModel):
     worker_executable_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     journal_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     journal_generation: int = Field(ge=0, strict=True)
-    journal_state: Literal["NO_PRIOR_POST", "BOUND_RECOVERY", "UNCERTAIN"]
+    journal_state: Literal["NO_PRIOR_POST", "PREPARED_NO_POST", "BOUND_RECOVERY", "UNCERTAIN"]
     references: tuple[WorkerReferenceSnapshotWitnessV11, ...] = Field(min_length=1, max_length=12)
     signature: str = Field(pattern=r"^[0-9a-f]{128}$")
 

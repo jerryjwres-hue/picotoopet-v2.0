@@ -6,14 +6,36 @@ from picotoopet_core.api.routes.production import execute_production
 from picotoopet_core.production.keyframe_research import (
     KeyframeResearchRequest, KeyframeResearchService, KeyframeResearchWitness, KeyframeRecoveryEvidence,
 )
+from picotoopet_core.production.waiting_keyframe_draft import (
+    WaitingDraftScopeRequest, preview_waiting_draft_scope, waiting_draft_task_contract,
+)
 from picotoopet_core.security.auth import require_auth
+from picotoopet_core.security.owner_auth import require_production_principal
+from picotoopet_core.security.owner_principal import OwnerPrincipal
 
 router = APIRouter(dependencies=[Depends(require_auth)])
+# 01. Separate existing protected credential; never promote the device token.
+delegated_router = APIRouter()
 
 
 def _service(request: Request):
     services = request.app.state.services
-    return KeyframeResearchService(services.database, services.approvals)
+    return KeyframeResearchService(services.database, services.approvals, services)
+
+
+# Read-only B StoryPack scope; deliberately not the old C8B ZIP admission.
+@router.post("/production/keyframe-research/waiting-draft-preview")
+def preview_waiting_draft(payload: WaitingDraftScopeRequest, request: Request):
+    return execute_production(lambda: preview_waiting_draft_scope(request.app.state.services, payload))
+
+
+@router.post("/production/keyframe-research/waiting-draft-round-preview")
+def preview_waiting_round(payload: WaitingDraftScopeRequest, request: Request):
+    def prepare():
+        scope = preview_waiting_draft_scope(request.app.state.services, payload)
+        return {"scope": scope, "tasks": waiting_draft_task_contract(scope),
+                "execution_supported": True, "gpu_post_authorized": False}
+    return execute_production(prepare)
 
 
 @router.post("/production/keyframe-research", status_code=201)
@@ -31,6 +53,13 @@ class Reauthorization(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     plan_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@delegated_router.post("/production/keyframe-research/{job_id}/delegated-approve")
+def delegated_approve(job_id: str, payload: Reauthorization, request: Request,
+                      principal: OwnerPrincipal = Depends(require_production_principal)):
+    return execute_production(lambda: _service(request).approve_delegated_round(
+        job_id, payload.request_digest, payload.plan_digest, principal))
 
 
 @router.post("/production/keyframe-research/{job_id}/reauthorize", status_code=201)

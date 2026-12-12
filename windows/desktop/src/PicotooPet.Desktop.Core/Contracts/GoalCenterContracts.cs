@@ -14,7 +14,9 @@ public sealed record GoalTemplateRecord(
 public sealed record HumanGoalCreateRequest(
     [property: JsonPropertyName("goal_type")] string GoalType,
     [property: JsonPropertyName("objective")] string Objective,
-    [property: JsonPropertyName("depth")] string Depth);
+    [property: JsonPropertyName("depth")] string Depth,
+    [property: JsonPropertyName("owner_subject_key"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? OwnerSubjectKey = null);
 
 /// <summary>Mac Core 的耐久 Goal 只读投影。</summary>
 public sealed record HumanGoalRecord(

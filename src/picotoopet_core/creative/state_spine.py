@@ -70,6 +70,9 @@ class AllowedEvent(StrEnum):
     NOTICE_BOWL = "NOTICE_BOWL"
     APPROACH_BOWL = "APPROACH_BOWL"
     BEGIN_EATING = "BEGIN_EATING"
+    SNIFF_EMPTY_BOWL = "SNIFF_EMPTY_BOWL"
+    LOOK_UP_DISAPPOINTED = "LOOK_UP_DISAPPOINTED"
+    SIT_AND_WAIT = "SIT_AND_WAIT"
 
 
 class EvidenceBindingV1(_Strict):
@@ -193,10 +196,13 @@ class StateFactsV1(_Strict):
         dynamic_events = {
             AllowedEvent.NOTICE_BOWL, AllowedEvent.APPROACH_BOWL, AllowedEvent.BEGIN_EATING,
         }
+        waiting_events = {
+            AllowedEvent.SNIFF_EMPTY_BOWL, AllowedEvent.LOOK_UP_DISAPPOINTED, AllowedEvent.SIT_AND_WAIT,
+        }
         if self.pose_lock.fixed:
             if not set(self.allowed_events) <= static_events:
                 raise ValueError("STATE_FACTS_STATIC_SCOPE_INVALID")
-        elif self.facts_version != 2 or set(self.allowed_events) != dynamic_events:
+        elif self.facts_version != 2 or set(self.allowed_events) not in (dynamic_events, waiting_events):
             raise ValueError("STATE_FACTS_DYNAMIC_SCOPE_INVALID")
         return self
 

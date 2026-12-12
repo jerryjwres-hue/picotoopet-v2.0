@@ -338,7 +338,7 @@ public sealed class FinalVideoAssemblyService : IFinalVideoAssembler
             await File.WriteAllTextAsync(
                 manifestTemporary,
                 JsonSerializer.Serialize(manifest, ManifestJsonOptions),
-                Encoding.UTF8,
+                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
                 cancellationToken).ConfigureAwait(false);
             File.Move(manifestTemporary, manifestPath, overwrite: false);
             return new FinalVideoArtifact(

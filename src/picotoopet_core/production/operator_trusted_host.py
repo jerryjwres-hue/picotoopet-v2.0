@@ -84,6 +84,69 @@ def require_b_key_locked(connection, key_id: str, executor_id: str):
     return key
 
 
+def prepared_journal_digest(job_id: str, task_id: str, plan_digest: str, graph_digest: str) -> str:
+    # 01. Domain-separated digest of one exact pre-POST journal identity.
+    return hashlib.sha256("\n".join((
+        "picotoopet.wan.prepared.v1", job_id, task_id, plan_digest, graph_digest,
+    )).encode("utf-8")).hexdigest()
+
+
+def require_prepared_recovery_locked(repository, job, plan, tasks, key_id: str, executor_id: str):
+    """Recover only the same first reservation on the same signed private host."""
+    connection = repository.database.connection
+    key = require_b_key_locked(connection, key_id, executor_id)
+    first = min(plan.tasks, key=lambda task: task.order)
+    if (not connection.in_transaction or first.reference_asset is None
+            or job.status.value not in {"Claimed", "Rendering"}
+            or job.lease_executor_id != executor_id
+            or job.lease_expires_at is None or job.lease_expires_at > datetime.now(UTC)):
+        raise ValueError("PRODUCTION_V11_PREPARED_RECOVERY_UNVERIFIED")
+    # 02. No bound prompt, completed output, failed attempt, or other shot may be reset.
+    for task in tasks.values():
+        first_reserved = (task.production_task_id == first.production_task_id
+                          and task.status.value == "Running" and task.attempt_count == 1)
+        if (not first_reserved and (task.status.value != "Pending" or task.attempt_count != 0)
+                or any(value is not None for value in (
+                    task.comfy_prompt_id, task.output_relpath, task.output_sha256,
+                    task.output_bytes, task.finished_at, task.failure_code))):
+            raise ValueError("PRODUCTION_V11_PREPARED_RECOVERY_UNVERIFIED")
+    attempts = connection.execute("SELECT * FROM production_attempts WHERE production_job_id=?",
+                                  (job.production_job_id,)).fetchall()
+    count = tasks[first.production_task_id].attempt_count
+    if len(attempts) != count or count not in (0, 1):
+        raise ValueError("PRODUCTION_V11_PREPARED_RECOVERY_UNVERIFIED")
+    if count and (attempts[0]["production_task_id"] != first.production_task_id
+                  or attempts[0]["attempt_number"] != 1 or attempts[0]["status"] != "Running"
+                  or attempts[0]["executor_id"] != executor_id
+                  or attempts[0]["comfy_prompt_id"] is not None
+                  or attempts[0]["finished_at"] is not None):
+        raise ValueError("PRODUCTION_V11_PREPARED_RECOVERY_UNVERIFIED")
+    # 03. Bind the new proof to the actual previously admitted lease, key and graph.
+    old = connection.execute(
+        "SELECT c.* FROM production_worker_challenges c JOIN production_jobs j "
+        "ON c.production_job_id=j.production_job_id AND c.admitted_lease_token_digest=j.lease_token_digest "
+        "WHERE j.production_job_id=? AND c.consumed_at IS NOT NULL",
+        (job.production_job_id,),
+    ).fetchone()
+    if (old is None or old["key_id"] != key_id or old["executor_id"] != executor_id
+            or old["plan_digest"] != job.plan_digest or not old["admitted_witness_json"]
+            or hashlib.sha256(old["admitted_witness_json"].encode()).hexdigest() != old["admitted_witness_sha256"]):
+        raise ValueError("PRODUCTION_V11_PREPARED_RECOVERY_UNVERIFIED")
+    prior = WorkerWitnessV11.model_validate_json(old["admitted_witness_json"])
+    if (prior.production_job_id != job.production_job_id or prior.plan_digest != job.plan_digest
+            or prior.executor_id != executor_id or prior.worker_key_id != key_id
+            or prior.journal_state not in {"NO_PRIOR_POST", "PREPARED_NO_POST"}
+            or hashlib.sha256(prior.nonce.encode()).hexdigest() != old["nonce_digest"]):
+        raise ValueError("PRODUCTION_V11_PREPARED_RECOVERY_UNVERIFIED")
+    _verify_ed25519(key["public_key_hex"], prior.signature, prior.signed_payload())
+    reference = next((item for item in prior.references
+                      if item.production_task_id == first.production_task_id), None)
+    if reference is None:
+        raise ValueError("PRODUCTION_V11_PREPARED_RECOVERY_UNVERIFIED")
+    return prior, prepared_journal_digest(job.production_job_id, first.production_task_id,
+                                          job.plan_digest, reference.graph_digest)
+
+
 def admit_claim_locked(repository, production_job_id: str, executor_id: str,
                        witness: WorkerWitnessV11) -> str:
     connection = repository.database.connection
@@ -107,9 +170,15 @@ def admit_claim_locked(repository, production_job_id: str, executor_id: str,
         (production_job_id, executor_id, datetime.now(UTC).isoformat()),
     ).fetchone() is not None:
         raise ValueError("PRODUCTION_V11_WORKER_LEASE_ACTIVE")
-    # First pilot requires every shot to be untouched. A known old POST or even
-    # an unbound reservation must stop for reconciliation, never create retry.
-    if (witness.journal_state != "NO_PRIOR_POST"
+    # 04. Only a new signed Prepared witness can rotate the same pre-POST lease.
+    #     An ordinary clean witness still cannot displace any prior attempt.
+    if witness.journal_state == "PREPARED_NO_POST":
+        prior, journal_digest = require_prepared_recovery_locked(
+            repository, job, plan, tasks, witness.worker_key_id, executor_id)
+        if (witness.journal_generation != 1 or witness.journal_digest != journal_digest
+                or witness.references != prior.references):
+            raise ValueError("PRODUCTION_V11_PREPARED_RECOVERY_UNVERIFIED")
+    elif (witness.journal_state != "NO_PRIOR_POST"
         or connection.execute("SELECT 1 FROM production_attempts WHERE production_job_id=? LIMIT 1",
                               (production_job_id,)).fetchone() is not None
         or any(task.status.value != "Pending" or task.attempt_count != 0

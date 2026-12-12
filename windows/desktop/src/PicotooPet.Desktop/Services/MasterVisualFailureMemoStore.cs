@@ -11,7 +11,10 @@ namespace PicotooPet.Desktop.Services;
 /// </summary>
 public sealed class MasterVisualFailureMemoStore
 {
-    private const string MemoSchema = "picotoo.c009.master-visual-failure.v1";
+    private const string MemoSchema = "picotoo.c009.master-visual-failure.v2";
+    // 01. Revision 2 recognizes legacy UTF-8 BOM manifests. A v1 negative
+    //     observation is not a valid result of the corrected verifier.
+    private const string ValidationRevision = "visual-failure-state-v2";
     private const int MaximumMemoBytes = 512;
     private readonly string _root;
     private readonly string _finalRoot;
@@ -34,7 +37,7 @@ public sealed class MasterVisualFailureMemoStore
         if (string.IsNullOrWhiteSpace(local))
             throw new DirectoryNotFoundException("LOCAL_APP_DATA_NOT_FOUND");
         return new MasterVisualFailureMemoStore(
-            Path.Combine(local, "PicotooPet", "PostProduction", "VisualFailureMemo", "v1"),
+            Path.Combine(local, "PicotooPet", "PostProduction", "VisualFailureMemo", "v2"),
             Path.Combine(local, "PicotooPet", "FinalVideos"),
             Path.Combine(local, "PicotooPet", "PostProduction", "TextOverlay", "v1"));
     }
@@ -54,7 +57,7 @@ public sealed class MasterVisualFailureMemoStore
 
         var parts = new List<string>
         {
-            "visual-failure-state-v1",
+            ValidationRevision,
             input.C004.ProductionJobId,
             input.C004.ProductionPackageDigest,
             input.C004.Sha256,

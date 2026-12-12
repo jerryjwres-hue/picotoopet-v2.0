@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, Literal
@@ -19,9 +20,24 @@ from picotoopet_core.autonomous.evidence_ledger import (
 )
 from picotoopet_core.creative.director import parse_goal_directives
 from picotoopet_core.creative.dynamic_pet_story import (
-    DYNAMIC_PET_POLICY, build_dynamic_motion_proposal,
+    DYNAMIC_POLICIES, DYNAMIC_WAITING_POLICY, DynamicFeedingV1, DynamicWaitingV1,
+    build_dynamic_motion_proposal,
+    compose_dynamic_environment,
 )
-from picotoopet_core.domain.storypack_scoped_goal import load_bound_dynamic_storypack
+from picotoopet_core.domain.storypack_scoped_goal import (
+    ScopedStoryGoalRequest,
+    effective_storypack_binding,
+    load_bound_dynamic_storypack,
+    prepare_scoped_story_goal,
+)
+from picotoopet_core.autonomous.goal_recovery import (
+    original_goal_constraints, verified_owner_recovery,
+)
+from picotoopet_core.creative.research_guidance import (
+    ResearchGuidanceV1,
+    recovered_research_guidance,
+)
+from picotoopet_core.creative.profiles import creative_profile_definition
 from picotoopet_core.creative.service import schedule_after_owner_commit
 from picotoopet_core.creative.source import NormalizedCreativeSourceSet
 from picotoopet_core.creative.state_spine import (
@@ -128,8 +144,11 @@ class OwnerStructuredReviewPreviewRequest(_Strict):
     review_actor_id: str = Field(min_length=1, max_length=80)
     proposal_digest: str = Field(pattern=_DIGEST)
     decisions: list[OwnerStructuredFieldDecision] = Field(max_length=64)
-    story_policy_opt_in: Literal["static-pet-story-v1.0.0", "dynamic-pet-feeding-v1.0.0"] | None = None
+    story_policy_opt_in: Literal["static-pet-story-v1.0.0", "dynamic-pet-feeding-v1.0.0", "dynamic-pet-waiting-v1.0.0"] | None = None
     confirmed_motion_digest: str | None = Field(
+        default=None, pattern=_DIGEST, exclude_if=lambda value: value is None,
+    )
+    confirmed_guidance_digest: str | None = Field(
         default=None, pattern=_DIGEST, exclude_if=lambda value: value is None,
     )
 
@@ -179,6 +198,12 @@ class OwnerStructuredReviewProposal(_Strict):
     dynamic_motion_proposal: dict[str, Any] | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    research_guidance: ResearchGuidanceV1 | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    research_guidance_digest: str | None = Field(
+        default=None, pattern=_DIGEST, exclude_if=lambda value: value is None,
+    )
 
 
 class OwnerStructuredReviewPreview(_Strict):
@@ -199,7 +224,10 @@ class OwnerStructuredReviewPreview(_Strict):
     confirmed_motion_digest: str | None = Field(
         default=None, pattern=_DIGEST, exclude_if=lambda value: value is None,
     )
-    story_policy_opt_in: Literal["static-pet-story-v1.0.0", "dynamic-pet-feeding-v1.0.0"] | None = None
+    confirmed_guidance_digest: str | None = Field(
+        default=None, pattern=_DIGEST, exclude_if=lambda value: value is None,
+    )
+    story_policy_opt_in: Literal["static-pet-story-v1.0.0", "dynamic-pet-feeding-v1.0.0", "dynamic-pet-waiting-v1.0.0"] | None = None
 
 
 class OwnerStructuredReviewCommitRequest(_Strict):
@@ -243,7 +271,10 @@ class OwnerStructuredReviewCommit(_Strict):
     preview_digest: str = Field(pattern=_DIGEST)
     facts_id: str
     facts_digest: str = Field(pattern=_DIGEST)
-    story_policy_opt_in: Literal["static-pet-story-v1.0.0", "dynamic-pet-feeding-v1.0.0"] | None = None
+    story_policy_opt_in: Literal["static-pet-story-v1.0.0", "dynamic-pet-feeding-v1.0.0", "dynamic-pet-waiting-v1.0.0"] | None = None
+    confirmed_guidance_digest: str | None = Field(
+        default=None, pattern=_DIGEST, exclude_if=lambda value: value is None,
+    )
 
 
 class _EvidenceCandidate(_Strict):
@@ -268,13 +299,395 @@ class _Snapshot(_Strict):
     dynamic_motion_proposal: dict[str, Any] | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    research_guidance: ResearchGuidanceV1 | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+
+
+class OwnerSubjectRecoveryRequest(_Strict):
+    """Explicit, source-bound request; never an Owner facts commitment."""
+
+    creative_job_id: str = Field(min_length=1, max_length=100)
+    subject_key: str = Field(pattern=r"^pet:[a-z0-9][a-z0-9-]{1,63}$", max_length=68)
+    source_set_digest: str = Field(pattern=_DIGEST)
+    objective_digest: str = Field(pattern=_DIGEST)
+    constraints_digest: str = Field(pattern=_DIGEST)
+    research_guidance: ResearchGuidanceV1 | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    scoped_story: ScopedStoryGoalRequest | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+
+
+class OwnerDynamicProjectionResumeRequest(_Strict):
+    """Same-Job CPU continuation bound to the existing Owner commitment."""
+
+    creative_job_id: str = Field(min_length=1, max_length=100)
+    commitment_id: str = Field(min_length=1, max_length=160)
+    source_set_digest: str = Field(pattern=_DIGEST)
+
+
+class OwnerDynamicProjectionResumeResult(_Strict):
+    goal_id: str
+    creative_job_id: str
+    commitment_id: str
+    task_id: str
+    parent_task_id: str
+    failed_stage_run_id: str
+    previous_failure: Literal["CREATIVE_DYNAMIC_PROJECTION_REJECTED"] = (
+        "CREATIVE_DYNAMIC_PROJECTION_REJECTED"
+    )
+    new_model_calls_authorized: Literal[False] = False
+    gpu_post_authorized: Literal[False] = False
+
+
+class OwnerSubjectRecoveryResult(_Strict):
+    goal_id: str
+    creative_job_id: str
+    subject_key: str
+    recovery_digest: str = Field(pattern=_DIGEST)
+    owner_commitment_created: Literal[False] = False
+    creative_task_created: Literal[False] = False
 
 
 class OwnerStructuredReviewService:
     """Resolve and review typed owner facts without running a model or a scheduler."""
 
-    def __init__(self, database: Database) -> None:
+    def __init__(self, database: Database, *, services: Any = None) -> None:
         self.database = database
+        self._services = services
+
+    def _validate_source_evidence(
+        self, row: Any, source: NormalizedCreativeSourceSet, subject_key: str,
+        *, services: Any = None,
+    ) -> None:
+        """Resolve canonical IDs and historical workflow-local search aliases separately."""
+        aliases = {key for key in source.evidence_ids if re.fullmatch(r"search-[0-9]{2}", key)}
+        # 01. Ledger records are authoritative only under their canonical IDs.
+        #      A search alias must never resolve to another Goal's ledger record.
+        for evidence_id in source.evidence_ids:
+            evidence = self.database.fetchone(
+                "SELECT subject_key FROM canonical_evidence WHERE evidence_id=?",
+                (evidence_id,),
+            )
+            if evidence_id in aliases:
+                if evidence is not None:
+                    raise OwnerStructuredReviewError(409, "OWNER_REVIEW_SOURCE_EVIDENCE_MISSING")
+                continue
+            if evidence is None:
+                raise OwnerStructuredReviewError(409, "OWNER_REVIEW_SOURCE_EVIDENCE_MISSING")
+            key = evidence["subject_key"]
+            if isinstance(key, str) and key.startswith("pet:") and key != subject_key:
+                raise OwnerStructuredReviewError(409, "OWNER_SUBJECT_RECOVERY_CONFLICT")
+        if not aliases:
+            return
+
+        # 02. Older ownerless Goals used search-NN within a single Discovery result.
+        #      Validate both actual prior workflow results and the complete frozen
+        #      source projection. Never insert aliases into canonical_evidence.
+        services = services if services is not None else self._services
+        try:
+            from picotoopet_core.autonomous.human_pipeline import _handoff_evidence
+
+            original = original_goal_constraints(
+                json.loads(row["constraints_json"]), goal_id=row["goal_id"],
+            )
+            if (
+                services is None or services.database is not self.database
+                or not row["workflow_id"] or "owner_subject_key" in original
+                or "storypack_binding" in original
+                or source.result_package_ids or source.result_digests
+                or source.project_key != f"goal-{row['goal_id']}"
+            ):
+                raise ValueError("LEGACY_SEARCH_SCOPE_INVALID")
+            workflow = services.workflows.get_workflow(row["workflow_id"])
+            documents = {}
+            for step_key, result_type, digest in (
+                ("research-evidence", "autonomous.discovery.v1", row["discovery_result_hash"]),
+                ("evidence-synthesis", "autonomous.goal_synthesis.v1", row["synthesis_result_hash"]),
+            ):
+                steps = [step for step in workflow.steps if step.step_key == step_key]
+                if len(steps) != 1 or not steps[0].task_id:
+                    raise ValueError("LEGACY_SEARCH_STEP_MISSING")
+                record = services.result_records.get_for_task(steps[0].task_id)
+                if record.result_type != result_type or record.object_hash != digest:
+                    raise ValueError("LEGACY_SEARCH_RESULT_MISMATCH")
+                documents[step_key] = services.results.read_json(digest, max_bytes=256 * 1024)
+            discovery, synthesis = documents["research-evidence"], documents["evidence-synthesis"]
+            if discovery.get("objective") != row["objective"] or synthesis.get("goal_id") != row["goal_id"]:
+                raise ValueError("LEGACY_SEARCH_GOAL_MISMATCH")
+            raw_search = discovery.get("search_evidence")
+            if not isinstance(raw_search, list):
+                raise ValueError("LEGACY_SEARCH_RESULT_INVALID")
+            for alias in aliases:
+                matching = [
+                    item for item in raw_search if isinstance(item, dict)
+                    and item.get("evidence_id") == alias
+                ]
+                if len(matching) != 1 or any(
+                    not isinstance(matching[0].get(field), str) or not matching[0][field].strip()
+                    for field in ("query", "output_excerpt")
+                ):
+                    raise ValueError("LEGACY_SEARCH_REFERENCE_INVALID")
+            _, usable = _handoff_evidence(discovery)
+            used = synthesis.get("evidence_ids")
+            statements = synthesis.get("findings")
+            if (
+                not isinstance(used, list) or not used
+                or any(not isinstance(key, str) for key in used)
+                or sorted(set(used)) != source.evidence_ids
+                or not set(used).issubset({item["evidence_id"] for item in usable})
+                or not isinstance(statements, list) or not statements
+                or len(source.findings) != len(statements[:24])
+            ):
+                raise ValueError("LEGACY_SEARCH_SYNTHESIS_INVALID")
+            synthesis_hash = row["synthesis_result_hash"]
+            for rank, (statement, finding) in enumerate(zip(statements[:24], source.findings, strict=True), 1):
+                if not isinstance(statement, str) or not statement.strip():
+                    raise ValueError("LEGACY_SEARCH_FINDING_INVALID")
+                expected = {
+                    "rank": rank, "analysis": statement[:2000],
+                    "claim_status": "unverified_inference", "evidence_ids": used,
+                }
+                if (
+                    finding.finding != expected or finding.finding_digest != canonical_sha256(expected)
+                    or finding.finding_rank != rank or finding.evidence_ids != used
+                    or finding.source_finding_ref != f"goal-synthesis:{synthesis_hash}:finding:{rank}"
+                    or finding.result_package_id != f"goal-synthesis:{synthesis_hash}"
+                    or finding.result_digest != synthesis_hash
+                    or finding.work_package_id != f"goal:{row['goal_id']}"
+                ):
+                    raise ValueError("LEGACY_SEARCH_FINDING_MISMATCH")
+            # 03. The coordinator hashes the original results first; CreativeService
+            #     then freezes a second digest with objective, profile and templates.
+            #     Reproduce BOTH layers rather than comparing a raw digest to a job digest.
+            prior_source_digest = canonical_sha256({
+                "goal_id": row["goal_id"],
+                "discovery_result_hash": row["discovery_result_hash"],
+                "synthesis_result_hash": synthesis_hash,
+                "findings": [item.finding_digest for item in source.findings],
+                "evidence_ids": source.evidence_ids,
+            })
+            profile = creative_profile_definition(row["creative_profile"])
+            combined_source_digest = canonical_sha256({
+                "source_set_digest": prior_source_digest,
+                "project_key": source.project_key,
+                "profile": profile.profile_id,
+                "objective_digest": row["objective_digest"],
+                "templates": [stage.template_version for stage in profile.stages],
+            })
+            if combined_source_digest != source.source_set_digest:
+                raise ValueError("LEGACY_SEARCH_SOURCE_DIGEST_MISMATCH")
+        except (KeyError, TypeError, ValueError, RuntimeError, OSError) as error:
+            raise OwnerStructuredReviewError(409, "OWNER_REVIEW_SOURCE_EVIDENCE_MISSING") from error
+
+        # 03. These verified references remain unverified research inference.
+        #      They are not Owner facts, asset approvals, or new ledger records.
+
+    def recover_subject(
+        self,
+        goal_id: str,
+        request: OwnerSubjectRecoveryRequest,
+        principal: OwnerPrincipal,
+        *,
+        services: Any = None,
+    ) -> OwnerSubjectRecoveryResult:
+        """Recover only an unstarted, explicitly selected local pet Goal.
+
+        Source and objective identities remain immutable. The normal proposal,
+        preview and Owner commitment still have to succeed before scheduling.
+        """
+        self._authorize_subject(principal, request.subject_key)
+        recovery = {
+            "schema": "owner_subject_recovery.v1",
+            "goal_id": goal_id,
+            "actor_id": principal.actor_id,
+            "registry_revision": principal.registry_revision,
+            **request.model_dump(mode="json"),
+        }
+        # 01. Acquire the same write lock used by queue and Owner commitments.
+        with self.database.transaction() as connection:
+            row = connection.execute(
+                "SELECT g.*,s.creative_job_id,s.source_set_digest,s.source_set_json,"
+                "s.discovery_result_hash,s.synthesis_result_hash,"
+                "j.project_key,j.creative_profile,j.creative_objective,j.objective_digest,"
+                "j.source_set_digest AS job_source_digest,j.status AS job_status,"
+                "j.current_stage,j.creative_package_id,j.deep_ai_handoff_id,j.finished_at "
+                "FROM autonomous_goals g "
+                "JOIN creative_goal_source_sets s ON s.goal_id=g.goal_id "
+                "JOIN creative_jobs j ON j.creative_job_id=s.creative_job_id "
+                "WHERE g.goal_id=?",
+                (goal_id,),
+            ).fetchone()
+            if row is None:
+                raise OwnerStructuredReviewError(404, "OWNER_REVIEW_GOAL_SOURCE_NOT_FOUND")
+            try:
+                constraints = json.loads(row["constraints_json"])
+                source = NormalizedCreativeSourceSet.model_validate_json(row["source_set_json"])
+            except (TypeError, ValueError) as error:
+                raise OwnerStructuredReviewError(
+                    409, "OWNER_REVIEW_GOAL_SOURCE_INVALID"
+                ) from error
+            if (
+                not isinstance(constraints, dict)
+                or row["origin"] != "human"
+                or row["intent_type"] != "video.creative"
+                or row["creative_job_id"] != request.creative_job_id
+                or row["project_key"] != f"goal-{goal_id}"
+                or source.project_key != row["project_key"]
+                or row["creative_profile"] != "creative.content_plan.v2"
+                or constraints.get("local_video_preferred") is not True
+                or not parse_goal_directives(row["objective"]).pet_only
+                or row["creative_objective"] != row["objective"][:2000]
+                or row["objective_digest"] != request.objective_digest
+                or row["objective_digest"]
+                != canonical_sha256({"objective": row["creative_objective"] or ""})
+                or source.source_set_digest != request.source_set_digest
+                or row["source_set_digest"] != request.source_set_digest
+                or row["job_source_digest"] != request.source_set_digest
+                or source.result_package_ids or source.result_digests
+                or not source.findings or not source.evidence_ids
+            ):
+                raise OwnerStructuredReviewError(409, "OWNER_REVIEW_GOAL_SOURCE_INVALID")
+
+            # 02. Validate the optional dynamic supplement using existing managed
+            # asset and claim checks; never accept a caller-supplied trusted binding.
+            if request.scoped_story is not None:
+                directives = parse_goal_directives(row["objective"])
+                if (
+                    services is None or services.database is not self.database
+                    or request.scoped_story.owner_subject_key != request.subject_key
+                    or request.scoped_story.storypack.dynamic_motion is None
+                    # Recovery has exactly one guidance slot, at the envelope root.
+                    or request.scoped_story.research_guidance is not None
+                    or directives.shot_count != 3 or directives.shot_seconds != 4
+                    or directives.text_to_video_only
+                ):
+                    raise OwnerStructuredReviewError(409, "OWNER_SUBJECT_DYNAMIC_SCOPE_CONFLICT")
+                try:
+                    _, binding = prepare_scoped_story_goal(request.scoped_story, services)
+                except ValueError as error:
+                    raise OwnerStructuredReviewError(
+                        409, "OWNER_SUBJECT_DYNAMIC_SCOPE_INVALID"
+                    ) from error
+                recovery["scoped_story_binding"] = binding
+            recovery_digest = canonical_sha256(recovery)
+            result = OwnerSubjectRecoveryResult(
+                goal_id=goal_id, creative_job_id=request.creative_job_id,
+                subject_key=request.subject_key, recovery_digest=recovery_digest,
+            )
+            recovery["recovery_digest"] = recovery_digest
+
+            # 03. Validate source lineage on first recovery and exact replay.
+            self._validate_source_evidence(row, source, request.subject_key, services=services)
+
+            # 04. Never overwrite an existing or already scoped StoryPack binding.
+            if "owner_subject_key" in constraints:
+                try:
+                    prior = verified_owner_recovery(
+                        constraints, goal_id=goal_id, creative_job_id=request.creative_job_id,
+                        source_set_digest=request.source_set_digest,
+                        objective_digest=request.objective_digest,
+                    )
+                except ValueError as error:
+                    raise OwnerStructuredReviewError(409, "OWNER_SUBJECT_RECOVERY_INVALID") from error
+                if constraints["owner_subject_key"] == request.subject_key and prior == recovery:
+                    return result
+                raise OwnerStructuredReviewError(409, "OWNER_SUBJECT_ALREADY_BOUND")
+            if (
+                "storypack_binding" in constraints
+                or "owner_subject_recovery" in constraints
+                or canonical_sha256(constraints) != request.constraints_digest
+            ):
+                raise OwnerStructuredReviewError(409, "OWNER_SUBJECT_RECOVERY_STALE")
+
+            # 03. Recovery is forbidden after any execution or review commitment.
+            job_id = request.creative_job_id
+            if (
+                row["job_status"] != "Ready"
+                or any(row[key] is not None for key in (
+                    "current_stage", "creative_package_id", "deep_ai_handoff_id", "finished_at"
+                ))
+                or connection.execute(
+                    "SELECT 1 FROM creative_stage_runs WHERE creative_job_id=?", (job_id,)
+                ).fetchone()
+                or connection.execute(
+                    "SELECT 1 FROM creative_packages WHERE creative_job_id=?", (job_id,)
+                ).fetchone()
+                or connection.execute(
+                    "SELECT 1 FROM creative_deep_ai_handoffs WHERE creative_job_id=?", (job_id,)
+                ).fetchone()
+                or connection.execute(
+                    "SELECT 1 FROM tasks WHERE resource_tag=? OR idempotency_key=? "
+                    "OR (task_type='creative.content_plan.v1' "
+                    "AND json_extract(payload_json,'$.creative_job_id')=?)",
+                    (f"creative:{job_id}", f"creative:{job_id}:content-plan:v1", job_id),
+                ).fetchone()
+                or connection.execute(
+                    "SELECT 1 FROM canonical_evidence WHERE goal_id=? "
+                    "AND source='owner_structured_review'", (goal_id,),
+                ).fetchone()
+            ):
+                raise OwnerStructuredReviewError(409, "OWNER_SUBJECT_RECOVERY_ALREADY_STARTED")
+
+            # 05. Record the authenticated operation, without writing facts or queueing work.
+            constraints["owner_subject_key"] = request.subject_key
+            constraints["owner_subject_recovery"] = recovery
+            updated = connection.execute(
+                "UPDATE autonomous_goals SET constraints_json=?,updated_at=? "
+                "WHERE goal_id=? AND constraints_json=? AND updated_at=?",
+                (
+                    json.dumps(constraints, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+                    datetime.now(UTC).isoformat(),
+                    goal_id, row["constraints_json"], row["updated_at"],
+                ),
+            )
+            if updated.rowcount != 1:
+                raise OwnerStructuredReviewError(409, "OWNER_SUBJECT_RECOVERY_STALE")
+        return result
+
+    def resume_dynamic_projection(
+        self, goal_id: str, request: OwnerDynamicProjectionResumeRequest,
+        principal: OwnerPrincipal,
+    ) -> OwnerDynamicProjectionResumeResult:
+        """Authorize a continuation, with no new Owner facts or production rights."""
+        from picotoopet_core.creative.execution import load_trusted_pet_creative_binding
+        from picotoopet_core.creative.projection_resume import enqueue_projection_resume
+
+        if self._services is None:
+            raise OwnerStructuredReviewError(409, "CREATIVE_PROJECTION_RESUME_UNAVAILABLE")
+        with self.database.transaction() as connection:
+            snapshot = self._snapshot(goal_id)
+            self._authorize_subject(principal, snapshot.subject_key)
+            if (
+                snapshot.creative_job_id != request.creative_job_id
+                or snapshot.source_set_digest != request.source_set_digest
+            ):
+                raise OwnerStructuredReviewError(409, "CREATIVE_PROJECTION_RESUME_STALE")
+            try:
+                job = self._services.creative_repository.get_job(request.creative_job_id)
+                binding = load_trusted_pet_creative_binding(self.database, job)
+            except (KeyError, ValueError) as error:
+                raise OwnerStructuredReviewError(409, "CREATIVE_PROJECTION_RESUME_STALE") from error
+            self._authorize_actor(principal, binding.review_actor_id)
+            if (
+                binding.goal_id != goal_id or binding.commitment_id != request.commitment_id
+                or binding.dynamic_pack is None
+            ):
+                raise OwnerStructuredReviewError(409, "CREATIVE_PROJECTION_RESUME_STALE")
+            try:
+                task, marker = enqueue_projection_resume(
+                    self._services, connection, job, binding,
+                )
+            except (KeyError, ValueError, OSError) as error:
+                raise OwnerStructuredReviewError(409, "CREATIVE_PROJECTION_RESUME_NOT_ELIGIBLE") from error
+            return OwnerDynamicProjectionResumeResult(
+                goal_id=goal_id, creative_job_id=job.creative_job_id,
+                commitment_id=binding.commitment_id, task_id=task.task_id,
+                parent_task_id=task.parent_task_id,
+                failed_stage_run_id=marker.failed_stage.stage_run_id,
+            )
 
     def proposal(
         self,
@@ -300,6 +713,9 @@ class OwnerStructuredReviewService:
         }
         if snapshot.dynamic_motion_proposal is not None:
             document["dynamic_motion_proposal"] = snapshot.dynamic_motion_proposal
+        if snapshot.research_guidance is not None:
+            document["research_guidance"] = snapshot.research_guidance.model_dump(mode="json")
+            document["research_guidance_digest"] = snapshot.research_guidance.digest
         document["proposal_digest"] = canonical_sha256(document)
         return OwnerStructuredReviewProposal.model_validate(document)
 
@@ -330,13 +746,21 @@ class OwnerStructuredReviewService:
         # A static or missing policy on a dynamic Goal never silently downgrades the story.
         if motion is not None:
             if (
-                request.story_policy_opt_in != DYNAMIC_PET_POLICY
+                request.story_policy_opt_in != motion["policy"]
                 or request.confirmed_motion_digest != motion["motion_digest"]
             ):
                 raise OwnerStructuredReviewError(409, "OWNER_REVIEW_DYNAMIC_MOTION_CONFIRMATION_REQUIRED")
             review_document["confirmed_motion_digest"] = request.confirmed_motion_digest
-        elif request.story_policy_opt_in == DYNAMIC_PET_POLICY or request.confirmed_motion_digest is not None:
+        elif request.story_policy_opt_in in DYNAMIC_POLICIES or request.confirmed_motion_digest is not None:
             raise OwnerStructuredReviewError(409, "OWNER_REVIEW_DYNAMIC_SCOPE_REQUIRED")
+        # 01. Select the exact research content; never treat it as an Owner fact.
+        expected_guidance = (
+            proposal.research_guidance.digest if proposal.research_guidance is not None else None
+        )
+        if request.confirmed_guidance_digest != expected_guidance:
+            raise OwnerStructuredReviewError(409, "OWNER_REVIEW_GUIDANCE_CONFIRMATION_REQUIRED")
+        if expected_guidance is not None:
+            review_document["confirmed_guidance_digest"] = expected_guidance
         review_digest = canonical_sha256(review_document)
         values: dict[str, JsonValue] = {}
         bindings: dict[str, dict[str, object]] = {}
@@ -428,15 +852,16 @@ class OwnerStructuredReviewService:
                     story_policy_opt_in=request.story_policy_opt_in,
                 )
         if motion is not None:
-            # Only the exact feeding motion vocabulary and reviewed camera/support
-            # choices can be used; the initial posture must be standing.
+            # Require the exact reviewed vocabulary and camera/support for this policy.
+            waiting = motion["policy"] == DYNAMIC_WAITING_POLICY
             details = motion["motion"]
             if (
                 state_facts.facts_version != 2
                 or state_facts.pose_lock.fixed
                 or state_facts.pose_lock.body_pose.strip().casefold() != "standing"
                 or state_facts.pose_lock.head_direction.strip().casefold()
-                != "looking away from the bowl"
+                != ("looking at the bowl" if waiting else "looking away from the bowl")
+                or {item.value for item in state_facts.allowed_events} != {item["event"] for item in motion["shots"]}
                 or state_facts.pose_lock.support_surface != details["support_surface"]
                 or not {item["framing"] for item in motion["shots"]} <= set(
                     state_facts.camera_lock.allowed_framings
@@ -449,6 +874,21 @@ class OwnerStructuredReviewService:
                     reasons=("OWNER_REVIEW_DYNAMIC_POLICY_PREREQUISITES_INVALID",),
                     state_facts=None,
                     story_policy_opt_in=request.story_policy_opt_in,
+                )
+            # Reject over-budget composed text before commitment, without truncating
+            # or changing any Owner-confirmed scene or motion facts.
+            try:
+                compose_dynamic_environment(
+                    state_facts.scene_lock.environment,
+                    state_facts.scene_lock.temporary_accessories,
+                    (DynamicWaitingV1 if waiting else DynamicFeedingV1).model_validate(details),
+                )
+            except ValueError:
+                return self._preview_result(
+                    proposal=proposal, review_digest=review_digest,
+                    outcome="NEEDS_HUMAN",
+                    reasons=("CREATIVE_DYNAMIC_SCENE_PROJECTION_TOO_LONG",),
+                    state_facts=None, story_policy_opt_in=request.story_policy_opt_in,
                 )
         return self._preview_result(
             proposal=proposal,
@@ -476,6 +916,8 @@ class OwnerStructuredReviewService:
         request_document = request.model_dump(mode="json")
         if request.preview_request.confirmed_motion_digest is None:
             request_document["preview_request"].pop("confirmed_motion_digest", None)
+        if request.preview_request.confirmed_guidance_digest is None:
+            request_document["preview_request"].pop("confirmed_guidance_digest", None)
         request_fingerprint = canonical_sha256(
             {
                 "actor_id": principal.actor_id,
@@ -701,6 +1143,10 @@ class OwnerStructuredReviewService:
                 "story_policy_opt_in": preview.story_policy_opt_in,
                 "state_facts": facts.model_dump(mode="json"),
                 **(
+                    {"confirmed_guidance_digest": preview.confirmed_guidance_digest}
+                    if preview.confirmed_guidance_digest is not None else {}
+                ),
+                **(
                     {"confirmed_motion_digest": preview.confirmed_motion_digest}
                     if preview.confirmed_motion_digest is not None else {}
                 ),
@@ -819,6 +1265,7 @@ class OwnerStructuredReviewService:
                 facts_id=facts.facts_id,
                 facts_digest=facts.facts_digest,
                 story_policy_opt_in=value.get("story_policy_opt_in"),
+                confirmed_guidance_digest=value.get("confirmed_guidance_digest"),
             )
         except (KeyError, TypeError, ValidationError, ValueError) as error:
             raise OwnerStructuredReviewError(409, "OWNER_REVIEW_COMMIT_RECORD_INVALID") from error
@@ -856,14 +1303,24 @@ class OwnerStructuredReviewService:
         ):
             raise OwnerStructuredReviewError(409, "OWNER_REVIEW_GOAL_SOURCE_INVALID")
 
+        try:
+            verified_owner_recovery(
+                constraints, goal_id=row["goal_id"], creative_job_id=row["creative_job_id"],
+                source_set_digest=row["source_set_digest"], objective_digest=row["objective_digest"],
+            )
+            research_guidance = recovered_research_guidance(constraints)
+        except ValueError as error:
+            raise OwnerStructuredReviewError(409, "OWNER_REVIEW_GUIDANCE_INVALID") from error
+
         dynamic_motion_proposal = None
-        if "storypack_binding" in constraints:
-            try:
-                bound_pack = load_bound_dynamic_storypack(constraints["storypack_binding"])
+        try:
+            scope = effective_storypack_binding(constraints)
+            if scope is not None:
+                bound_pack = load_bound_dynamic_storypack(scope)
                 if bound_pack is not None:
                     dynamic_motion_proposal = build_dynamic_motion_proposal(bound_pack)
-            except ValueError as error:
-                raise OwnerStructuredReviewError(409, "OWNER_REVIEW_DYNAMIC_SCOPE_INVALID") from error
+        except ValueError as error:
+            raise OwnerStructuredReviewError(409, "OWNER_REVIEW_DYNAMIC_SCOPE_INVALID") from error
 
         subject_rows = self.database.fetchall(
             "SELECT * FROM canonical_evidence WHERE subject_key=? ORDER BY evidence_id LIMIT 5001",
@@ -871,21 +1328,7 @@ class OwnerStructuredReviewService:
         )
         if len(subject_rows) > 5000:
             raise OwnerStructuredReviewError(409, "OWNER_REVIEW_SOURCE_LIMIT_EXCEEDED")
-        known_ids = (
-            {
-                item["evidence_id"]
-                for item in self.database.fetchall(
-                    "SELECT evidence_id FROM canonical_evidence WHERE evidence_id IN ("
-                    + ",".join("?" for _ in source_set.evidence_ids)
-                    + ")",
-                    tuple(source_set.evidence_ids),
-                )
-            }
-            if source_set.evidence_ids
-            else set()
-        )
-        if known_ids != set(source_set.evidence_ids):
-            raise OwnerStructuredReviewError(409, "OWNER_REVIEW_SOURCE_EVIDENCE_MISSING")
+        self._validate_source_evidence(row, source_set, subject_key)
 
         summaries = tuple(self._evidence_summary(item) for item in subject_rows)
         raw_candidates = tuple(
@@ -950,6 +1393,7 @@ class OwnerStructuredReviewService:
             evidence=summaries,
             candidates=candidates,
             dynamic_motion_proposal=dynamic_motion_proposal,
+            research_guidance=research_guidance,
         )
 
     @staticmethod
@@ -1273,7 +1717,7 @@ class OwnerStructuredReviewService:
         outcome: Literal["READY", "NEEDS_HUMAN"],
         reasons: tuple[str, ...],
         state_facts: StateFactsV1 | None,
-        story_policy_opt_in: Literal["static-pet-story-v1.0.0", "dynamic-pet-feeding-v1.0.0"] | None,
+        story_policy_opt_in: Literal["static-pet-story-v1.0.0", "dynamic-pet-feeding-v1.0.0", "dynamic-pet-waiting-v1.0.0"] | None,
     ) -> OwnerStructuredReviewPreview:
         document: dict[str, object] = {
             "schema_version": "owner_structured_review.preview.v1",
@@ -1291,5 +1735,7 @@ class OwnerStructuredReviewService:
         }
         if proposal.dynamic_motion_proposal is not None:
             document["confirmed_motion_digest"] = proposal.dynamic_motion_proposal["motion_digest"]
+        if proposal.research_guidance is not None:
+            document["confirmed_guidance_digest"] = proposal.research_guidance.digest
         document["preview_digest"] = canonical_sha256(document)
         return OwnerStructuredReviewPreview.model_validate(document)
