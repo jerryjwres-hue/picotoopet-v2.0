@@ -270,6 +270,12 @@ public sealed class ProductionExecutionService : IProductionJobExecutor, IAsyncD
                 references.Add(task.ProductionTaskId, await store.PrepareAsync(originalPlan, task,
                     originalDigest, ProductionSubmissionJournal.GraphDigest(graph), _journal, cancellationToken).ConfigureAwait(false));
             }
+            // 01. All staged inputs must actually be visible to the running
+            //     Comfy process before any lease or GPU submission.
+            if (ShippingReferences is not null)
+                foreach (var snapshot in references.Snapshots)
+                    await _comfy.VerifyInputAsync(snapshot.RelativePath, snapshot.Measurement.SnapshotSha256,
+                        snapshot.Measurement.SnapshotBytes, cancellationToken).ConfigureAwait(false);
             foreach (var task in originalPlan.Tasks)
                 preparedGraphs.Add(task.ProductionTaskId, ProductionSubmissionJournal.GraphDigest(
                     BuildPrompt(productionJobId, task, preflight, references.Get(task.ProductionTaskId)?.RelativePath)));
@@ -334,7 +340,7 @@ public sealed class ProductionExecutionService : IProductionJobExecutor, IAsyncD
                 {
                     await ExecuteTaskAsync(claim, task, originalDigest, preflight, lifetime.Token, references.Get(task.ProductionTaskId),
                         preparedGraphs.GetValueOrDefault(task.ProductionTaskId),
-                        preparedRecovery?.TaskId == task.ProductionTaskId ? preparedRecovery : null)
+                        preparedRecovery?.TaskId == task.ProductionTaskId ? preparedRecovery : null, gpu)
                         .ConfigureAwait(false);
                     ObserveShot(new(productionJobId, task.ProductionTaskId, observed.AttemptCount,
                         knownPrompt, timer.ElapsedMilliseconds, "CORE_COMMITTED"));
@@ -478,7 +484,7 @@ public sealed class ProductionExecutionService : IProductionJobExecutor, IAsyncD
     private async Task ExecuteTaskAsync(ProductionClaimRecord claim, ProductionTaskPlanRecord task, string planDigest,
         ProductionPreflightSnapshot preflight, CancellationToken cancellationToken,
         DurableReferenceSnapshot? reference = null, string? preparedGraphDigest = null,
-        ProductionSubmission? preparedRecovery = null)
+        ProductionSubmission? preparedRecovery = null, ProductionSubmissionJournal.GpuLease? gpu = null)
     {
         var snapshot = claim.Tasks.SingleOrDefault(t => t.ProductionTaskId == task.ProductionTaskId)
             ?? throw new ProductionWorkerException("PRODUCTION_TASK_SNAPSHOT_MISSING");
@@ -630,7 +636,20 @@ public sealed class ProductionExecutionService : IProductionJobExecutor, IAsyncD
                 state = state with { Phase = "Submitting" }; _journal.Save(state);
                 if (reference is not null) await reference.ReauthorizeAsync(cancellationToken).ConfigureAwait(false);
             }
-            promptId = await _comfy.SubmitPromptAsync(prompt, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                promptId = await _comfy.SubmitPromptAsync(prompt, cancellationToken).ConfigureAwait(false);
+            }
+            catch (ComfyValidationRejectedException rejected) when (claim.Plan.SchemaVersion == "1.1"
+                && ShippingReferences is not null && gpu is not null && task.Order == 1
+                && claim.Tasks.All(t => t.Status != "Succeeded") && state.RejectionEvidenceSha256 is null)
+            {
+                // 02. Explicit response, not a timeout or empty history. Preserve
+                //     the same Core attempt and the bounded rejection evidence.
+                _journal.RecordRejectedBeforeEnqueue(state, rejected.EvidenceSha256,
+                    "comfy_validation_response_v1", gpu);
+                throw new ProductionWorkerException("COMFY_PROMPT_VALIDATION_REJECTED");
+            }
         }
         state = state with { PromptId = promptId, Phase = "Submitted" }; _journal.Save(state);
         await _session.MarkProductionAttemptAsync(claim.ProductionJobId, task.ProductionTaskId,
@@ -681,7 +700,13 @@ public sealed class ProductionExecutionService : IProductionJobExecutor, IAsyncD
                 || ProductionSubmissionJournal.GraphDigest(BuildPrompt(claim.ProductionJobId, task, preflight, reference?.RelativePath)) != graphDigest
                 || reference is not null && reference.Measurement.GraphDigest != graphDigest)
                 throw new ProductionWorkerException("MEDIA_SUBMISSION_IDENTITY_CONFLICT");
-            if (reference is not null) await reference.RecheckForWitnessAsync(cancellationToken).ConfigureAwait(false);
+            if (reference is not null)
+            {
+                await reference.RecheckForWitnessAsync(cancellationToken).ConfigureAwait(false);
+                if (ShippingReferences is not null)
+                    await _comfy.VerifyInputAsync(reference.RelativePath, reference.Measurement.SnapshotSha256,
+                        reference.Measurement.SnapshotBytes, cancellationToken).ConfigureAwait(false);
+            }
             if (_journal.Read(expected.JobId, expected.TaskId) != expectedJournal
                 || _journal.Pending().Any(p => p.JobId != expected.JobId || p.TaskId != expected.TaskId))
                 throw new ProductionWorkerException("MEDIA_PENDING_RECONCILIATION");
@@ -723,7 +748,7 @@ public sealed class ProductionExecutionService : IProductionJobExecutor, IAsyncD
             throw new ProductionWorkerException("MEDIA_RECOVERY_OUTPUT_EXISTS");
     }
 
-    private static JsonObject BuildPrompt(string jobId, ProductionTaskPlanRecord task, ProductionPreflightSnapshot preflight,
+    internal static JsonObject BuildPrompt(string jobId, ProductionTaskPlanRecord task, ProductionPreflightSnapshot preflight,
         string? durableInput = null, bool requireInput = true)
     {
         var template = ComfyWorkflowCatalog.Load(task.WorkflowId!);
@@ -819,7 +844,7 @@ public sealed class ProductionExecutionService : IProductionJobExecutor, IAsyncD
         return Path.GetRelativePath(inputRoot, path).Replace('\\', '/');
     }
 
-    private static string BuildFilenamePrefix(string jobId, ProductionTaskPlanRecord task)
+    internal static string BuildFilenamePrefix(string jobId, ProductionTaskPlanRecord task)
     {
         var safeShot = new string(task.ShotId
             .Select(character => char.IsLetterOrDigit(character) || character is '-' or '_' ? character : '-')

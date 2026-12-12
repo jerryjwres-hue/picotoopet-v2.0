@@ -189,6 +189,36 @@ internal static class ThreeShotAcceptanceGateTests
         P0ThreeShotAcceptanceGate.DisableDelegatedWanAtPath(path);
         RecoveryTests.Assert(Mode() == "hold" && journal.Pending().Single() == recovery,
             "stop preserves the original reservation");
+        // 06. A legacy rejected request is reconciled only with exact paired logs.
+        var submitted = recovery with { Phase = "Submitting" };
+        journal.Save(submitted);
+        var now = DateTimeOffset.UtcNow;
+        const string image = "PicotooPet/references/example/worker.png";
+        var worker = $"{now:O}\tINFO\tP0_SHOT_METRIC job={submitted.JobId} task={submitted.TaskId} attempts_at_claim=1 known_prompt=False wall_ms=5 result=TRANSPORT_UNCERTAIN visual_quality=UNVERIFIED\n"
+            + $"{now:O}\tERROR\tP0 journal 恢复失败，禁止调度新 GPU 作业 | HttpRequestException: COMFY_HTTP_ERROR:400\n";
+        var server = "got prompt\nFailed to validate prompt for output 1\nInvalid image file: " + image
+            + "\nOutput will be ignored\ninvalid prompt: prompt_outputs_failed_validation";
+        Reject("MEDIA_REJECTION_RECONCILIATION_UNVERIFIED", () =>
+            DelegatedWanConfigurationCommand.RequireHistoricalRejection(submitted, image, now, worker, "empty history"));
+        Reject("MEDIA_REJECTION_RECONCILIATION_UNVERIFIED", () =>
+            DelegatedWanConfigurationCommand.RequireHistoricalRejection(submitted, image, now, worker.Replace("400", "500"), server));
+        var evidence = DelegatedWanConfigurationCommand.RequireHistoricalRejection(submitted, image, now, worker, server);
+        using (var gpu = journal.AcquireGpu())
+        {
+            var prepared = journal.RecordRejectedBeforeEnqueue(submitted, evidence, "local_operator_log_reconciliation_v1", gpu);
+            RecoveryTests.Assert(prepared.IsPreparedFor(JobId, recovery.TaskId, Digest)
+                && prepared.RejectionEvidenceSha256 == evidence, "audited rejection stays on same intent");
+            journal.Save(prepared with { Phase = "Submitting" });
+            Reject("MEDIA_REJECTION_RECONCILIATION_UNVERIFIED", () =>
+                journal.RecordRejectedBeforeEnqueue(prepared with { Phase = "Submitting" }, evidence,
+                    "local_operator_log_reconciliation_v1", gpu));
+            journal.Save(prepared);
+        }
+        Enable(Good);
+        RecoveryTests.Assert(journal.Pending().Single().RejectionEvidenceSha256 == evidence,
+            "configuration cannot erase rejection evidence");
+        P0ThreeShotAcceptanceGate.DisableDelegatedWanAtPath(path);
+        Console.WriteLine("DELEGATED_WAN_REJECTED_RECONCILIATION=PASS; GPU_POST=0");
         Console.WriteLine("DELEGATED_WAN_PREPARED_UPGRADE=PASS; GPU_POST=0");
         Console.WriteLine("DELEGATED_WAN_CONFIGURATION=PASS; GPU_POST=0");
     }

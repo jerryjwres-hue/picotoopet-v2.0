@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Cryptography;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -39,6 +40,8 @@ public sealed class ComfyProductionClient : IAsyncDisposable
         var handler = new SocketsHttpHandler
         {
             ConnectTimeout = TimeSpan.FromSeconds(4),
+            AllowAutoRedirect = false,
+            UseProxy = false,
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
             PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2),
             MaxConnectionsPerServer = 2,
@@ -76,6 +79,40 @@ public sealed class ComfyProductionClient : IAsyncDisposable
 
     public Task<JsonObject> GetQueueAsync(CancellationToken cancellationToken = default) =>
         SendJsonAsync(HttpMethod.Get, "queue", null, cancellationToken);
+
+    // 01. Prove the live renderer serves the exact pinned input, not merely a
+    //     local file under a guessed Desktop data root. This is GET-only.
+    public async Task VerifyInputAsync(string relativePath, string expectedSha256, long expectedBytes,
+        CancellationToken ct = default)
+    {
+        if (expectedBytes is <= 0 or > 32 * 1024 * 1024
+            || expectedSha256.Length != 64 || relativePath.Contains('\\') || relativePath.Contains(':')
+            || relativePath.Split('/').Any(part => part is "" or "." or ".."))
+            throw new ProductionWorkerException("COMFY_LIVE_INPUT_INVALID");
+        var split = relativePath.LastIndexOf('/');
+        if (split < 1) throw new ProductionWorkerException("COMFY_LIVE_INPUT_INVALID");
+        var route = "view?type=input&filename=" + Uri.EscapeDataString(relativePath[(split + 1)..])
+            + "&subfolder=" + Uri.EscapeDataString(relativePath[..split]);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        using var response = await _client.GetAsync(route, HttpCompletionOption.ResponseHeadersRead,
+            timeout.Token).ConfigureAwait(false);
+        if (response.StatusCode != HttpStatusCode.OK)
+            throw new ProductionWorkerException("COMFY_LIVE_INPUT_MISMATCH");
+        await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = new byte[64 * 1024];
+        long total = 0;
+        int count;
+        while ((count = await stream.ReadAsync(buffer, timeout.Token).ConfigureAwait(false)) > 0)
+        {
+            total += count;
+            if (total > expectedBytes) throw new ProductionWorkerException("COMFY_LIVE_INPUT_MISMATCH");
+            hash.AppendData(buffer, 0, count);
+        }
+        if (total != expectedBytes || Convert.ToHexStringLower(hash.GetHashAndReset()) != expectedSha256)
+            throw new ProductionWorkerException("COMFY_LIVE_INPUT_MISMATCH");
+    }
 
     /// <summary>向固定 loopback ComfyUI 提交已经过 validator 的 API graph。</summary>
     public async Task<string> SubmitPromptAsync(
@@ -127,6 +164,26 @@ public sealed class ComfyProductionClient : IAsyncDisposable
             cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
+            // 02. Only the actual POST response with Comfy's structured
+            //     all-output validation rejection establishes no enqueue.
+            if (method == HttpMethod.Post && relativeUri == "prompt" && response.StatusCode == HttpStatusCode.BadRequest)
+            {
+                await using var rejectedStream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+                using var rejectedBody = await ReadBoundedAsync(rejectedStream, cancellationToken).ConfigureAwait(false);
+                var body = rejectedBody.ToArray();
+                try
+                {
+                    using var doc = JsonDocument.Parse(body);
+                    var value = doc.RootElement;
+                    if (value.ValueKind == JsonValueKind.Object && !value.TryGetProperty("prompt_id", out _)
+                        && value.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object
+                        && error.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String
+                        && type.GetString() == "prompt_outputs_failed_validation"
+                        && value.TryGetProperty("node_errors", out var nodes) && nodes.ValueKind == JsonValueKind.Object)
+                        throw new ComfyValidationRejectedException(Convert.ToHexStringLower(SHA256.HashData(body)));
+                }
+                catch (JsonException) { /* Other 400 responses remain uncertain. */ }
+            }
             throw new HttpRequestException(
                 $"COMFY_HTTP_ERROR:{(int)response.StatusCode}",
                 inner: null,
@@ -184,4 +241,11 @@ public sealed class ComfyProductionClient : IAsyncDisposable
         }
         return ValueTask.CompletedTask;
     }
+}
+
+// 03. A typed response observed synchronously from the exact /prompt call.
+public sealed class ComfyValidationRejectedException(string evidenceSha256)
+    : HttpRequestException("COMFY_PROMPT_VALIDATION_REJECTED", null, HttpStatusCode.BadRequest)
+{
+    public string EvidenceSha256 { get; } = evidenceSha256;
 }

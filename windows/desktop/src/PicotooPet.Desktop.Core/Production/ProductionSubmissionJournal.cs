@@ -12,10 +12,18 @@ public sealed record ProductionSubmission(string JobId, string TaskId, string Pl
     string? PreviousPromptId = null, DateTimeOffset? PreviousTaskUpdatedAtUtc = null,
     // 01. Omitted fields preserve the legacy Wan JSON shape and digest.
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Renderer = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? VendorStartFrameAssetId = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? VendorStartFrameAssetId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RejectionEvidenceSha256 = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RejectionEvidenceKind = null)
 {
     public const string LtxRenderer = "ltx.desktop.local.i2v.v1";
     public const string KeyframeResearchRenderer = "qwen.keyframe.research.v1";
+
+    // 01. An archived rejection does not change the frozen graph or task.
+    //     Prepared means no potentially enqueued POST for the next send.
+    public bool IsPreparedFor(string jobId, string taskId, string planDigest) =>
+        this with { RejectionEvidenceSha256 = null, RejectionEvidenceKind = null }
+            == new ProductionSubmission(jobId, taskId, planDigest, GraphDigest, "Prepared", null);
 
     // 02. Legacy records have no renderer field and continue to mean Wan.
     [JsonIgnore]
@@ -168,6 +176,31 @@ public sealed class ProductionSubmissionJournal
         catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException)
         { throw new ProductionWorkerException("MEDIA_JOURNAL_INVALID"); }
     }
+    // 02. One bounded repair of a first Wan reservation, never an arbitrary
+    //     reset. The original rejection evidence remains in every later phase.
+    public ProductionSubmission RecordRejectedBeforeEnqueue(ProductionSubmission expected,
+        string evidenceSha256, string evidenceKind, GpuLease gpu)
+    {
+        gpu.RequireOwnedBy(this);
+        if (expected != new ProductionSubmission(expected.JobId, expected.TaskId, expected.PlanDigest,
+                expected.GraphDigest, "Submitting", null)
+            || !Sha(evidenceSha256) || evidenceKind is not ("comfy_validation_response_v1" or "local_operator_log_reconciliation_v1")
+            || Pending().Count != 1 || Read(expected.JobId, expected.TaskId) != expected)
+            throw new ProductionWorkerException("MEDIA_REJECTION_RECONCILIATION_UNVERIFIED");
+        var prepared = expected with { Phase = "Prepared", RejectionEvidenceSha256 = evidenceSha256,
+            RejectionEvidenceKind = evidenceKind };
+        Save(prepared);
+        return prepared;
+    }
+
+    public DateTimeOffset LastWriteUtc(ProductionSubmission expected, GpuLease gpu)
+    {
+        gpu.RequireOwnedBy(this);
+        if (Read(expected.JobId, expected.TaskId) != expected)
+            throw new ProductionWorkerException("MEDIA_SUBMISSION_IDENTITY_CONFLICT");
+        return new DateTimeOffset(File.GetLastWriteTimeUtc(FileFor(expected.JobId, expected.TaskId)), TimeSpan.Zero);
+    }
+
     public void Save(ProductionSubmission value)
     {
         Validate(value); EnsureRoot();
@@ -190,7 +223,12 @@ public sealed class ProductionSubmissionJournal
     {
         // 03. LTX uses an explicitly tagged generation ID, never a Comfy
         //     prompt. Preserve asset identity once the upload is acknowledged.
-        if (s.Renderer is not (null or ProductionSubmission.LtxRenderer or ProductionSubmission.KeyframeResearchRenderer)
+        if ((s.RejectionEvidenceSha256 is null) != (s.RejectionEvidenceKind is null)
+            || s.RejectionEvidenceSha256 is not null && (!Sha(s.RejectionEvidenceSha256)
+                || s.RejectionEvidenceKind is not ("comfy_validation_response_v1" or "local_operator_log_reconciliation_v1")
+                || s.Renderer is not null || s.PreviousPromptId is not null || s.PreviousTaskUpdatedAtUtc is not null
+                || s.Phase is not ("Prepared" or "Submitting" or "Submitted" or "Settled" or "FailurePending"))
+            || s.Renderer is not (null or ProductionSubmission.LtxRenderer or ProductionSubmission.KeyframeResearchRenderer)
             || (s.IsKeyframeResearch && (s.Phase is not ("Claiming" or "Claimed" or "Prepared" or "Submitting" or "Submitted" or "Settled")
                 || s.FailureCode is not null || s.PreviousPromptId is not null || s.PreviousTaskUpdatedAtUtc is not null))
             || (!s.IsLtx && s.VendorStartFrameAssetId is not null)

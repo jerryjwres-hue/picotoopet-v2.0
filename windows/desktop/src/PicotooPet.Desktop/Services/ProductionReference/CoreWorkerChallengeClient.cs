@@ -838,8 +838,7 @@ internal sealed partial class CoreWorkerChallengeClient : IDisposable
         if (plan.SchemaVersion != "1.1" || first?.ReferenceAsset is null || pending.Count != 1)
             throw new ProductionWorkerException("MEDIA_PENDING_RECONCILIATION");
         var marker = pending[0];
-        if (marker != new ProductionSubmission(plan.ProductionJobId, first.ProductionTaskId,
-                planDigest, marker.GraphDigest, "Prepared", null)
+        if (!marker.IsPreparedFor(plan.ProductionJobId, first.ProductionTaskId, planDigest)
             || journal.Read(marker.JobId, marker.TaskId) != marker
             || plan.Tasks.Any(t => t.ProductionTaskId != marker.TaskId
                 && journal.Read(plan.ProductionJobId, t.ProductionTaskId) is not null))

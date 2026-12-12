@@ -523,8 +523,7 @@ internal static class P0ThreeShotAcceptanceGate
         var pending = journal.Pending();
         if (pending.Count != 0 && (pending.Count != 1
             || !ValidJobId(pending[0].TaskId) || !ValidDigest(pending[0].GraphDigest)
-            || pending[0] != new ProductionSubmission(jobId, pending[0].TaskId,
-                planDigest, pending[0].GraphDigest, "Prepared", null)))
+            || !pending[0].IsPreparedFor(jobId, pending[0].TaskId, planDigest)))
             throw new ProductionWorkerException("MEDIA_PENDING_RECONCILIATION");
 
         // 02. Keep the existing gate exclusively open through the live Core
@@ -550,6 +549,16 @@ internal static class P0ThreeShotAcceptanceGate
         using var stream = OpenStandingPolicyForChange(path, out var mode);
         if (mode == Mode.DelegatedWan)
             WriteStandingPolicy(stream, "hold");
+    }
+
+    // 01. Evidence reconciliation is permission-neutral and must retain
+    //     explicit armed HOLD for its entire local operation.
+    internal static IDisposable RequireRecoveryHoldAtPath(string path)
+    {
+        var stream = OpenStandingPolicyForChange(path, out var mode);
+        if (mode == Mode.Hold) return stream;
+        stream.Dispose();
+        throw new ProductionWorkerException("P0_THREE_SHOT_ACCEPTANCE_HELD");
     }
 
     private static FileStream OpenStandingPolicyForChange(string path, out Mode mode)

@@ -29,6 +29,7 @@ internal static class ComfyProductionClientSmokeTests
     public static async Task RunAsync()
     {
         RejectsNonFixedEndpoints();
+        await VerifyLiveInputAndRejectionAsync().ConfigureAwait(false);
         var handler = new FakeComfyHandler();
         using var http = new HttpClient(handler)
         {
@@ -54,6 +55,57 @@ internal static class ComfyProductionClientSmokeTests
         SmokeAssert.True(history.ContainsKey("prompt-1"), "Comfy history 未绑定提交 prompt_id。");
         SmokeAssert.True(handler.Paths.SequenceEqual(ExpectedPaths),
             "Comfy 客户端访问了未批准的本地 API 路径。");
+    }
+
+    private static async Task VerifyLiveInputAndRejectionAsync()
+    {
+        using var handler = new ValidationHandler();
+        using var http = new HttpClient(handler) { BaseAddress = ComfyProductionClient.FixedBaseAddress };
+        await using var client = new ComfyProductionClient(http);
+        var hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData("exact-input"u8));
+        await client.VerifyInputAsync("PicotooPet/references/frame.png", hash, 11);
+        try
+        {
+            await client.VerifyInputAsync("PicotooPet/references/frame.png", new string('a', 64), 11);
+            throw new InvalidOperationException("wrong live input accepted");
+        }
+        catch (ProductionWorkerException error) when (error.Code == "COMFY_LIVE_INPUT_MISMATCH") { }
+        SmokeAssert.True(handler.Posts == 0, "read-only mismatch cannot submit");
+        try
+        {
+            await client.SubmitPromptAsync(new JsonObject());
+            throw new InvalidOperationException("validation rejection accepted");
+        }
+        catch (ComfyValidationRejectedException error)
+        {
+            SmokeAssert.True(error.EvidenceSha256.Length == 64, "typed validation rejection has a response digest");
+        }
+        handler.Generic = true;
+        try
+        {
+            await client.SubmitPromptAsync(new JsonObject());
+            throw new InvalidOperationException("generic rejection accepted");
+        }
+        catch (HttpRequestException error) when (error is not ComfyValidationRejectedException
+            && error.StatusCode == HttpStatusCode.BadRequest) { }
+    }
+
+    private sealed class ValidationHandler : HttpMessageHandler
+    {
+        internal int Posts;
+        internal bool Generic;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            if (request.Method == HttpMethod.Get)
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                    { Content = new ByteArrayContent("exact-input"u8.ToArray()) });
+            Posts++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest)
+            {
+                Content = new StringContent(Generic ? "{}" :
+                    "{\"error\":{\"type\":\"prompt_outputs_failed_validation\"},\"node_errors\":{}}"),
+            });
+        }
     }
 
     private static void RejectsNonFixedEndpoints()
