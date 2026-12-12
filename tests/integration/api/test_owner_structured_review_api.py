@@ -16,6 +16,9 @@ from picotoopet_core.autonomous.evidence_ledger import (
 )
 from picotoopet_core.config.models import AppSettings
 from picotoopet_core.config.paths import RuntimePaths
+from picotoopet_core.creative.execution import load_trusted_pet_creative_binding
+from picotoopet_core.creative.repository import CreativeRepository
+from picotoopet_core.creative.research_guidance import ResearchGuidanceV1
 from picotoopet_core.creative.source import CreativeSourceFinding, NormalizedCreativeSourceSet
 from picotoopet_core.creative.state_spine import canonical_sha256
 from picotoopet_core.security.owner_principal import (
@@ -313,6 +316,7 @@ def test_owner_review_openapi_has_frozen_paths_and_examples(tmp_path: Path) -> N
     paths = document["paths"]
 
     assert "/api/v1/owner-structured-reviews/goals/{goal_id}/proposal" in paths
+    assert "/api/v1/owner-structured-reviews/goals/{goal_id}/resume-projection" in paths
     assert "/api/v1/owner-structured-reviews/preview" in paths
     assert "/api/v1/owner-structured-reviews/commit" in paths
     preview_schema = document["components"]["schemas"]["OwnerStructuredReviewPreviewRequest"]
@@ -321,3 +325,122 @@ def test_owner_review_openapi_has_frozen_paths_and_examples(tmp_path: Path) -> N
     assert commit_schema["additionalProperties"] is False
     assert preview_schema["examples"]
     assert commit_schema["examples"]
+
+
+def test_owner_subject_recovery_is_scoped_and_never_schedules(tmp_path: Path) -> None:
+    owner_token = secrets.token_urlsafe(32)
+    app = create_app(_settings(tmp_path, owner_token, subjects=(SUBJECT, "pet:other")))
+    _seed(app)
+    database = app.state.services.database
+    constraints = {"local_video_preferred": True}
+    # 01. Reproduce the legacy Goal, which has not begun Creative execution.
+    database.execute(
+        "UPDATE autonomous_goals SET constraints_json=? WHERE goal_id=?",
+        (json.dumps(constraints), GOAL_ID),
+    )
+    database.execute("UPDATE creative_jobs SET status='Ready' WHERE creative_job_id=?", (JOB_ID,))
+    path = f"/api/v1/owner-structured-reviews/goals/{GOAL_ID}/recover-subject"
+    proposal_path = f"/api/v1/owner-structured-reviews/goals/{GOAL_ID}/proposal"
+    headers = {"Authorization": f"Bearer {owner_token}"}
+    body = {
+        "creative_job_id": JOB_ID,
+        "subject_key": SUBJECT,
+        "source_set_digest": SOURCE_DIGEST,
+        "objective_digest": canonical_sha256({"objective": OBJECTIVE}),
+        "constraints_digest": canonical_sha256(constraints),
+        "research_guidance": {
+            "rules": [{
+                "rule_id": "synthetic-camera",
+                "category": "camera",
+                "guidance": "Prefer a reaction close-up where permitted by the camera lock.",
+                "source_artifact_sha256": "a" * 64,
+            }]
+        },
+    }
+    before = database.scalar("SELECT COUNT(*) FROM canonical_evidence")
+    source_before = database.scalar(
+        "SELECT source_set_json FROM creative_goal_source_sets WHERE goal_id=?", (GOAL_ID,)
+    )
+    with TestClient(app, client=("127.0.0.1", 51115)) as client:
+        assert client.get(proposal_path, headers=headers).status_code == 409
+        assert client.post(path, json=body).status_code == 401
+        assert client.post(
+            path, json=body, headers={"Authorization": f"Bearer {DEVICE_TOKEN}"}
+        ).status_code == 403
+        assert client.post(
+            path, json={**body, "subject_key": "pet:unauthorized"}, headers=headers
+        ).status_code == 403
+        assert client.post(
+            path, json={**body, "subject_key": "pet:other"}, headers=headers
+        ).status_code == 409
+        assert client.post(
+            path, json={**body, "constraints_digest": "f" * 64}, headers=headers
+        ).status_code == 409
+        database.execute(
+            "UPDATE creative_jobs SET status='Running' WHERE creative_job_id=?", (JOB_ID,)
+        )
+        assert client.post(path, json=body, headers=headers).status_code == 409
+        database.execute(
+            "UPDATE creative_jobs SET status='Ready' WHERE creative_job_id=?", (JOB_ID,)
+        )
+        # 02. One authenticated repair and an exact, idempotent replay.
+        repaired = client.post(path, json=body, headers=headers)
+        assert repaired.status_code == 200, repaired.text
+        assert repaired.json()["owner_commitment_created"] is False
+        assert repaired.json()["creative_task_created"] is False
+        assert client.post(path, json=body, headers=headers).json() == repaired.json()
+        assert client.post(
+            path, json={**body, "subject_key": "pet:other"}, headers=headers
+        ).status_code == 409
+        assert client.get(proposal_path, headers=headers).status_code == 200
+        # 03. No source rewrite, facts attestation or scheduling side effects.
+        assert database.scalar("SELECT COUNT(*) FROM canonical_evidence") == before
+        assert database.scalar(
+            "SELECT source_set_json FROM creative_goal_source_sets WHERE goal_id=?", (GOAL_ID,)
+        ) == source_before
+        assert database.scalar("SELECT COUNT(*) FROM tasks") == 0
+        assert database.scalar(
+            "SELECT status FROM creative_jobs WHERE creative_job_id=?", (JOB_ID,)
+        ) == "Ready"
+
+        # 04. Research is visible in the proposal and requires explicit digest selection.
+        proposal = client.get(proposal_path, headers=headers).json()
+        selected = ResearchGuidanceV1.model_validate(proposal["research_guidance"])
+        assert proposal["research_guidance_digest"] == selected.digest
+        preview_body = {
+            "goal_id": GOAL_ID,
+            "review_actor_id": proposal["review_actor_id"],
+            "proposal_digest": proposal["proposal_digest"],
+            "decisions": _decisions(),
+            "story_policy_opt_in": "static-pet-story-v1.0.0",
+        }
+        preview_path = "/api/v1/owner-structured-reviews/preview"
+        denied = client.post(preview_path, headers=headers, json=preview_body)
+        assert denied.status_code == 409
+        assert denied.json()["error"]["code"] == "OWNER_REVIEW_GUIDANCE_CONFIRMATION_REQUIRED"
+        preview_body["confirmed_guidance_digest"] = selected.digest
+        response = client.post(preview_path, headers=headers, json=preview_body)
+        assert response.status_code == 200, response.text
+        preview = response.json()
+        assert preview["outcome"] == "READY", preview
+        assert preview["confirmed_guidance_digest"] == selected.digest
+        assert database.scalar("SELECT COUNT(*) FROM tasks") == 0
+        commit_body = {
+            "preview_request": preview_body,
+            "source_revision_digest": preview["source_revision_digest"],
+            "review_digest": preview["review_digest"],
+            "preview_digest": preview["preview_digest"],
+        }
+        commit_headers = {**headers, "Idempotency-Key": "synthetic-guidance-commit"}
+        commit_path = "/api/v1/owner-structured-reviews/commit"
+        committed = client.post(commit_path, headers=commit_headers, json=commit_body)
+        assert committed.status_code == 201, committed.text
+        assert committed.json()["confirmed_guidance_digest"] == selected.digest
+        assert client.post(
+            commit_path, headers=commit_headers, json=commit_body
+        ).status_code == 201
+        assert database.scalar("SELECT COUNT(*) FROM tasks") == 1
+        job = CreativeRepository(database).get_job(JOB_ID)
+        binding = load_trusted_pet_creative_binding(database, job)
+        assert binding.research_guidance == selected
+        assert binding.research_guidance.model_context()["guidance_digest"] == selected.digest

@@ -11,11 +11,13 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from picotoopet_core.autonomous.goal_recovery import verified_owner_recovery
 from picotoopet_core.business.local_intelligence import LocalIntelligenceError
 from picotoopet_core.db.database import Database
 from picotoopet_core.domain.models import TaskRecord
 from picotoopet_core.domain.storypack import StoryPackV1
 from picotoopet_core.domain.storypack_scoped_goal import (
+    effective_storypack_binding,
     load_bound_dynamic_storypack,
     reverify_scoped_story_assets,
 )
@@ -25,9 +27,10 @@ from picotoopet_core.worker.handlers import HandlerResult
 from .director import director_constraints, parse_goal_directives, story_gate_applies
 from .dynamic_pet_story import (
     DYNAMIC_OUTPUT_PROFILES,
-    DYNAMIC_PET_POLICY,
+    DYNAMIC_WAITING_POLICY,
     bind_dynamic_bible_proposal,
     build_dynamic_motion_proposal,
+    compose_dynamic_environment,
 )
 from .models import (
     CreativeBriefResult,
@@ -38,6 +41,7 @@ from .models import (
     CreativeQualityOutcome,
     CreativeScriptResult,
     CreativeStageKind,
+    CreativeStageRunRecord,
 )
 from .package import CreativePackageFinalizer
 from .profiles import (
@@ -48,6 +52,7 @@ from .profiles import (
 )
 from .quality import CreativeQualityGate
 from .repository import CreativeRepository
+from .research_guidance import ResearchGuidanceV1, recovered_research_guidance
 from .source import CreativeSourceNormalizer, NormalizedCreativeSourceSet
 from .state_spine import (
     STATIC_PET_STORY_POLICY,
@@ -72,7 +77,7 @@ from .video_bible import (
     KeyframeKitError,
     VideoBible,
     build_keyframe_kit,
-    SceneSpec,
+    CompiledSceneSpec,
     SubjectIdentity,
     derive_shot_plan,
     shot_plan_integrity_findings,
@@ -89,12 +94,29 @@ class _Adapter(Protocol):
     ) -> dict[str, Any]: ...
 
 
+# Explicit continuation archives the exact failed row and prior stage hashes.
+# It changes neither a Goal nor the production permission boundary.
+class DynamicProjectionResumeV1(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    commitment_id: str
+    failed_stage: CreativeStageRunRecord
+    prior_stage_record_digests: dict[str, str]
+    # Present only for the legacy wrong-profile Script continuation.
+    corrected_brief_digest: str | None = Field(
+        default=None, pattern=r"^[0-9a-f]{64}$", exclude_if=lambda value: value is None,
+    )
+
+
 class CreativeTaskPayload(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     creative_job_id: str
     source_set_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     creative_profile: CreativeProfile
+    projection_resume: DynamicProjectionResumeV1 | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
     @classmethod
     def from_task(cls, task: TaskRecord) -> CreativeTaskPayload:
@@ -121,6 +143,7 @@ class TrustedPetCreativeBinding:
     story_policy_opt_in: str
     facts: StateFactsV1
     dynamic_pack: StoryPackV1 | None = None
+    research_guidance: ResearchGuidanceV1 | None = None
 
     def opt_in(self) -> StaticPetStoryOptInV1:
         """Typed reference consumed by the single pure static-story policy (#236)."""
@@ -241,16 +264,30 @@ def load_trusted_pet_creative_binding(
     )
     if value.get("record_kind") != "owner_structured_review_commit.v1":
         raise TrustedPetCreativeBindingError("TRUSTED_STATE_FACTS_COMMITMENT_INVALID")
+    # 01. A guidance input must match the exact Owner-confirmed digest.
+    try:
+        verified_owner_recovery(
+            constraints, goal_id=snapshot["goal_id"], creative_job_id=job.creative_job_id,
+            source_set_digest=job.source_set_digest, objective_digest=job.objective_digest,
+        )
+        research_guidance = recovered_research_guidance(constraints)
+    except ValueError as error:
+        raise TrustedPetCreativeBindingError("TRUSTED_RESEARCH_GUIDANCE_INVALID") from error
+    expected_guidance = research_guidance.digest if research_guidance is not None else None
+    if value.get("confirmed_guidance_digest") != expected_guidance:
+        raise TrustedPetCreativeBindingError("TRUSTED_RESEARCH_GUIDANCE_MISMATCH")
     story_policy = value.get("story_policy_opt_in")
     # A scoped dynamic story requires its own named policy; the old static
     # opt-in cannot approve or replace the authored motion.
     dynamic_pack = None
-    if "storypack_binding" in constraints:
-        try:
-            dynamic_pack = load_bound_dynamic_storypack(constraints["storypack_binding"])
-        except ValueError as error:
-            raise TrustedPetCreativeBindingError("TRUSTED_DYNAMIC_SCOPE_INVALID") from error
-    expected_policy = DYNAMIC_PET_POLICY if dynamic_pack is not None else STATIC_PET_STORY_POLICY
+    try:
+        scope = effective_storypack_binding(constraints)
+        if scope is not None:
+            dynamic_pack = load_bound_dynamic_storypack(scope)
+    except ValueError as error:
+        raise TrustedPetCreativeBindingError("TRUSTED_DYNAMIC_SCOPE_INVALID") from error
+    expected_policy = (dynamic_pack.dynamic_motion.policy if dynamic_pack is not None
+                       and dynamic_pack.dynamic_motion is not None else STATIC_PET_STORY_POLICY)
     if story_policy != expected_policy:
         raise TrustedPetCreativeBindingError("TRUSTED_STORY_POLICY_NOT_SELECTED")
     if dynamic_pack is not None:
@@ -269,7 +306,10 @@ def load_trusted_pet_creative_binding(
         if (
             motion is None or facts.facts_version != 2 or facts.pose_lock.fixed
             or facts.pose_lock.body_pose.strip().casefold() != "standing"
-            or facts.pose_lock.head_direction.strip().casefold() != "looking away from the bowl"
+            or facts.pose_lock.head_direction.strip().casefold() != (
+                "looking at the bowl" if motion.policy == DYNAMIC_WAITING_POLICY else "looking away from the bowl"
+            )
+            or {item.value for item in facts.allowed_events} != {item.event.value for item in motion.shots}
             or facts.pose_lock.support_surface != motion.support_surface
             or not {item.framing.value for item in motion.shots} <= set(
                 facts.camera_lock.allowed_framings
@@ -386,13 +426,14 @@ def load_trusted_pet_creative_binding(
         story_policy_opt_in=story_policy,
         facts=facts,
         dynamic_pack=dynamic_pack,
+        research_guidance=research_guidance,
     )
 
 
 def verify_current_pet_binding(database: Database, job: CreativeJobRecord,
                                binding: TrustedPetCreativeBinding) -> bool:
     """Re-read current ledger commitment, including dynamic opt-in and exact motion."""
-    if binding.dynamic_pack is None:
+    if binding.dynamic_pack is None and binding.research_guidance is None:
         return verify_owner_commitment_in_ledger(database, binding.opt_in())
     try:
         current = load_trusted_pet_creative_binding(database, job)
@@ -532,14 +573,14 @@ class CreativeIntelligenceCoordinator:
                     constraints = _json_row(
                         snapshot["constraints_json"], "TRUSTED_STATE_FACTS_GOAL_CONSTRAINTS_INVALID"
                     )
-                    if "storypack_binding" in constraints:
-                        try:
+                    try:
+                        scope = effective_storypack_binding(constraints)
+                        if scope is not None:
                             reverify_scoped_story_assets(
-                                self.database, self.store.paths.objects_dir,
-                                constraints["storypack_binding"],
+                                self.database, self.store.paths.objects_dir, scope,
                             )
-                        except ValueError as error:
-                            raise TrustedPetCreativeBindingError(str(error)) from error
+                    except ValueError as error:
+                        raise TrustedPetCreativeBindingError(str(error)) from error
                 trusted_pet = load_trusted_pet_creative_binding(self.database, job)
             except TrustedPetCreativeBindingError as error:
                 self.repository.transition_job(
@@ -556,6 +597,21 @@ class CreativeIntelligenceCoordinator:
                 return self._fail_closed_reused_stage(
                     job.creative_job_id, CreativeStageKind.VIDEO_BIBLE,
                     "TRUSTED_DYNAMIC_OWNER_COMMITMENT_CHANGED",
+                )
+        resume = payload.projection_resume
+        if resume is not None:
+            # CPU-only continuation never falls back to fresh model stages.
+            from .projection_resume import verify_resume_stage_records, verify_resume_task
+
+            if (
+                trusted_pet is None or trusted_pet.dynamic_pack is None
+                or trusted_pet.commitment_id != resume.commitment_id
+                or not verify_resume_task(self.database, task, job, resume)
+                or not verify_resume_stage_records(self.repository, job, resume)
+            ):
+                return self._fail_closed_reused_stage(
+                    job.creative_job_id, CreativeStageKind.VIDEO_BIBLE,
+                    "CREATIVE_PROJECTION_RESUME_STALE",
                 )
         previous: dict[str, dict[str, Any]] = {}
         for stage_definition in profile.stages:
@@ -574,6 +630,13 @@ class CreativeIntelligenceCoordinator:
                 stage_kind,
                 profile_id=profile.profile_id,
             )
+            # 02. Bind selected research guidance to every actual stage input digest.
+            if trusted_pet is not None and trusted_pet.research_guidance is not None:
+                if not verify_current_pet_binding(self.database, job, trusted_pet):
+                    return self._fail_closed_reused_stage(
+                        job.creative_job_id, stage_kind, "TRUSTED_RESEARCH_GUIDANCE_CHANGED"
+                    )
+                context["reviewed_research_guidance"] = trusted_pet.research_guidance.model_context()
             if trusted_pet is not None and trusted_pet.dynamic_pack is not None:
                 if not verify_current_pet_binding(self.database, job, trusted_pet):
                     return self._fail_closed_reused_stage(
@@ -618,6 +681,32 @@ class CreativeIntelligenceCoordinator:
                 input_digest=input_digest,
                 template_version=stage_definition.template_version,
             )
+            if resume is not None and stage_kind.value in resume.prior_stage_record_digests:
+                if (
+                    stage.status != "Completed" or stage.result is None
+                    or canonical_sha256(stage.model_dump(mode="json"))
+                    != resume.prior_stage_record_digests[stage_kind.value]
+                ):
+                    return self._fail_closed_reused_stage(
+                        job.creative_job_id, stage_kind, "CREATIVE_PROJECTION_RESUME_STALE",
+                    )
+            if (resume is not None and resume.corrected_brief_digest is not None
+                and stage_kind is CreativeStageKind.SCRIPT):
+                # Keep the original failed Script input identity. The durable child
+                # separately binds the exact effective brief; no prior row is rewritten.
+                original = previous[CreativeStageKind.CREATIVE_BRIEF.value]
+                corrected = self._lock_dynamic_brief(trusted_pet, original)
+                decision, parsed = self.quality.evaluate(
+                    stage_kind=CreativeStageKind.CREATIVE_BRIEF, profile=profile,
+                    source_set=source_set, previous_stages=previous, raw_result=corrected,
+                    objective=job.creative_objective,
+                )
+                if (decision.outcome is not CreativeQualityOutcome.PASS or parsed is None
+                    or canonical_sha256(parsed.model_dump(mode="json")) != resume.corrected_brief_digest):
+                    return self._fail_closed_reused_stage(
+                        job.creative_job_id, stage_kind, "CREATIVE_PROJECTION_RESUME_STALE",
+                    )
+                previous[CreativeStageKind.CREATIVE_BRIEF.value] = parsed.model_dump(mode="json")
             if stage.status == "Completed" and stage.result is not None:
                 problem = self._completed_stage_problem(
                     stage_kind, stage.result, previous, source_set, profile.profile_id
@@ -632,6 +721,7 @@ class CreativeIntelligenceCoordinator:
                                 stage_kind=stage_kind, profile=profile, source_set=source_set,
                                 previous_stages=previous, raw_result=expected,
                                 objective=job.creative_objective,
+                                dynamic_projection=True,
                             )
                             if (decision.outcome is not CreativeQualityOutcome.PASS
                                 or parsed is None
@@ -736,6 +826,15 @@ class CreativeIntelligenceCoordinator:
                 previous=previous,
             )
 
+        # 03. Do not package results after the selected guidance has been withdrawn.
+        if (
+            trusted_pet is not None and trusted_pet.research_guidance is not None
+            and not verify_current_pet_binding(self.database, job, trusted_pet)
+        ):
+            return self._fail_closed_reused_stage(
+                job.creative_job_id, CreativeStageKind.VIDEO_BIBLE,
+                "TRUSTED_RESEARCH_GUIDANCE_CHANGED",
+            )
         self._attach_keyframe_kit(job.creative_objective, previous)
         if trusted_pet is not None and trusted_pet.dynamic_pack is not None:
             # A dynamic film never silently degrades to an unanchored T2V package.
@@ -747,7 +846,8 @@ class CreativeIntelligenceCoordinator:
                 )
             try:
                 reverify_scoped_story_assets(
-                    self.database, self.store.paths.objects_dir, constraints["storypack_binding"],
+                    self.database, self.store.paths.objects_dir,
+                    effective_storypack_binding(constraints),
                 )
             except ValueError as error:
                 return self._fail_closed_reused_stage(
@@ -755,12 +855,21 @@ class CreativeIntelligenceCoordinator:
                 )
             # Durable marker is a plan review, NOT a reference/production permission.
             previous["dynamic_story_review.v1"] = {
-                "policy": DYNAMIC_PET_POLICY,
+                "policy": trusted_pet.story_policy_opt_in,
                 "motion_digest": build_dynamic_motion_proposal(trusted_pet.dynamic_pack)["motion_digest"],
                 "commitment_id": trusted_pet.commitment_id,
                 "review_digest": trusted_pet.review_digest,
                 "facts_digest": trusted_pet.facts.facts_digest,
                 "reference_approval_required": True,
+                "render_authorized": False,
+            }
+        if trusted_pet is not None and trusted_pet.research_guidance is not None:
+            # Record the confirmed guidance identity, never a new factual claim.
+            previous["research_guidance_review.v1"] = {
+                "guidance_digest": trusted_pet.research_guidance.digest,
+                "commitment_id": trusted_pet.commitment_id,
+                "review_digest": trusted_pet.review_digest,
+                "authority": "CREATIVE_ADVICE_ONLY",
                 "render_authorized": False,
             }
         return self._finish_package(job.creative_job_id, source_set, previous, profile)
@@ -903,6 +1012,8 @@ class CreativeIntelligenceCoordinator:
             raw = self.adapter.run(stage_definition, context, correction=correction)
             last_raw = raw
             raw = self._owner_committed_dynamic_raw(stage_definition.stage_kind, trusted_pet, raw)
+            if stage_definition.stage_kind is CreativeStageKind.CREATIVE_BRIEF:
+                raw = self._lock_dynamic_brief(trusted_pet, raw)
             decision, parsed = self.quality.evaluate(
                 stage_kind=stage_definition.stage_kind,
                 profile=profile,
@@ -977,13 +1088,32 @@ class CreativeIntelligenceCoordinator:
         if (
             trusted_pet is None
             or trusted_pet.dynamic_pack is None
-            or trusted_pet.story_policy_opt_in != DYNAMIC_PET_POLICY
+            or trusted_pet.dynamic_pack.dynamic_motion is None
+            or trusted_pet.story_policy_opt_in != trusted_pet.dynamic_pack.dynamic_motion.policy
             or stage_kind not in {CreativeStageKind.IDEA_RANKING, CreativeStageKind.CREATIVE_BRIEF}
             or not isinstance(raw, dict)
             or raw.get("needs_human") is not True
         ):
             return raw
         return {**raw, "needs_human": False}
+
+    @staticmethod
+    def _lock_dynamic_brief(binding: TrustedPetCreativeBinding | None, raw: dict[str, Any]) -> dict[str, Any]:
+        """Output geometry and duration belong to the reviewed StoryPack, not the model."""
+        if (binding is None or binding.dynamic_pack is None
+            or binding.dynamic_pack.dynamic_motion is None
+            or binding.story_policy_opt_in != binding.dynamic_pack.dynamic_motion.policy):
+            return raw
+        # Do not sanitize invalid schema, unknown fields, or unrelated quality failures.
+        try:
+            CreativeBriefResult.model_validate(raw)
+        except ValidationError:
+            return raw
+        output = DYNAMIC_OUTPUT_PROFILES.get(binding.dynamic_pack.output_profile)
+        if output is None:
+            raise ValueError("CREATIVE_DYNAMIC_BRIEF_PROFILE_INVALID")
+        return {**raw, "output_profile_id": output,
+                "duration_min_seconds": 12, "duration_max_seconds": 12}
 
     @staticmethod
     def _dynamic_stage_payload(
@@ -994,7 +1124,8 @@ class CreativeIntelligenceCoordinator:
     ) -> dict[str, Any]:
         """Compile only owner-reviewed immutable motion; no extra model call."""
         pack = binding.dynamic_pack
-        if pack is None or binding.story_policy_opt_in != DYNAMIC_PET_POLICY:
+        if (pack is None or pack.dynamic_motion is None
+            or binding.story_policy_opt_in != pack.dynamic_motion.policy):
             raise ValueError("CREATIVE_DYNAMIC_BINDING_REQUIRED")
         motion = build_dynamic_motion_proposal(pack)
         facts = binding.facts
@@ -1035,12 +1166,9 @@ class CreativeIntelligenceCoordinator:
             raise ValueError("CREATIVE_DYNAMIC_BINDING_REQUIRED")
         # Include the same bowl geometry, floor support and layout in every still;
         # existing KeyframeKit only carries the environment phrase, not all anchors.
-        environment = (
-            f"{scene.environment}; {authored.bowl_description} fixed at "
-            f"{authored.bowl_location} on {authored.support_surface}"
+        environment = compose_dynamic_environment(
+            scene.environment, scene.temporary_accessories, authored,
         )
-        if scene.temporary_accessories:
-            environment += "; accessories: " + ", ".join(scene.temporary_accessories)
         draft = bind_dynamic_bible_proposal(
             pack, script,
             SubjectIdentity(
@@ -1049,7 +1177,7 @@ class CreativeIntelligenceCoordinator:
                 distinguishing_marks=subject.distinguishing_marks,
                 identity_phrase=_identity_phrase(facts),
             ),
-            SceneSpec(
+            CompiledSceneSpec(
                 scene_id=scene.scene_lock_id, environment_phrase=environment,
                 lighting_phrase=scene.lighting, palette=["source-locked"],
             ),
@@ -1071,6 +1199,7 @@ class CreativeIntelligenceCoordinator:
                 stage_kind=stage_definition.stage_kind, profile=profile,
                 source_set=source_set, previous_stages=previous, raw_result=raw,
                 objective=context.get("creative_objective"),
+                dynamic_projection=True,
             )
             reasons = decision.reasons
         except (KeyError, ValueError, TypeError):

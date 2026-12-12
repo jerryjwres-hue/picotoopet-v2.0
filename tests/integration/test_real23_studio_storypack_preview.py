@@ -467,18 +467,33 @@ def scoped_story(studio):
 
 
 @pytest.mark.parametrize(
-    ("dynamic", "model_declares_human", "portrait"),
-    [(False, False, False), (True, False, False), (True, True, False), (True, False, True)],
+    ("dynamic", "model_declares_human", "portrait", "preset"),
+    [(False, False, False, False), (True, False, False, False),
+     (True, True, False, False), (True, False, True, False), (True, False, True, True),
+     ("waiting", False, True, True), ("waiting-resume", False, True, True)],
 )
 def test_scoped_goal_pins_exact_existing_packet_and_local_workflow(
-    studio, scoped_story, dynamic, model_declares_human, portrait,
+    studio, scoped_story, dynamic, model_declares_human, portrait, preset, monkeypatch,
 ):
     from picotoopet_core.autonomous.discovery import ContentDiscoveryCoordinator
     from picotoopet_core.autonomous.evidence_ledger import CanonicalEvidenceLedger
     from picotoopet_core.autonomous.local_intelligence import LocalAnalysisResult
 
     if dynamic:
-        scoped_story["storypack"]["dynamic_motion"] = dynamic_dinner_pack()["dynamic_motion"]
+        if dynamic == "waiting":
+            # Preserve the three-image path; waiting-resume uses the original text lock.
+            style = studio.post(ASSET_ROUTE, content=_ASSET_PNG, headers=_asset_headers(
+                scoped_story["project_id"], "style", _ASSET_PNG, "image/png",
+            ))
+            assert style.status_code == 201, style.text
+            scoped_story["storypack"]["style_ref"] = style.json()["artifact_id"]
+        scoped_story["storypack"]["dynamic_motion"] = (
+            waiting_bowl_pack() if dynamic in {"waiting", "waiting-resume"} else dynamic_dinner_pack()
+        )["dynamic_motion"]
+        if dynamic == "waiting-resume":
+            # Reuse the existing integration lifecycle to verify data-driven
+            # motion reaches the sealed Bible, Kit and signed round preview.
+            _use_authored_waiting_fixture(scoped_story["storypack"])
         if portrait:
             # Owner decision 2026-11-30: the film is 9:16, matching the verified
             # portrait FLUX runner (864x1536) and LTX validation (704x1280).
@@ -486,6 +501,19 @@ def test_scoped_goal_pins_exact_existing_packet_and_local_workflow(
         preview = studio.post(ROUTE, json=scoped_story["storypack"])
         assert preview.status_code == 200, preview.text
         scoped_story["confirmed_subject_sha256"] = preview.json()["owner_review_subject"]["subject_sha256"]
+
+    # One existing dynamic case also exercises the future-episode guidance input.
+    # The recovered legacy path has its own distinct regression below.
+    if preset:
+        scoped_story["research_guidance_preset"] = "shortform.soft_cgi.v1"
+    elif dynamic and portrait:
+        scoped_story["research_guidance"] = {
+            "rules": [{
+                "rule_id": "synthetic-framing", "category": "camera",
+                "guidance": "Prefer the approved full-body framing.",
+                "source_artifact_sha256": "e" * 64,
+            }]
+        }
 
     # 新的主人声明不应静默替换已经选择的旧声明；二者同属一个真实宠物范围。
     later = _reviewed_packet(
@@ -506,6 +534,14 @@ def test_scoped_goal_pins_exact_existing_packet_and_local_workflow(
     assert len(binding["owner_evidence"]) == 3
     assert binding["subject_sha256"] == scoped_story["confirmed_subject_sha256"]
     assert set(binding["assets"]) == {"character", "scene", "style"}
+    if preset:
+        from picotoopet_core.creative.research_guidance import shortform_soft_cgi_guidance
+        assert binding["research_guidance"] == shortform_soft_cgi_guidance().model_dump(mode="json")
+        # 01. Reject ambiguous input without creating a second Goal.
+        ambiguous = {**scoped_story, "research_guidance": binding["research_guidance"]}
+        assert studio.post(SCOPED_ROUTE, json=ambiguous, headers=headers).status_code == 422
+    elif not (dynamic and portrait):
+        assert "research_guidance" not in binding
     workflow = services.workflows.get_workflow(created["workflow_id"])
     step = next(item for item in workflow.steps if item.step_key == "research-evidence")
     assert step.payload["owner_review_packet_sha256"] == scoped_story["reviewed_packet_sha256"]
@@ -612,7 +648,7 @@ def test_scoped_goal_pins_exact_existing_packet_and_local_workflow(
     if dynamic:
         _verify_dynamic_creative_and_production_gate(
             studio, created, binding, job, source, model_declares_human=model_declares_human,
-            portrait=portrait,
+            portrait=portrait, resume_profile=dynamic == "waiting-resume", monkeypatch=monkeypatch,
         )
         return
 
@@ -693,6 +729,70 @@ def test_scoped_goal_denials_never_create_goal(studio, scoped_story, case, expec
     assert _counts(studio) == before
 
 
+def test_scoped_waiting_goal_reuses_preapproved_assets_without_new_authority(studio, scoped_story):
+    from picotoopet_core.domain.storypack_asset_registry import (
+        OwnerApprovalRequestV1, request_owner_approval,
+    )
+
+    # Real approved role assets, including the original text style. No copied
+    # bytes, new registry entries, approval revocation or GPU/production work.
+    services = studio.app.state.services
+    db = services.database
+    pack = scoped_story["storypack"]
+    pack["dynamic_motion"] = waiting_bowl_pack()["dynamic_motion"]
+    pack["output_profile"] = "design_portrait"
+    original = studio.post(ROUTE, json=pack)
+    assert original.status_code == 200, original.text
+    original = original.json()
+    scoped_story["confirmed_subject_sha256"] = original["owner_review_subject"]["subject_sha256"]
+    count_assets = db.scalar("SELECT COUNT(*) FROM artifacts")
+    for role in ("character", "scene", "style"):
+        ref = pack[f"{role}_ref"]
+        row = db.fetchone("SELECT sha256 FROM artifacts WHERE artifact_id=?", (ref,))
+        grant = request_owner_approval(
+            db, services.approvals, ref, OwnerApprovalRequestV1(expected_sha256=row["sha256"]),
+            objects_dir=services.results.objects_dir,
+        )
+        services.approvals.decide_for_control_center(
+            approval_id=grant["approval_id"], decision="approve",
+            request_digest=grant["request_digest"], idempotency_key=f"fixture-preapproved-{role}",
+            resolved_by="synthetic-fixture", reason="CPU-only asset reuse test",
+        )
+
+    # Asset status is truthful, but the new StoryPack has no production grant.
+    approved = studio.post(ROUTE, json=pack)
+    assert approved.status_code == 200, approved.text
+    approved = approved.json()
+    assert all(check["owner_approval_verified"] is True
+               and check["content_integrity_verified"] is True
+               and check["usable_for_generation"] is False
+               for check in approved["asset_record_checks"])
+    assert approved["owner_review_subject"] == original["owner_review_subject"]
+    assert approved["owner_review_subject"]["owner_approved"] is False
+    assert approved["can_queue"] is False
+    assert approved["core23_compatibility"]["gpu_post_authorized"] is False
+    before = _counts(studio)
+    before_goals = db.scalar("SELECT COUNT(*) FROM autonomous_goals")
+    headers = {"X-Picotoo-Goal-Confirmed": "yes"}
+    first = studio.post(SCOPED_ROUTE, json=scoped_story, headers=headers)
+    assert first.status_code == 201, first.text
+    replay = studio.post(SCOPED_ROUTE, json=scoped_story, headers=headers)
+    assert replay.status_code == 201, replay.text
+    assert replay.json()["goal_id"] == first.json()["goal_id"]
+    assert db.scalar("SELECT COUNT(*) FROM autonomous_goals") == before_goals + 1
+    assert db.scalar("SELECT COUNT(*) FROM artifacts") == count_assets
+    assert _counts(studio)[1:] == before[1:]
+    assert db.scalar("SELECT COUNT(*) FROM production_attempts") == 0
+
+    # Existing approval cannot authenticate changed bytes.
+    style_sha = next(check["recorded_sha256"] for check in approved["asset_record_checks"]
+                     if check["ref"] == pack["style_ref"])
+    (services.results.objects_dir / style_sha[:2] / style_sha[2:]).write_bytes(b"changed style")
+    denied = studio.post(SCOPED_ROUTE, json=scoped_story, headers=headers)
+    assert denied.status_code == 409, denied.text
+    assert db.scalar("SELECT COUNT(*) FROM autonomous_goals") == before_goals + 1
+
+
 def dynamic_dinner_pack():
     pack = storypack()
     # 字段均为测试剧本中的显式空间描述，不是用户真实资产或物理测量。
@@ -759,6 +859,180 @@ def test_dynamic_storypack_projects_motion_without_granting_authority(studio):
         a["input_sha256"] != b["input_sha256"]
         for a, b in zip(preview["fingerprint_plan"]["shots"], new["fingerprint_plan"]["shots"])
     )
+    assert _counts(studio) == before
+
+
+def waiting_bowl_pack():
+    pack = dynamic_dinner_pack()
+    pack["output_profile"] = "design_portrait"
+    motion = pack["dynamic_motion"]
+    motion.update(policy="dynamic-pet-waiting-v1.0.0", start_location="beside the bowl",
+                  bowl_location="beside the bowl", bowl_description="empty steel bowl")
+    for shot, event in zip(motion["shots"], (
+        "SNIFF_EMPTY_BOWL", "LOOK_UP_DISAPPOINTED", "SIT_AND_WAIT",
+    ), strict=True):
+        shot.update(event=event, framing="medium full-body shot")
+    return pack
+
+
+def _use_authored_waiting_fixture(pack):
+    # 01. Test data only: the production source no longer needs these phrases.
+    pack["dynamic_motion"].update(
+        state_profile="authored-v1", start_location="beside the bowl within reach",
+    )
+    states = [
+        "standing beside bowl, head angled down toward bowl, eyes on bowl; empty bowl stationary",
+        "standing beside bowl, nose just above rim, eyes on bowl; empty bowl stationary",
+        "standing beside bowl, head raised, inner brows lifted, mouth corners slightly down, ears half lowered; empty bowl stationary",
+        "sitting beside bowl, gaze raised; empty bowl stationary",
+    ]
+    actions = [
+        "the pet lowers its head to sniff the empty bowl, paws planted",
+        "the pet slowly raises its head toward the railing side",
+        "the pet sits in place and looks upward",
+    ]
+    for index, shot in enumerate(pack["shots"]):
+        shot.update(state_in=states[index], action=actions[index], state_out=states[index + 1])
+
+
+@pytest.mark.parametrize("waiting", [False, True])
+def test_authored_motion_uses_storypack_data_without_new_authority(studio, waiting):
+    # 02. Both existing policies accept data-driven wording, not new events.
+    pack = waiting_bowl_pack() if waiting else dynamic_dinner_pack()
+    legacy = studio.post(ROUTE, json=pack).json()["dynamic_motion_proposal"]
+    null_profile = copy.deepcopy(pack)
+    null_profile["dynamic_motion"]["state_profile"] = None
+    assert studio.post(ROUTE, json=null_profile).json()["dynamic_motion_proposal"] == legacy
+    revised = copy.deepcopy(pack)
+    if waiting:
+        _use_authored_waiting_fixture(revised)
+    else:
+        revised["dynamic_motion"]["state_profile"] = "authored-v1"
+        # The authored fixture must itself match the existing feeding events.
+        # A continuity match is not proof of physically coherent motion.
+        states = [
+            "standing by the doorway, looking away from the bowl",
+            "standing by the doorway, looking toward the bowl",
+            "standing at the dining corner beside the bowl",
+            "standing at the dining corner, head lowered, eating",
+        ]
+        actions = [
+            "the pet turns its gaze toward the bowl",
+            "the pet walks to the dining corner",
+            "the pet lowers its head to take its first bites",
+        ]
+        for index, shot in enumerate(revised["shots"]):
+            shot.update(state_in=states[index], action=actions[index], state_out=states[index + 1])
+    before = _counts(studio)
+    response = studio.post(ROUTE, json=revised)
+    assert response.status_code == 200, response.text
+    proposal = response.json()["dynamic_motion_proposal"]
+    assert proposal["motion_digest"] != legacy["motion_digest"]
+    for source, shot in zip(revised["shots"], proposal["shots"], strict=True):
+        assert (shot["opening_state"], shot["visible_action"], shot["closing_state"]) == (
+            source["state_in"], source["action"], source["state_out"],
+        )
+    assert all(proposal[key] is False for key in ("owner_approved", "can_queue", "gpu_post_authorized"))
+    assert studio.post(ROUTE, json=revised).json()["dynamic_motion_proposal"] == proposal
+
+    # 03. Another ordinary creative edit changes the review digest, not code.
+    revised["shots"][0]["action"] += ", with a gentle motion"
+    changed = studio.post(ROUTE, json=revised)
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["dynamic_motion_proposal"]["motion_digest"] != proposal["motion_digest"]
+    for field, bad_text in (("action", "   "), ("action", "x" * 401),
+                            ("state_in", "x" * 301), ("action", "move\nthen jump")):
+        bad = copy.deepcopy(revised)
+        bad["shots"][0][field] = bad_text
+        assert studio.post(ROUTE, json=bad).status_code == 422
+    broken = copy.deepcopy(revised)
+    broken["shots"][1]["state_in"] = "unmatched state"
+    assert studio.post(ROUTE, json=broken).status_code == 422
+    assert studio.post(ROUTE, json=pack).json()["dynamic_motion_proposal"] == legacy
+    assert _counts(studio) == before
+
+
+def test_waiting_motion_fixed_camera_and_empty_bowl(studio):
+    pack = waiting_bowl_pack()
+    before = _counts(studio)
+    response = studio.post(ROUTE, json=pack)
+    assert response.status_code == 200, response.text
+    motion = response.json()["dynamic_motion_proposal"]
+    assert motion["policy"] == "dynamic-pet-waiting-v1.0.0"
+    assert [s["posture"] for s in motion["states"]] == [
+        "STANDING", "STANDING_HEAD_LOWERED", "STANDING", "SITTING",
+    ]
+    assert {s["location"] for s in motion["states"]} == {"START"}
+    assert {s["bowl_state"] for s in motion["states"]} == {"EMPTY_STATIONARY"}
+    assert {s["feeding"] for s in motion["states"]} == {"NOT_EATING"}
+    assert all(a["closing_state"] == b["opening_state"]
+               for a, b in zip(motion["shots"], motion["shots"][1:]))
+    assert all(motion[key] is False for key in ("owner_approved", "can_queue", "gpu_post_authorized"))
+    assert _counts(studio) == before
+
+
+def test_waiting_bowl_reach_preserves_old_digest_and_new_handoffs(studio):
+    from picotoopet_core.domain.storypack import StoryPackV1
+    from picotoopet_core.creative.state_spine import canonical_sha256
+
+    legacy = waiting_bowl_pack()
+    legacy["dynamic_motion"]["start_location"] = "one step right of the bowl"
+    old = studio.post(ROUTE, json=legacy)
+    assert old.status_code == 200, old.text
+    old = old.json()["dynamic_motion_proposal"]
+    normalized = StoryPackV1.model_validate(legacy).model_dump(mode="json")
+    # Independent legacy contract: no field added to either canonical payload.
+    assert "state_profile" not in normalized["dynamic_motion"]
+    assert "state_profile" not in old["motion"]
+    assert old["storypack_sha256"] == canonical_sha256(normalized)
+    assert old["shots"][0]["closing_state"] == (
+        "standing, nose just above bowl rim at one step right of the bowl, "
+        "looking at the bowl, ears upright; empty bowl stationary"
+    )
+    explicit_null = copy.deepcopy(legacy)
+    explicit_null["dynamic_motion"]["state_profile"] = None
+    assert studio.post(ROUTE, json=explicit_null).json()["dynamic_motion_proposal"] == old
+
+    # Reject the contradictory distance even when the caller explicitly opts in.
+    new = copy.deepcopy(legacy)
+    new["dynamic_motion"]["state_profile"] = "bowl-reach-v2"
+    assert studio.post(ROUTE, json=new).status_code == 422
+    new["dynamic_motion"]["start_location"] = "immediately right of the bowl, within muzzle reach"
+    before = _counts(studio)
+    preview = studio.post(ROUTE, json=new)
+    assert preview.status_code == 200, preview.text
+    motion = preview.json()["dynamic_motion_proposal"]
+    assert motion["motion_digest"] != old["motion_digest"]
+    assert motion["storypack_sha256"] != old["storypack_sha256"]
+    s01, s02, s03 = motion["shots"]
+    assert "head angled down toward bowl, eyes on bowl" in s01["opening_state"]
+    assert "nose just above rim, eyes on bowl" in s02["opening_state"]
+    assert "inner brows lifted, mouth corners slightly down, ears half lowered" in s03["opening_state"]
+    assert s01["closing_state"] == s02["opening_state"]
+    assert s02["closing_state"] == s03["opening_state"]
+    assert all("within muzzle reach" in shot["opening_state"] for shot in motion["shots"])
+    assert all(motion[key] is False for key in ("owner_approved", "can_queue", "gpu_post_authorized"))
+    assert _counts(studio) == before
+    assert studio.post(ROUTE, json=legacy).json()["dynamic_motion_proposal"] == old
+
+
+@pytest.mark.parametrize("case", ["mixed_events", "moving_camera", "close", "landscape", "fake_approval"])
+def test_waiting_motion_rejects_wrong_scope(studio, case):
+    pack = waiting_bowl_pack()
+    motion = pack["dynamic_motion"]
+    if case == "mixed_events":
+        motion["shots"][0]["event"] = "NOTICE_BOWL"
+    elif case == "moving_camera":
+        motion["shots"][1]["framing"] = "wide full-body shot"
+    elif case == "close":
+        for shot in motion["shots"]:
+            shot["framing"] = "close shot of muzzle and bowl"
+    elif case == "landscape":
+        pack["output_profile"] = "p0_landscape"
+    else:
+        motion["owner_approved"] = True
+    before = _counts(studio)
+    assert studio.post(ROUTE, json=pack).status_code == 422
     assert _counts(studio) == before
 
 
@@ -891,6 +1165,7 @@ def test_dynamic_motion_uses_existing_bible_and_shot_plan_but_stays_unapproved()
 
 def _verify_dynamic_creative_and_production_gate(
     studio, created, binding, job, source, *, model_declares_human=False, portrait=False,
+    resume_projection=False, resume_profile=False, monkeypatch=None,
 ):
     """Real SQLite owner review and canonical durable Creative stages, CPU model fixture only.
 
@@ -919,10 +1194,15 @@ def _verify_dynamic_creative_and_production_gate(
         subject_keys=("pet:maotai",), permissions=("owner_facts.review",),
         registry_revision=1,
     )
-    review = OwnerStructuredReviewService(db)
+    review = OwnerStructuredReviewService(db, services=services)
     proposal = review.proposal(created["goal_id"], principal)
     motion = proposal.dynamic_motion_proposal
     assert motion["motion_digest"] == binding["dynamic_motion_digest"]
+    waiting = motion["policy"] == "dynamic-pet-waiting-v1.0.0"
+    if "research_guidance" in binding:
+        assert proposal.research_guidance is not None
+        assert proposal.research_guidance.model_dump(mode="json") == binding["research_guidance"]
+        assert proposal.research_guidance_digest == proposal.research_guidance.digest
     values = {
         "subject_lock.subject_id": "maotai",
         "subject_lock.species": "dog",
@@ -930,14 +1210,23 @@ def _verify_dynamic_creative_and_production_gate(
         "subject_lock.coat_or_appearance": "gray and white fur",
         "subject_lock.distinguishing_marks": ["green scarf"],
         "pose_lock.body_pose": "standing",
-        "pose_lock.head_direction": "looking away from the bowl",
+        "pose_lock.head_direction": "looking at the bowl" if waiting else "looking away from the bowl",
         "pose_lock.support_surface": "wood floor",
         "scene_lock.environment": "dining room doorway and corner",
         "scene_lock.lighting": "warm window light",
         "scene_lock.temporary_accessories": ["green scarf"],
-        "camera_lock.allowed_framings": [item["framing"] for item in motion["shots"]],
+        "camera_lock.allowed_framings": list(dict.fromkeys(item["framing"] for item in motion["shots"])),
         "allowed_events": [item["event"] for item in motion["shots"]],
     }
+    if resume_projection:
+        # Legal base scene, but the old composition exceeded 300 characters.
+        values["scene_lock.environment"] = (
+            "dining room doorway and corner; warm wooden cabinets and fixed countertop; "
+            "open floor path between the pet and the dinner bowl; pale walls and "
+            "stationary furniture with consistent placement in every view; "
+            "low camera axis with unchanged doorway and floor geometry"
+        )
+        assert len(values["scene_lock.environment"]) <= 300
     body = {
         "goal_id": created["goal_id"],
         "review_actor_id": principal.actor_id,
@@ -946,12 +1235,16 @@ def _verify_dynamic_creative_and_production_gate(
             {"field_path": key, "decision": "CORRECT", "corrected_value": value}
             for key, value in values.items()
         ],
-        "story_policy_opt_in": "dynamic-pet-feeding-v1.0.0",
+        "story_policy_opt_in": motion["policy"],
         "confirmed_motion_digest": motion["motion_digest"],
     }
+    if proposal.research_guidance is not None:
+        body["confirmed_guidance_digest"] = proposal.research_guidance.digest
     before = db.scalar("SELECT COUNT(*) FROM canonical_evidence")
     for patch in (
         {"story_policy_opt_in": "static-pet-story-v1.0.0"},
+        {"story_policy_opt_in": ("dynamic-pet-feeding-v1.0.0" if waiting
+                                 else "dynamic-pet-waiting-v1.0.0")},
         {"confirmed_motion_digest": "0" * 64},
         {"confirmed_motion_digest": None},
     ):
@@ -988,6 +1281,8 @@ def _verify_dynamic_creative_and_production_gate(
             if model_declares_human:
                 header["needs_human"] = True
             assert context["trusted_dynamic_story"]["motion"]["motion_digest"] == motion["motion_digest"]
+            if proposal.research_guidance is not None:
+                assert context["reviewed_research_guidance"] == proposal.research_guidance.model_context()
             if kind == "idea_ranking.v1":
                 return {**header, "ideas": [
                     {
@@ -1005,7 +1300,8 @@ def _verify_dynamic_creative_and_production_gate(
                     "target_audience": "pet lovers", "customer_problem": "short story",
                     "value_proposition": "warmth", "primary_hook": "pet notices dinner",
                     "emotional_tone": "warm", "content_format": "short film",
-                    "output_profile_id": "video.vertical.v1" if portrait else "video.landscape.v1",
+                    # Reproduce the real local model selecting landscape for a portrait StoryPack.
+                    "output_profile_id": "video.landscape.v1",
                     "duration_min_seconds": 12, "duration_max_seconds": 12,
                     "message_hierarchy": ["discover", "approach", "eat"],
                     "required_source_finding_refs": refs,
@@ -1024,7 +1320,76 @@ def _verify_dynamic_creative_and_production_gate(
         "creative_job_id": job.creative_job_id, "source_set_digest": job.source_set_digest,
         "creative_profile": job.creative_profile.value,
     })
-    outcome = coordinator.handler(task)
+    if resume_projection or resume_profile:
+        from picotoopet_core.autonomous.owner_structured_review import OwnerDynamicProjectionResumeRequest
+        from picotoopet_core.creative.models import CreativeStageKind
+
+        # Exercise the real durable stage loop with the historical 300-char limit.
+        original_projection = CreativeIntelligenceCoordinator._dynamic_stage_payload
+
+        def old_projection(kind, binding, source, previous):
+            result = original_projection(kind, binding, source, previous)
+            if kind is CreativeStageKind.VIDEO_BIBLE:
+                assert len(result["scenes"][0]["environment_phrase"]) > 300
+                raise ValueError("historical 300 character scene constraint")
+            return result
+
+        with monkeypatch.context() as patch:
+            if resume_profile:
+                patch.setattr(CreativeIntelligenceCoordinator, "_lock_dynamic_brief",
+                              staticmethod(lambda binding, raw: raw))
+            else:
+                patch.setattr(CreativeIntelligenceCoordinator, "_dynamic_stage_payload",
+                              staticmethod(old_projection))
+            failed = coordinator.handler(task)
+        assert failed.summary["status"] == "NeedsHuman"
+        assert model.calls == ["idea_ranking.v1", "creative_brief.v1"]
+        assert services.creative.get_package(job.creative_job_id) is None
+        failed_kind = CreativeStageKind.SCRIPT if resume_profile else CreativeStageKind.VIDEO_BIBLE
+        failed_stage = services.creative_repository.get_stage(job.creative_job_id, failed_kind)
+        assert failed_stage.failure_code == "CREATIVE_DYNAMIC_PROJECTION_REJECTED"
+        prior_kinds = [CreativeStageKind.IDEA_RANKING, CreativeStageKind.CREATIVE_BRIEF]
+        if not resume_profile:
+            prior_kinds.append(CreativeStageKind.SCRIPT)
+        prior = {kind: services.creative_repository.get_stage(job.creative_job_id, kind)
+                 for kind in prior_kinds}
+        if resume_profile:
+            assert prior[CreativeStageKind.CREATIVE_BRIEF].result["output_profile_id"] == "video.landscape.v1"
+        parent = db.fetchone("SELECT task_id FROM tasks WHERE resource_tag=?",
+                             (f"creative:{job.creative_job_id}",))
+        # Fixture invokes the handler directly; record the terminal queue state
+        # that a real Worker commits after receiving the handler summary.
+        db.execute("UPDATE tasks SET status='Completed' WHERE task_id=?", (parent["task_id"],))
+        request = OwnerDynamicProjectionResumeRequest(
+            creative_job_id=job.creative_job_id, commitment_id=trusted.commitment_id,
+            source_set_digest=job.source_set_digest,
+        )
+        before = db.scalar("SELECT COUNT(*) FROM canonical_evidence")
+        with pytest.raises(OwnerStructuredReviewError):
+            review.resume_dynamic_projection(
+                created["goal_id"], request.model_copy(update={"commitment_id": "wrong"}), principal,
+            )
+        with pytest.raises(OwnerStructuredReviewError):
+            review.resume_dynamic_projection(
+                created["goal_id"], request, principal.model_copy(update={"actor_id": "wrong"}),
+            )
+        resume = review.resume_dynamic_projection(created["goal_id"], request, principal)
+        assert review.resume_dynamic_projection(created["goal_id"], request, principal) == resume
+        assert resume.parent_task_id == parent["task_id"]
+        assert resume.failed_stage_run_id == failed_stage.stage_run_id
+        assert resume.new_model_calls_authorized is False and resume.gpu_post_authorized is False
+        assert db.scalar("SELECT COUNT(*) FROM canonical_evidence") == before
+        assert db.scalar("SELECT COUNT(*) FROM tasks WHERE resource_tag=?",
+                         (f"creative:{job.creative_job_id}",)) == 2
+        task = services.queue.get(resume.task_id)
+        assert task.payload["projection_resume"]["failed_stage"] == failed_stage.model_dump(mode="json")
+        if resume_profile:
+            assert len(task.payload["projection_resume"]["corrected_brief_digest"]) == 64
+        outcome = coordinator.handler(task)
+        assert {kind: services.creative_repository.get_stage(job.creative_job_id, kind)
+                for kind in prior} == prior
+    else:
+        outcome = coordinator.handler(task)
     assert outcome.summary["status"] == "creative_ready", (
         outcome.summary, services.creative.get_job(job.creative_job_id)
     )
@@ -1034,18 +1399,89 @@ def _verify_dynamic_creative_and_production_gate(
     assert package.quality_outcome.value == "PASS"
     assert stages["dynamic_story_review.v1"]["motion_digest"] == motion["motion_digest"]
     assert stages["dynamic_story_review.v1"]["render_authorized"] is False
+    if proposal.research_guidance is not None:
+        assert stages["research_guidance_review.v1"]["guidance_digest"] == proposal.research_guidance.digest
+        assert stages["research_guidance_review.v1"]["render_authorized"] is False
     assert len(stages["keyframe_kit.v1"]["keyframes"]) == 3
+    if resume_projection:
+        scene = stages["video_bible.v1"]["scenes"][0]["environment_phrase"]
+        assert len(scene) > 300
+        assert values["scene_lock.environment"] in scene
+        assert all(scene in item["still_prompt"] for item in stages["keyframe_kit.v1"]["keyframes"])
+        assert all(item["environment"] == scene for item in stages["shot_plan.v1"]["shots"])
     assert stages["creative_brief.v1"]["output_profile_id"] == (
         "video.vertical.v1" if portrait else "video.landscape.v1"
     )
-    assert all("round steel bowl" in item["still_prompt"] for item in stages["keyframe_kit.v1"]["keyframes"])
-    assert "walks left to right" in stages["shot_plan.v1"]["shots"][1]["action"]
-    assert "first bites" in stages["shot_plan.v1"]["shots"][2]["action"]
+    bowl = "empty steel bowl" if waiting else "round steel bowl"
+    second_action = "slowly raises its head" if waiting else "walks left to right"
+    third_action = "sits in place" if waiting else "first bites"
+    assert all(bowl in item["still_prompt"] for item in stages["keyframe_kit.v1"]["keyframes"])
+    assert second_action in stages["shot_plan.v1"]["shots"][1]["action"]
+    assert third_action in stages["shot_plan.v1"]["shots"][2]["action"]
+    if waiting:
+        assert len({shot["camera_framing"] for shot in stages["video_bible.v1"]["shots"]}) == 1
+        assert all("empty bowl stationary" in shot["closing_state"]
+                   for shot in stages["video_bible.v1"]["shots"])
+    if motion["motion"].get("state_profile") == "authored-v1":
+        # 04. Assert full projected values, not just fragments of a new template.
+        for source, shot, frame in zip(
+            motion["shots"], stages["video_bible.v1"]["shots"],
+            stages["keyframe_kit.v1"]["keyframes"], strict=True,
+        ):
+            assert shot["opening_state"] == source["source_state_in"]
+            assert shot["visible_action"] == source["source_action"]
+            assert shot["closing_state"] == source["source_state_out"]
+            assert shot["opening_state"] in frame["still_prompt"]
     coordinator.handler(task)
     assert model.calls == ["idea_ranking.v1", "creative_brief.v1"]
     assert services.creative.get_package(job.creative_job_id).creative_package_id == package.creative_package_id
     assert services.production.requires_reviewed_references(package)
     assert services.production._verify_dynamic_reference_scope(package)
+    if waiting:
+        # Real Core-owned package, three registered byte-backed assets and Owner review.
+        # Neither a preview nor a mismatched request creates an execution approval.
+        route = "/api/v1/production/keyframe-research/waiting-draft-preview"
+        request = {
+            "creative_package_id": package.creative_package_id,
+            "creative_package_sha256": package.package_digest,
+            "kit_digest": stages["keyframe_kit.v1"]["kit_digest"],
+            "goal_id": created["goal_id"], "commitment_id": commit.commitment_id,
+            "motion_digest": motion["motion_digest"],
+            "assets": {role: {key: item[key] for key in ("artifact_id", "sha256")}
+                       for role, item in binding["assets"].items()},
+        }
+        response = studio.post(route, json=request)
+        assert response.status_code == 200, response.text
+        draft = response.json()
+        assert studio.post(route, json=request).json() == draft
+        assert (draft["width"], draft["height"]) == (864, 1536)
+        assert draft["bowl_anchor"] == "fixed bowl position: beside the bowl"
+        assert [asset["role"] for asset in draft["assets"]] == ["character", "scene", "style"]
+        assert len(draft["shots"]) == 3
+        assert all(shot["candidate_count"] == 1 for shot in draft["shots"])
+        assert all(draft[key] is False for key in (
+            "auto_retry", "execution_authorized", "reference_approved",
+            "render_authorized", "gpu_post_authorized",
+        ))
+        for field in ("creative_package_sha256", "kit_digest", "motion_digest"):
+            assert studio.post(route, json={**request, field: "0" * 64}).status_code == 409
+        bad = copy.deepcopy(request)
+        bad["assets"]["character"] = bad["assets"]["style"]
+        assert studio.post(route, json=bad).status_code == 409
+        round_preview = studio.post(route.replace("draft-preview", "draft-round-preview"), json=request)
+        assert round_preview.status_code == 200, round_preview.text
+        round_scope = round_preview.json()
+        assert round_scope["scope"] == draft
+        assert round_scope["execution_supported"]
+        assert len(round_scope["tasks"]) == 3
+        assert len({item["seed"] for item in round_scope["tasks"]}) == 3
+        names = ["character.png", "scene.png"] + ([] if resume_profile else ["style.png"])
+        assert all([asset["name"] for asset in item["assets"]] == names for item in round_scope["tasks"])
+        if resume_profile:
+            assert draft["style_lock_text"] == "Local style test"
+            assert all(draft["style_lock_text"] in item["positive_prompt"] for item in round_scope["tasks"])
+        else:
+            assert "style_lock_text" not in draft
     with pytest.raises(ValueError, match="REVIEWED_REFERENCES_REQUIRED"):
         services.production.create_job(ProductionJobCreateRequest(
             creative_package_id=package.creative_package_id,
@@ -1115,8 +1551,8 @@ def _verify_dynamic_creative_and_production_gate(
     assert plan["schema_version"] == "1.1"
     assert plan["target_runtime_ms"] == 12000
     assert [item["shot_id"] for item in plan["tasks"]] == shots
-    assert "walks left to right" in plan["tasks"][1]["positive_prompt"]
-    assert "first bites" in plan["tasks"][2]["positive_prompt"]
+    assert second_action in plan["tasks"][1]["positive_prompt"]
+    assert third_action in plan["tasks"][2]["positive_prompt"]
     for task_plan, claim in zip(plan["tasks"], claims, strict=True):
         assert task_plan["render_intent"] == "IMAGE_TO_VIDEO"
         assert task_plan["workflow_id"] == "comfy.wan22.ti2v5b.i2v.v1"
@@ -1135,6 +1571,269 @@ def _verify_dynamic_creative_and_production_gate(
     assert db.scalar("SELECT COUNT(*) FROM production_jobs WHERE lease_executor_id IS NOT NULL") == 0
     assert services.creative.get_package(job.creative_job_id).package_digest == package.package_digest
 
+    if waiting:
+        # A separate pending grant freezes one round; legacy generic research
+        # requests cannot bypass the B scope. Exercise the signed CPU-only round.
+        research_route = "/api/v1/production/keyframe-research"
+        round_request = {
+            "experiment_id": "waiting-" + package.creative_package_id,
+            "package_sha256": "a" * 64, "expires_seconds": 3600,
+            "waiting_draft": {"source": request, "scope_digest": draft["scope_digest"]},
+            "tasks": [{**{key: item[key] for key in ("task_id", "seed", "positive_prompt_sha256",
+                        "negative_prompt_sha256", "assets")},
+                       "workflow_sha256": f"{index:064x}",
+                       "model_sha256": {name: "b" * 64 for name in ("flux-2-klein-4b-fp8.safetensors",
+                                        "qwen_3_4b.safetensors", "flux2-vae.safetensors")}}
+                      for index, item in enumerate(round_scope["tasks"], 1)],
+        }
+        # 03b. Simulate registration two hours earlier without mutating the
+        #      approval row, its immutable digest, or the real system clock.
+        from datetime import UTC, datetime, timedelta
+        from picotoopet_core.production import keyframe_research as research_module
+
+        class PastClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.now(tz) - timedelta(hours=2)
+
+        with monkeypatch.context() as expiry_clock:
+            expiry_clock.setattr(research_module, "datetime", PastClock)
+            pending = studio.post(research_route, json=round_request)
+            assert pending.status_code == 201, pending.text
+            grant = pending.json()
+            assert grant["approval_status"] == "Pending" and grant["execution_supported"]
+            assert studio.post(research_route, json=round_request).json() == grant
+            assert studio.post(research_route, json={**round_request,
+                             "package_sha256": "c" * 64}).status_code == 409
+            swapped = copy.deepcopy(round_request)
+            swapped["tasks"][0]["assets"].reverse()
+            assert studio.post(research_route, json=swapped).status_code == 409
+            bypass = {key: value for key, value in round_request.items() if key != "waiting_draft"}
+            assert studio.post(research_route, json=bypass).status_code == 422
+            # 03a. Preview and register a separate exact single-shot candidate.
+            #      This does not modify the three-shot grant or any reference.
+            selected_source = {**request, "selection": {
+                "shot_id": draft["shots"][1]["shot_id"], "order": 2, "candidate_id": "a" * 32,
+            }}
+            selected_preview = studio.post(
+                research_route + "/waiting-draft-round-preview", json=selected_source,
+            )
+            assert selected_preview.status_code == 200, selected_preview.text
+            selected = selected_preview.json()
+            assert selected["scope"]["shots"] == draft["shots"]
+            assert len(selected["tasks"]) == 1
+            task = selected["tasks"][0]
+            assert task["task_id"] == round_scope["tasks"][1]["task_id"]
+            assert task["seed"] != round_scope["tasks"][1]["seed"]
+            assert task["positive_prompt"] == round_scope["tasks"][1]["positive_prompt"]
+            selected_request = {
+                **round_request, "experiment_id": "waiting-candidate-" + selected["scope"]["scope_digest"],
+                "package_sha256": "d" * 64,
+                "waiting_draft": {"source": selected_source, "scope_digest": selected["scope"]["scope_digest"]},
+                "tasks": [{**round_request["tasks"][1], "seed": task["seed"]}],
+            }
+            wrong = {**selected_request, "tasks": round_request["tasks"]}
+            assert studio.post(research_route, json=wrong).status_code == 422
+            wrong = copy.deepcopy(selected_request)
+            wrong["tasks"][0]["task_id"] = round_request["tasks"][0]["task_id"]
+            assert studio.post(research_route, json=wrong).status_code == 422
+            wrong = copy.deepcopy(selected_request)
+            wrong["waiting_draft"]["source"]["selection"]["order"] = 1
+            assert studio.post(research_route, json=wrong).status_code == 409
+            candidate = studio.post(research_route, json=selected_request)
+            assert candidate.status_code == 201, candidate.text
+            candidate_grant = candidate.json()
+            assert candidate_grant["approval_status"] == "Pending"
+            assert candidate_grant["approval_id"] != grant["approval_id"]
+            assert len(candidate_grant["tasks"]) == 1
+            assert studio.post(research_route, json=selected_request).json() == candidate_grant
+            assert studio.get(research_route + "/" + grant["job_id"]).json() == grant
+            assert studio.post(research_route + "/" + candidate_grant["job_id"] + "/reference-check", json={
+                "task_id": task["task_id"], "plan_digest": candidate_grant["plan_digest"],
+            }).status_code == 409
+
+            assert studio.post(research_route + "/" + grant["job_id"] + "/reference-check", json={
+                "task_id": round_request["tasks"][0]["task_id"], "plan_digest": grant["plan_digest"],
+            }).status_code == 409
+            for original in (grant, candidate_grant):
+                assert not original["reauthorization_eligible"]
+                assert studio.post(research_route + "/" + original["job_id"] + "/reauthorize", json={
+                    "request_digest": original["request_digest"], "plan_digest": original["plan_digest"],
+                }).status_code == 409
+
+        def renew_unused(frozen, original):
+            # 03c. Expiry cannot grant execution. Reimport stays idempotent;
+            #      explicit renewal reuses the exact original job and tasks.
+            root = research_route + "/" + original["job_id"]
+            expired = studio.get(root).json()
+            assert expired["approval_expired"] and expired["reauthorization_eligible"]
+            assert studio.post(research_route, json=frozen).json() == expired
+            request_body = {"request_digest": original["request_digest"], "plan_digest": original["plan_digest"]}
+            assert studio.post(root + "/reauthorize", json={
+                **request_body, "plan_digest": "0" * 64,
+            }).status_code == 409
+            assert studio.post(root + "/reference-check", json={
+                "task_id": frozen["tasks"][0]["task_id"], "plan_digest": original["plan_digest"],
+            }).status_code == 409
+            old_count = db.scalar("SELECT COUNT(*) FROM approvals")
+            old_tasks = expired["tasks"]
+            old_row = dict(db.fetchone("SELECT * FROM approvals WHERE approval_id=?", (original["approval_id"],)))
+            # Tampered managed asset bytes must reject renewal before writing.
+            digest = binding["assets"]["character"]["sha256"]
+            object_path = services.results.objects_dir / digest[:2] / digest[2:]
+            original_bytes = object_path.read_bytes()
+            try:
+                object_path.write_bytes(b"tampered before renewal")
+                assert studio.post(root + "/reauthorize", json=request_body).status_code == 409
+                assert db.scalar("SELECT COUNT(*) FROM approvals") == old_count
+            finally:
+                object_path.write_bytes(original_bytes)
+            renewed = studio.post(root + "/reauthorize", json=request_body)
+            assert renewed.status_code == 201, renewed.text
+            fresh = renewed.json()
+            assert fresh["approval_status"] == "Pending" and not fresh["approval_expired"]
+            assert not fresh["reauthorization_eligible"]
+            assert fresh["job_id"] == original["job_id"]
+            assert fresh["scope_digest"] == original["scope_digest"]
+            assert fresh["package_sha256"] == original["package_sha256"]
+            assert fresh["approval_id"] != original["approval_id"]
+            assert fresh["plan_digest"] != original["plan_digest"]
+            assert fresh["tasks"] == old_tasks
+            assert dict(db.fetchone("SELECT * FROM approvals WHERE approval_id=?", (original["approval_id"],))) == old_row
+            assert studio.post(root + "/reauthorize", json=request_body).status_code == 409
+            assert studio.post(research_route, json=frozen).json() == fresh
+            assert studio.post(root + "/reference-check", json={
+                "task_id": frozen["tasks"][0]["task_id"], "plan_digest": fresh["plan_digest"],
+            }).status_code == 409
+            assert db.scalar("SELECT COUNT(*) FROM approvals") == old_count + 1
+            assert db.scalar("SELECT COUNT(*) FROM production_attempts") == 0
+            return fresh
+
+        grant = renew_unused(round_request, grant)
+        candidate_grant = renew_unused(selected_request, candidate_grant)
+        services.approvals.decide_for_control_center(
+            approval_id=grant["approval_id"], decision="approve",
+            request_digest=grant["request_digest"], idempotency_key="waiting-draft-fixture-approve",
+            resolved_by="synthetic-fixture", reason="CPU-only gate test",
+        )
+        live_scope = studio.post(research_route + "/" + grant["job_id"] + "/reference-check", json={
+            "task_id": round_request["tasks"][0]["task_id"], "plan_digest": grant["plan_digest"],
+        })
+        assert live_scope.status_code == 200, live_scope.text
+        assert live_scope.json()["waiting_scope_digest"] == draft["scope_digest"]
+        assert len(live_scope.json()["task"]["assets"]) == len(names)
+        assert db.scalar("SELECT COUNT(*) FROM production_attempts") == 0
+
+        # 04a. Real Core HTTP and Ed25519 nonce/lease lifecycle, synthetic
+        #      renderer receipts only. No Comfy, real files, GPU or LTX call.
+        from datetime import UTC, datetime
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from picotoopet_core.production.keyframe_research import KeyframeResearchWitness
+
+        private = Ed25519PrivateKey.generate()
+        public = private.public_key().public_bytes_raw()
+        fingerprint = hashlib.sha256(public).hexdigest()
+        key_id = "wk-" + fingerprint[:40]
+        executor = "fixture-waiting-worker"
+        db.execute(
+            "INSERT INTO production_worker_keys(key_id,executor_id,public_key_hex,key_fingerprint,"
+            "registered_by,operator_receipt_sha256,enrolled_at,trust_model) VALUES(?,?,?,?,?,?,?,?)",
+            (key_id, executor, public.hex(), fingerprint, "CPU-only fixture",
+             "e" * 64, datetime.now(UTC).isoformat(), "OPERATOR_TRUSTED_PRIVATE_HOST_V1"),
+        )
+        def sign(raw):
+            proof = KeyframeResearchWitness.model_validate(raw)
+            return proof.model_copy(update={"signature": private.sign(proof.signed_payload()).hex()}).model_dump(mode="json")
+
+        def settle_signed_fixture(round_request, grant):
+            # 04b. Exercise the same exact signed lifecycle for either scope.
+            root = research_route + "/" + grant["job_id"]
+            challenge_request = {"key_id": key_id, "executor_id": executor,
+                                 "plan_digest": grant["plan_digest"]}
+            before_attempts = db.scalar("SELECT COUNT(*) FROM production_attempts")
+            for index, spec in enumerate(round_request["tasks"], 1):
+                challenge = studio.post(root + "/worker-challenge", json=challenge_request)
+                assert challenge.status_code == 200, challenge.text
+                facts = challenge.json()
+                assert facts["task"] == {**spec, "task_type": "gen.keyframe"}
+                raw = {
+                    "worker_key_id": key_id, "executor_id": executor,
+                    "production_job_id": grant["job_id"], "plan_digest": grant["plan_digest"],
+                    "issued_at": facts["issued_at"], "expires_at": facts["expires_at"],
+                    "nonce": facts["nonce"], "worker_executable_sha256": "f" * 64,
+                    "journal_digest": hashlib.sha256(b"[]").hexdigest(), "journal_generation": 0,
+                    "journal_state": "NO_PRIOR_POST", "signature": "1" * 128,
+                    "task_id": spec["task_id"], "task_digest": facts["task_digest"],
+                    "package_sha256": grant["package_sha256"],
+                    "references": [{
+                        "production_task_id": facts["production_task_id"], "shot_id": spec["task_id"],
+                        "asset_id": asset["name"], "approval_id": grant["approval_id"],
+                        "approval_request_digest": grant["request_digest"],
+                        "source_sha256": asset["sha256"], "snapshot_sha256": asset["sha256"],
+                        "source_bytes": asset["bytes"], "snapshot_bytes": asset["bytes"],
+                        "source_relative_path": "assets/" + asset["name"],
+                        "snapshot_relative_path": "PicotooPet/research/fixture/" + asset["name"],
+                        "snapshot_receipt_sha256": hashlib.sha256(asset["name"].encode()).hexdigest(),
+                        "graph_digest": spec["workflow_sha256"],
+                    } for asset in spec["assets"]],
+                }
+                # A correctly signed but incomplete/swapped role set cannot
+                # consume the nonce or reserve even the first Attempt.
+                wrong = copy.deepcopy(raw)
+                wrong["references"] = wrong["references"][:1]
+                assert studio.post(root + "/claim", json=sign(wrong)).status_code == 409
+                wrong = copy.deepcopy(raw)
+                wrong["references"].reverse()
+                assert studio.post(root + "/claim", json=sign(wrong)).status_code == 409
+                assert db.scalar("SELECT COUNT(*) FROM production_attempts") == before_attempts + index - 1
+                proof = sign(raw)
+                claim = studio.post(root + "/claim", json=proof)
+                assert claim.status_code == 200, claim.text
+                assert studio.post(root + "/claim", json=proof).status_code == 409
+                lease = {"task_id": spec["task_id"], "executor_id": executor,
+                         "lease_token": claim.json()["lease_token"]}
+                assert studio.post(root + "/prepost", json=lease).status_code == 200
+                output_hash = hashlib.sha256(("CPU-only-" + grant["job_id"] + "-" + spec["task_id"]).encode()).hexdigest()
+                finish = {**lease, "success": True, "output_sha256": output_hash}
+                assert studio.post(root + "/finish", json=finish).status_code == 409
+                prompt_id = "fixture-" + grant["job_id"] + "-" + str(index)
+                assert studio.post(root + "/submitted", json={**lease, "prompt_id": prompt_id}).status_code == 200
+                settled = studio.post(root + "/finish", json=finish)
+                assert settled.status_code == 200, settled.text
+                item = settled.json()["tasks"][index - 1]
+                assert item["status"] == "Succeeded" and item["attempt_count"] == 1
+                assert item["output_sha256"] == output_hash and item["prompt_id"] == prompt_id
+                assert studio.post(root + "/finish", json=finish).status_code == 409
+
+            final = studio.get(root).json()
+            assert final["status"] == "NeedsHuman"
+            assert final["candidate_status"] == "PENDING_HUMAN_REVIEW"
+            assert all(item["attempt_count"] == 1 for item in final["tasks"])
+            assert studio.post(root + "/worker-challenge", json=challenge_request).status_code == 409
+            assert studio.post(root + "/reauthorize", json={
+                "request_digest": grant["request_digest"], "plan_digest": grant["plan_digest"],
+            }).status_code == 409
+            assert studio.post(root + "/continue", json={
+                "request_digest": grant["request_digest"], "plan_digest": grant["plan_digest"],
+            }).status_code == 409
+            return final
+
+        original_final = settle_signed_fixture(round_request, grant)
+        services.approvals.decide_for_control_center(
+            approval_id=candidate_grant["approval_id"], decision="approve",
+            request_digest=candidate_grant["request_digest"],
+            idempotency_key="waiting-single-candidate-fixture-approve",
+            resolved_by="synthetic-fixture", reason="CPU-only selected scope",
+        )
+        candidate_final = settle_signed_fixture(selected_request, candidate_grant)
+        assert len(candidate_final["tasks"]) == 1
+        assert candidate_final["tasks"][0]["task_id"] == selected_source["selection"]["shot_id"]
+        assert studio.get(research_route + "/" + grant["job_id"]).json() == original_final
+        assert candidate_final["tasks"][0]["output_sha256"] != original_final["tasks"][1]["output_sha256"]
+        assert db.scalar("SELECT COUNT(*) FROM production_attempts") == 4
+        assert db.scalar("SELECT COUNT(*) FROM production_attempts WHERE production_job_id=?", (production_id,)) == 0
+        assert db.scalar("SELECT COUNT(*) FROM production_jobs WHERE lease_executor_id IS NOT NULL") == 0
+
     # 04. Altered source bytes stop the existing frozen plan authorization as well.
     digest = binding["assets"]["character"]["sha256"]
     target = services.results.objects_dir / digest[:2] / digest[2:]
@@ -1143,7 +1842,11 @@ def _verify_dynamic_creative_and_production_gate(
         services.production._verify_dynamic_reference_scope(package)
     with pytest.raises(ValueError, match="STORY_GOAL_PINNED_ASSET_CHANGED"):
         services.production.authorize_reference_v11(production_id, plan["tasks"][0]["production_task_id"])
-    assert db.scalar("SELECT COUNT(*) FROM production_attempts") == 0
+    assert db.scalar("SELECT COUNT(*) FROM production_attempts") == (4 if waiting else 0)
+    if waiting:
+        # Re-import cannot silently revive either scope after asset tampering.
+        assert studio.post(research_route, json=round_request).status_code == 409
+        assert studio.post(research_route, json=selected_request).status_code == 409
 
 
 def test_first_owner_packet_lookup_is_readonly_before_any_commit(studio):
@@ -1228,3 +1931,173 @@ def test_reviewed_packets_are_scoped_reusable_and_recomputed(studio, scoped_stor
     assert denied.status_code == 409
     assert db.scalar("SELECT COUNT(*) FROM autonomous_goals") == 0
     assert _counts(studio) == before
+
+
+@pytest.mark.parametrize("legacy_search", [False, True])
+def test_legacy_dynamic_recovery_preserves_frozen_job_and_uses_guidance(
+    studio, scoped_story, monkeypatch, legacy_search,
+):
+    """Original unscoped Goal -> frozen Job -> recovery -> existing dynamic worker."""
+    from picotoopet_core.autonomous.goal_service import HumanGoalService
+    from picotoopet_core.autonomous.owner_structured_review import (
+        OwnerStructuredReviewService, OwnerSubjectRecoveryRequest,
+    )
+    from picotoopet_core.creative.source import CreativeSourceFinding, NormalizedCreativeSourceSet
+    from picotoopet_core.creative.state_spine import canonical_sha256
+    from picotoopet_core.domain.storypack_scoped_goal import (
+        ScopedStoryGoalRequest, effective_storypack_binding, prepare_scoped_story_goal,
+    )
+    from picotoopet_core.security.owner_principal import OwnerPrincipal
+
+    services = studio.app.state.services
+    db = services.database
+    scoped_story["storypack"]["dynamic_motion"] = dynamic_dinner_pack()["dynamic_motion"]
+    preview = studio.post(ROUTE, json=scoped_story["storypack"])
+    assert preview.status_code == 200, preview.text
+    scoped_story["confirmed_subject_sha256"] = preview.json()["owner_review_subject"]["subject_sha256"]
+    scoped_request = ScopedStoryGoalRequest.model_validate(scoped_story)
+    proposal, expected_binding = prepare_scoped_story_goal(scoped_request, services)
+
+    # 01. Reproduce a legacy Goal with the intended story, but no subject binding.
+    goal_service = HumanGoalService(services.autonomous_goals, services.workflows)
+    original_request = HumanGoalRequest(
+        goal_type="video.creative", objective=proposal["objective"],
+        depth="standard", local_video_preferred=True,
+    )
+    goal = goal_service.create(original_request, idempotency_key="legacy-dynamic-recovery")
+    original_constraints = dict(goal.constraints)
+
+    # 02. Freeze either canonical evidence or the real legacy search alias shape.
+    from types import SimpleNamespace
+
+    evidence_ids = [expected_binding["owner_evidence"][0]["evidence_id"]]
+    discovery_hash, synthesis_hash = "a" * 64, "c" * 64
+    if legacy_search:
+        evidence_ids = [f"search-{i:02d}" for i in range(1, 5)]
+        discovery = services.results.put_json({
+            "objective": goal.objective, "connected_evidence": [],
+            "search_evidence": [
+                {"evidence_id": key, "query": f"fixture query {key}",
+                 "output_excerpt": "Fixture research only"} for key in evidence_ids
+            ],
+            "evidence_ids": evidence_ids,
+        }, result_type="autonomous.discovery.v1", max_bytes=256 * 1024)
+        synthesis = services.results.put_json({
+            "goal_id": goal.goal_id, "findings": ["Fixture only"], "evidence_ids": evidence_ids,
+        }, result_type="autonomous.goal_synthesis.v1", max_bytes=256 * 1024)
+        discovery_hash, synthesis_hash = discovery.object_hash, synthesis.object_hash
+        # ResultStore bytes are real; the completed workflow lookup is a CPU fixture.
+        original_workflow_lookup = services.workflows.get_workflow
+        original_result_lookup = services.result_records.get_for_task
+        records = {
+            "legacy-discovery": SimpleNamespace(
+                result_type="autonomous.discovery.v1", object_hash=discovery_hash),
+            "legacy-synthesis": SimpleNamespace(
+                result_type="autonomous.goal_synthesis.v1", object_hash=synthesis_hash),
+        }
+        # Preserve the real typed Workflow record (including lifecycle status).
+        # Only the two prior result task links are substituted by this CPU fixture.
+        workflow = original_workflow_lookup(goal.workflow_id)
+        prior_task_ids = {
+            "research-evidence": "legacy-discovery",
+            "evidence-synthesis": "legacy-synthesis",
+        }
+        fixture_workflow = workflow.model_copy(update={
+            "steps": [
+                step.model_copy(update={"task_id": prior_task_ids[step.step_key]})
+                if step.step_key in prior_task_ids else step
+                for step in workflow.steps
+            ],
+        })
+        monkeypatch.setattr(
+            services.workflows, "get_workflow",
+            lambda key: fixture_workflow if key == goal.workflow_id else original_workflow_lookup(key),
+        )
+        monkeypatch.setattr(services.result_records, "get_for_task",
+                            lambda key: records[key] if key in records else original_result_lookup(key))
+    finding = {"rank": 1, "analysis": "Fixture only", "claim_status": "unverified_inference",
+               "evidence_ids": evidence_ids}
+    finding_digest = canonical_sha256(finding)
+    source = NormalizedCreativeSourceSet(
+        project_key=f"goal-{goal.goal_id}", result_package_ids=[], result_digests=[],
+        findings=[CreativeSourceFinding(
+            source_finding_ref=f"goal-synthesis:{synthesis_hash}:finding:1",
+            result_package_id=f"goal-synthesis:{synthesis_hash}",
+            result_digest=synthesis_hash, work_package_id=f"goal:{goal.goal_id}", finding_rank=1,
+            finding_digest=finding_digest, finding=finding, evidence_ids=evidence_ids,
+        )],
+        evidence_ids=evidence_ids, source_set_digest=canonical_sha256({
+            "goal_id": goal.goal_id, "discovery_result_hash": discovery_hash,
+            "synthesis_result_hash": synthesis_hash, "findings": [finding_digest],
+            "evidence_ids": evidence_ids,
+        }),
+    )
+    job = services.creative.create_goal_job(
+        goal_id=goal.goal_id, source_set=source,
+        discovery_result_hash=discovery_hash, synthesis_result_hash=synthesis_hash,
+        creative_objective=goal.objective, creative_profile="creative.content_plan.v2",
+    )
+    frozen = services.creative_source.load_persisted_source_set(job.creative_job_id)
+    principal = OwnerPrincipal(
+        actor_id="fixture-owner", credential_id="fixture-credential",
+        subject_keys=("pet:maotai",), permissions=("owner_facts.review",), registry_revision=1,
+    )
+    request = OwnerSubjectRecoveryRequest(
+        creative_job_id=job.creative_job_id, subject_key="pet:maotai",
+        source_set_digest=job.source_set_digest, objective_digest=job.objective_digest,
+        constraints_digest=canonical_sha256(original_constraints),
+        scoped_story=scoped_request,
+        research_guidance={
+            "rules": [{
+                "rule_id": "synthetic-reaction", "category": "reaction",
+                "guidance": "Prefer an understated reaction where the reviewed action allows it.",
+                "source_artifact_sha256": "d" * 64,
+            }]
+        },
+    )
+    review = OwnerStructuredReviewService(db, services=services)
+    if legacy_search:
+        from picotoopet_core.autonomous.owner_structured_review import OwnerStructuredReviewError
+
+        # Missing/mismatched historical workflow result must still fail closed.
+        record = records["legacy-discovery"]
+        records["legacy-discovery"] = SimpleNamespace(
+            result_type=record.result_type, object_hash="0" * 64,
+        )
+        with pytest.raises(OwnerStructuredReviewError, match="OWNER_REVIEW_SOURCE_EVIDENCE_MISSING"):
+            review.recover_subject(goal.goal_id, request, principal, services=services)
+        assert services.autonomous_goals.get(goal.goal_id).constraints == original_constraints
+        records["legacy-discovery"] = record
+    before_evidence = db.scalar("SELECT COUNT(*) FROM canonical_evidence")
+    receipt = review.recover_subject(goal.goal_id, request, principal, services=services)
+    assert db.scalar("SELECT COUNT(*) FROM canonical_evidence") == before_evidence
+    if legacy_search:
+        assert db.scalar("SELECT COUNT(*) FROM canonical_evidence WHERE evidence_id LIKE 'search-%'") == 0
+        # Byte tampering after recovery must block proposal as well as first recovery.
+        object_path = services.results.objects_dir / discovery_hash[:2] / discovery_hash[2:]
+        original_bytes = object_path.read_bytes()
+        try:
+            object_path.write_bytes(original_bytes + b" ")
+            with pytest.raises(OwnerStructuredReviewError, match="OWNER_REVIEW_SOURCE_EVIDENCE_MISSING"):
+                review.proposal(goal.goal_id, principal)
+        finally:
+            object_path.write_bytes(original_bytes)
+    assert review.recover_subject(goal.goal_id, request, principal, services=services) == receipt
+
+    # 03. Original Goal creation replay is unchanged; no new source, Job or task.
+    assert goal_service.create(
+        original_request, idempotency_key="legacy-dynamic-recovery"
+    ).goal_id == goal.goal_id
+    current = services.autonomous_goals.get(goal.goal_id)
+    assert "storypack_binding" not in current.constraints
+    assert effective_storypack_binding(current.constraints) == expected_binding
+    assert services.creative_source.load_persisted_source_set(job.creative_job_id) == frozen
+    assert db.scalar(
+        "SELECT COUNT(*) FROM tasks WHERE resource_tag=?", (f"creative:{job.creative_job_id}",)
+    ) == 0
+
+    # 04. Exercise the real Owner commit, model adapter, package and production reference gate.
+    _verify_dynamic_creative_and_production_gate(
+        studio, {"goal_id": goal.goal_id}, expected_binding, job, frozen,
+        resume_projection=legacy_search, monkeypatch=monkeypatch,
+    )

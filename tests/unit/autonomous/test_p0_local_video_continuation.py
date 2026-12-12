@@ -18,6 +18,11 @@ class Database:
         self.production_created_by_worker = False
         self.invalid_provenance = False
 
+    def fetchall(self, sql, params):
+        # 01. Legacy projection has no delegated reference batch.
+        assert "FROM approvals" in sql
+        return []
+
     def fetchone(self, sql, params):
         if "FROM creative_jobs" in sql:
             if not self.created_by_worker:

@@ -24,13 +24,15 @@ def build(job, seed, ref_names):
     #     prompt/seed/model/LoadImage/SaveImage values without GPU.
     g = {
         "4": {"class_type": "CLIPTextEncode", "inputs": {"text": job["prompt"]}},
-        "6": {"class_type": "LoraLoaderModelOnly", "inputs": {
-            "strength_model": job["lora"]["strength"]}},
+        "24": {"class_type": "CFGGuider", "inputs": {"model": ["6" if job.get("lora") else "1", 0]}},
         "20": {"class_type": "EmptyFlux2LatentImage", "inputs": {"width": job["w"], "height": job["h"]}},
         "21": {"class_type": "Flux2Scheduler", "inputs": {"width": job["w"], "height": job["h"], "steps": 4}},
         "23": {"class_type": "RandomNoise", "inputs": {"noise_seed": seed}},
         "27": {"class_type": "SaveImage", "inputs": {"filename_prefix": "PTV2_" + job["id"]}},
     }
+    if job.get("lora"):
+        g["6"] = {"class_type": "LoraLoaderModelOnly", "inputs": {
+            "strength_model": job["lora"]["strength"]}}
     for i, name in enumerate(ref_names):
         g[str(100+10*i)] = {"class_type": "LoadImage", "inputs": {"image": name}}
     return g
@@ -275,6 +277,316 @@ class ExistingFluxBoardHandoffTests(unittest.TestCase):
             run("missing", 0)
         self.assertFalse((self.root / "missing").exists())
 
+
+    def test_explicit_draft_guidance_preserves_package_and_applies_exact_style_and_location(self):
+        # Synthetic package only: the real private E01 ZIP stays on the device.
+        from test_prepare_local_keyframe_batch import fixture, PACKAGE_ID
+        from prepare_local_keyframe_batch import canonical_bytes
+        from run_existing_flux_board_batch import stage_inputs
+
+        _, _, _, package = fixture()
+        stages = package["stage_results"]
+        bible = stages["video_bible.v1"]
+        motion_digest = "a" * 64
+        source_location = "image right of the pet"
+        bible.update(
+            continuity_anchors=[f"fixed bowl position: {source_location}"],
+            global_continuity_notes=[f"dynamic_motion_digest={motion_digest}"],
+            camera_rules={"screen_direction": "LEFT_TO_RIGHT"},
+        )
+        bible["bible_digest"] = _sha(canonical_bytes({
+            k: v for k, v in bible.items() if k != "bible_digest"
+        }))
+        stages["dynamic_story_review.v1"] = {
+            "policy": "dynamic-pet-feeding-v1.0.0", "motion_digest": motion_digest,
+        }
+        kit = stages["keyframe_kit.v1"]
+        kit["bible_digest"] = bible["bible_digest"]
+        for frame in kit["keyframes"]:
+            frame["still_prompt"] += f"; fixed bowl at {source_location}"
+        kit["kit_digest"] = _sha(canonical_bytes({
+            **{k: v for k, v in kit.items() if k != "bible_digest"}, "kit_digest": None,
+        }))
+        archive = self.root / "guided.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr(f"{PACKAGE_ID}/creative-package.json", canonical_bytes(package))
+        frozen = archive.read_bytes()
+        digest = _sha(frozen)
+        style = self.runner.parent / "style.txt"
+        style.write_bytes(b"Stylized 3D CGI, layered soft fur.\n")
+        mapping = {
+            "schema": "picotoo.flux-board-reference-map.v1",
+            "creative_package_sha256": digest,
+            "shots": {f"shot-{i}": self.value["references"] for i in range(1, 4)},
+            "draft_guidance": {
+                "schema": "picotoo.flux-draft-guidance.v1",
+                "style": {"relative_path": "style.txt", "sha256": _sha(style.read_bytes())},
+                "bowl_location": {
+                    "motion_digest": motion_digest, "source": source_location, "frame_side": "RIGHT",
+                },
+            },
+        }
+        bindings = self.root / "guided-map.json"
+
+        def prepare(name, variant=0, shot=None):
+            bindings.write_text(json.dumps(mapping), encoding="utf-8")
+            return module.prepare_package_batch(
+                package_file=archive, package_sha=digest, bindings_file=bindings,
+                runner_file=self.runner, lora_file=self.lora, output_dir=self.root / name,
+                variant=variant, selected_shot=shot,
+            )
+
+        result = prepare("guided")
+        self.assertEqual(archive.read_bytes(), frozen)
+        self.assertFalse(result["production_authorized"])
+        self.assertEqual(result["draft_guidance"]["style_sha256"], _sha(style.read_bytes()))
+        self.assertFalse(result["draft_guidance"]["owner_approval_verified"])
+        for row, frame in zip(result["shots"], kit["keyframes"], strict=True):
+            graph = json.loads((self.root / "guided" / row["relative_directory"] /
+                                "flux_board_candidate_api_graph.json").read_bytes())
+            prompt = graph["4"]["inputs"]["text"]
+            self.assertEqual(row["still_prompt_sha256"], _sha(frame["still_prompt"].encode()))
+            self.assertEqual(row["applied_prompt_sha256"], _sha(prompt.encode()))
+            self.assertIn("fixed floor position on frame right", prompt)
+            self.assertIn("Stylized 3D CGI, layered soft fur.", prompt)
+            self.assertNotIn(source_location, prompt)
+            self.assertEqual("all four paws on the floor" in prompt, row["order"] == 3)
+
+        # Single-shot rerolls retain the same guidance, with a distinct seed.
+        reroll = prepare("guided-reroll", 1, "shot-3")
+        self.assertEqual(reroll["draft_guidance"], result["draft_guidance"])
+        self.assertEqual(reroll["shots"][0]["applied_prompt_sha256"],
+                         result["shots"][2]["applied_prompt_sha256"])
+        self.assertNotEqual(reroll["shots"][0]["seed"], result["shots"][2]["seed"])
+        stage = self.root / "guided-exec"
+        stage.mkdir()
+        inputs = self.root / "guided-input"
+        inputs.mkdir()
+        self.assertEqual(stage_inputs(batch_dir=self.root / "guided", runner=self.runner,
+                                     stage=stage, comfy_input=inputs), result)
+
+        # Changed text bytes, a reversed camera side, or a stale motion digest
+        # fail before publishing a partial batch or starting the runner.
+        original = style.read_bytes()
+        style.write_bytes(original + b"changed")
+        with self.assertRaisesRegex(ValueError, "DRAFT_STYLE_SHA_MISMATCH"):
+            prepare("bad-style")
+        style.write_bytes(original)
+        mapping["draft_guidance"]["bowl_location"]["frame_side"] = "LEFT"
+        with self.assertRaisesRegex(ValueError, "DRAFT_BOWL_LOCATION_SCOPE_MISMATCH"):
+            prepare("bad-side")
+        mapping["draft_guidance"]["bowl_location"]["frame_side"] = "RIGHT"
+        mapping["draft_guidance"]["bowl_location"]["motion_digest"] = "b" * 64
+        with self.assertRaisesRegex(ValueError, "DRAFT_BOWL_LOCATION_SCOPE_MISMATCH"):
+            prepare("bad-motion")
+        self.assertEqual(archive.read_bytes(), frozen)
+        for name in ("bad-style", "bad-side", "bad-motion"):
+            self.assertFalse((self.root / name).exists())
+
+    def test_style_pilot_two_weights_same_seed_and_separate_review_schema(self):
+        # 01. One exploratory shot, real frozen-kit reader, synthetic assets.
+        from test_prepare_local_keyframe_batch import fixture, PACKAGE_ID
+        from prepare_local_keyframe_batch import canonical_bytes
+        from run_existing_flux_board_batch import stage_inputs
+        from collect_local_keyframe_outputs import collect_flux_batch
+        from test_collect_local_keyframe_outputs import png
+
+        _, _, _, package = fixture()
+        archive = self.root / "style-source.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr(f"{PACKAGE_ID}/creative-package.json", canonical_bytes(package))
+        frozen = archive.read_bytes()
+        digest = _sha(frozen)
+        style = self.root / "style.txt"
+        style.write_bytes(b"Original stylized proportions and surface treatment.")
+        ref = self.root / "refs" / "pilot_style_ref.png"
+        ref.write_bytes(b"synthetic private research reference")
+        mapping = {
+            "schema": module.STYLE_PILOT_MAP,
+            "creative_package_sha256": digest,
+            "shots": {"shot-1": [*self.value["references"], {
+                "role": "style_reference", "relative_path": "refs/pilot_style_ref.png",
+                "sha256": _sha(ref.read_bytes()),
+            }]},
+            "draft_guidance": {
+                "schema": "picotoo.flux-draft-guidance.v1",
+                "style": {"relative_path": "style.txt", "sha256": _sha(style.read_bytes())},
+            },
+            "target_reference_source": "operator-selected synthetic research fixture",
+        }
+        mapfile = self.root / "pilot-map.json"
+
+        def prepare(name, variant, pilot=True):
+            mapfile.write_text(json.dumps(mapping), encoding="utf-8")
+            return module.prepare_package_batch(
+                package_file=archive, package_sha=digest, bindings_file=mapfile,
+                runner_file=self.runner, lora_file=self.lora, output_dir=self.root / name,
+                variant=variant, selected_shot="shot-1", style_pilot=pilot,
+            )
+
+        with self.assertRaisesRegex(ValueError, "CORE_REFERENCE_MAP_INVALID"):
+            prepare("legacy-denied", 9000, False)
+        with self.assertRaisesRegex(ValueError, "STYLE_PILOT_SCOPE_INVALID"):
+            prepare("wrong-variant", 0)
+        a, b = prepare("pilot-a", 9000), prepare("pilot-b", 9001)
+        self.assertEqual(a["shots"][0]["seed"], b["shots"][0]["seed"])
+        self.assertEqual(a["shots"][0]["applied_prompt_sha256"], b["shots"][0]["applied_prompt_sha256"])
+        self.assertEqual(archive.read_bytes(), frozen)
+        self.assertNotEqual(a["runner_output_directory"], b["runner_output_directory"])
+        for name, batch, strength in (("pilot-a", a, 0.0), ("pilot-b", b, 0.35)):
+            prepared = self.root / name
+            shot = batch["shots"][0]
+            graph = json.loads((prepared / "shot-01" / "flux_board_candidate_api_graph.json").read_bytes())
+            self.assertEqual(graph["6"]["inputs"]["strength_model"], strength)
+            self.assertEqual(graph["120"]["inputs"]["image"], "PTV2_pilot_style_ref.png")
+            self.assertIn("artistic treatment only", graph["4"]["inputs"]["text"])
+            self.assertNotIn("mtai_dog", graph["4"]["inputs"]["text"].lower())
+            self.assertFalse(batch["production_authorized"])
+            stage = self.root / (name + "-stage")
+            stage.mkdir()
+            inputs = self.root / (name + "-inputs")
+            inputs.mkdir()
+            self.assertEqual(stage_inputs(batch_dir=prepared, runner=self.runner,
+                                         stage=stage, comfy_input=inputs), batch)
+            out = self.root / (name + "-output")
+            out.mkdir()
+            (out / "frame.png").write_bytes(png(832, 480))
+            prompt_id = "00000000-0000-4000-8000-000000000002"
+            history = {prompt_id: {
+                "status": {"status_str": "success", "completed": True},
+                "prompt": [0, prompt_id, graph, {}, ["27"]],
+                "outputs": {"27": {"images": [{"filename": "frame.png", "subfolder": "", "type": "output"}]}},
+            }}
+            result = collect_flux_batch(prepared, history, out)
+            self.assertEqual(result["schema"], "picotoo.flux-style-pilot-result.v1")
+            self.assertEqual(result["style_pilot"]["lora_strength"], strength)
+            self.assertFalse(result["reference_approved"])
+
+        # 02. Research references are never silently added to old maps.
+        mapping["schema"] = "picotoo.flux-board-reference-map.v1"
+        mapping.pop("target_reference_source")
+        with self.assertRaisesRegex(ValueError, "REFERENCE_ROLE_INVALID"):
+            prepare("old-map-extra-style", 0, False)
+        self.assertFalse((self.root / "old-map-extra-style").exists())
+
+    def test_independent_character_master_does_not_inherit_scene_or_approval(self):
+        # 01. Use the same synthetic builder and real PNG evidence reader.
+        from run_existing_flux_board_batch import stage_inputs, collect_character_batch
+        from collect_local_keyframe_outputs import collect_flux_batch
+        from prepare_local_keyframe_batch import canonical_bytes
+        from test_collect_local_keyframe_outputs import png
+        import struct
+        import zlib
+
+        style = self.root / "refs" / "character_style.png"
+        style.write_bytes(b"synthetic artistic reference")
+        refs = [self.value["references"][0], {
+            "role": "style_reference", "relative_path": "refs/character_style.png",
+            "sha256": _sha(style.read_bytes()),
+        }]
+        request = {"schema": module.CHARACTER_REQUEST_SCHEMA, "references": refs,
+                   "target_reference_source": "synthetic test frame"}
+        self.request.write_text(json.dumps(request), encoding="utf-8")
+        before = self.request.read_bytes()
+        batch_dir = self.root / "character-preview"
+
+        def prepare(out):
+            return module.prepare_character_batch(request_file=self.request, runner_file=self.runner,
+                                                  lora_file=self.lora, output_dir=out)
+
+        batch = prepare(batch_dir)
+        self.assertEqual(batch["schema"], module.CHARACTER_BATCH_SCHEMA)
+        self.assertNotIn("creative_package_sha256", batch)
+        self.assertEqual(self.request.read_bytes(), before)
+        folder = batch_dir / "character"
+        graph = json.loads((folder / "flux_board_candidate_api_graph.json").read_bytes())
+        self.assertEqual(graph["6"]["inputs"]["strength_model"], 0.35)
+        self.assertEqual(graph["4"]["inputs"]["text"], module.CHARACTER_PROMPT)
+        self.assertNotIn("mtai_dog", graph["4"]["inputs"]["text"])
+        self.assertEqual(graph["100"]["inputs"]["image"], "PTV2_synthetic_C8B.png")
+        self.assertEqual(graph["110"]["inputs"]["image"], "PTV2_character_style.png")
+        self.assertNotIn("120", graph)
+        stage, inputs, out = (self.root / name for name in ("stage-character", "inputs-character", "out-character"))
+        for directory in (stage, inputs, out):
+            directory.mkdir()
+        self.assertEqual(stage_inputs(batch_dir=batch_dir, runner=self.runner,
+                                     stage=stage, comfy_input=inputs), batch)
+        # 02. Check the same actual embedded graph binding used in S01.
+        for index, ref in enumerate(refs):
+            graph[str(100 + index * 10)]["is_changed"] = [ref["sha256"]]
+        meta = b"prompt\x00" + canonical_bytes(graph)
+        chunk = (struct.pack(">I", len(meta)) + b"tEXt" + meta
+                 + struct.pack(">I", zlib.crc32(b"tEXt" + meta) & 0xffffffff))
+        plain = png(832, 480)
+        output = out / batch["shots"][0]["runner_output_filename"]
+        output.write_bytes(plain[:-12] + chunk + plain[-12:])
+        receipt = collect_character_batch(batch_dir, out, batch)
+        self.assertEqual(receipt["schema"], "picotoo.flux-character-master-result.v1")
+        self.assertFalse(receipt["reference_approved"])
+        self.assertTrue(receipt["embedded_prompt_graph_verified"])
+        with self.assertRaises(ValueError):
+            collect_flux_batch(batch_dir, None, out)
+        # 03. Reject an attempted scene or arbitrary prompt in this mode.
+        request["references"] = [refs[0], self.value["references"][1]]
+        self.request.write_text(json.dumps(request), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "REFERENCE_ORDER_INVALID"):
+            prepare(self.root / "bad-character")
+        request["prompt"] = "unreviewed prompt"
+        self.request.write_text(json.dumps(request), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "CHARACTER_MASTER_REQUEST_INVALID"):
+            prepare(self.root / "bad-prompt")
+
+    def test_style_first_omits_old_master_and_lora_entirely(self):
+        # 01. Same pinned-builder seam; one selected visual reference only.
+        from run_existing_flux_board_batch import stage_inputs, collect_character_batch
+        from prepare_local_keyframe_batch import canonical_bytes
+        from test_collect_local_keyframe_outputs import png
+        import struct
+        import zlib
+        style = self.root / "refs" / "style_first.png"
+        style.write_bytes(b"synthetic selected style frame")
+        digest = _sha(style.read_bytes())
+        request = {"schema": module.STYLE_FIRST_REQUEST_SCHEMA,
+                   "references": [{"role": "style_reference", "relative_path": "refs/style_first.png",
+                                   "sha256": digest}],
+                   "target_reference_source": "synthetic style source"}
+        self.request.write_text(json.dumps(request), encoding="utf-8")
+        preview = self.root / "style-first-preview"
+        with patch.object(module, "STYLE_FIRST_REFERENCE_SHA256", digest):
+            batch = module.prepare_character_batch(request_file=self.request, runner_file=self.runner,
+                                                    lora_file=self.lora, output_dir=preview)
+            folder = preview / "character"
+            graph = json.loads((folder / "flux_board_candidate_api_graph.json").read_bytes())
+            handoff = json.loads((folder / "flux_board_handoff_manifest.json").read_bytes())
+            job = json.loads((preview / "flux_board_jobs.json").read_bytes())["jobs"][0]
+            self.assertTrue(batch["style_first"])
+            self.assertNotIn("lora", job)
+            self.assertNotIn("6", graph)
+            self.assertEqual(graph["24"]["inputs"]["model"], ["1", 0])
+            self.assertEqual(graph["4"]["inputs"]["text"], module.STYLE_FIRST_PROMPT)
+            self.assertEqual(graph["100"]["inputs"]["image"], "PTV2_style_first.png")
+            self.assertNotIn("110", graph)
+            self.assertIsNone(handoff["character_master_sha256"])
+            self.assertIsNone(handoff["lora_v2_sha256"])
+            stage, inputs, out = (self.root / name for name in ("sf-stage", "sf-inputs", "sf-out"))
+            for directory in (stage, inputs, out):
+                directory.mkdir()
+            stage_inputs(batch_dir=preview, runner=self.runner, stage=stage, comfy_input=inputs)
+            # 02. Exact embedded graph verification still applies.
+            meta = b"prompt\x00" + canonical_bytes(graph)
+            chunk = (struct.pack(">I", len(meta)) + b"tEXt" + meta
+                     + struct.pack(">I", zlib.crc32(b"tEXt" + meta) & 0xffffffff))
+            plain = png(832, 480)
+            (out / batch["shots"][0]["runner_output_filename"]).write_bytes(plain[:-12] + chunk + plain[-12:])
+            receipt = collect_character_batch(preview, out, batch)
+            self.assertTrue(receipt["style_first"])
+            self.assertFalse(receipt["reference_approved"])
+            # 03. Old MASTER cannot be mislabeled as a style reference.
+            request["references"][0] = {**self.value["references"][0], "role": "style_reference"}
+            self.request.write_text(json.dumps(request), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "STYLE_FIRST_REFERENCE_MISMATCH"):
+                module.prepare_character_batch(request_file=self.request, runner_file=self.runner,
+                                                lora_file=self.lora, output_dir=self.root / "bad-style-first")
 
     def test_landscape_frozen_kit_prepares_and_collects_exact_draft_geometry(self):
         # 01. Use the existing signed-package reader and draft-only boundary.

@@ -4,8 +4,10 @@ on:
   pull_request:
     paths:
       - ".github/workflows/p0-296-real23-storypack-studio.yml"
+      - "scripts/export_owner_review_openapi.py"
       - "src/picotoopet_core/domain/storypack*.py"
       - "src/picotoopet_core/creative/dynamic_pet_story.py"
+      - "src/picotoopet_core/creative/research_guidance.py"
       - "src/picotoopet_core/creative/state_spine.py"
       - "src/picotoopet_core/creative/execution.py"
       - "src/picotoopet_core/creative/service.py"
@@ -37,6 +39,8 @@ jobs:
     steps:
       - name: Check out 2.3 based Studio adapter
         uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v6
@@ -68,6 +72,63 @@ jobs:
         run: |
           python -m compileall -q src/picotoopet_core/domain/storypack*.py src/picotoopet_core/api/routes/studio.py src/picotoopet_core/creative/dynamic_pet_story.py
           echo "NO_DEVICE_ACCESS=YES NO_WORKER_POST=YES NO_GPU_LEASE=YES"
+
+      # 02. Export the actual new wire contract separately; never silently replace
+      # the historical reviewed OpenAPI baseline or its client digest pin.
+      - name: Export Owner recovery candidate contract
+        if: github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p candidate-contract
+          cp contracts/openapi/mac_core_v1.openapi.json candidate-contract/mac_core_v1.openapi.json
+          PYTHONPATH=.:src python scripts/export_owner_review_openapi.py --output candidate-contract/mac_core_v1.openapi.json
+          python - <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          import subprocess
+
+          root = pathlib.Path("candidate-contract")
+          raw = (root / "mac_core_v1.openapi.json").read_bytes()
+          api = json.loads(raw)
+          paths = api["paths"]
+          schemas = api["components"]["schemas"]
+          route = "/api/v1/owner-structured-reviews/goals/{goal_id}/recover-subject"
+          assert "post" in paths[route]
+          assert "OwnerSubjectRecoveryRequest" in schemas
+          assert "OwnerSubjectRecoveryResult" in schemas
+          assert "post" in paths["/api/v1/owner-structured-reviews/goals/{goal_id}/resume-projection"]
+          assert "OwnerDynamicProjectionResumeRequest" in schemas
+          assert "OwnerDynamicProjectionResumeResult" in schemas
+          for name, fields in {
+              "OwnerStructuredReviewProposal": ("research_guidance", "research_guidance_digest"),
+              "OwnerStructuredReviewPreviewRequest": ("confirmed_guidance_digest",),
+              "OwnerStructuredReviewPreview": ("confirmed_guidance_digest",),
+              "OwnerStructuredReviewCommit": ("confirmed_guidance_digest",),
+          }.items():
+              properties = schemas[name]["properties"]
+              assert all(field in properties for field in fields), name
+          receipt = {
+              "source_sha": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+              "openapi_sha256": hashlib.sha256(raw).hexdigest(),
+              "scope": "candidate_owner_review_contract",
+              "baseline_replaced": False,
+              "deployment_authorized": False,
+              "gpu_authorized": False,
+          }
+          (root / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+          print(json.dumps(receipt, sort_keys=True))
+          PY
+
+      - name: Upload candidate Owner contract and source receipt
+        if: github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206'
+        uses: actions/upload-artifact@v7
+        with:
+          name: PicotooPet-Owner-Recovery-Contract-${{ github.run_number }}
+          path: candidate-contract/
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Hold deployment
         shell: bash

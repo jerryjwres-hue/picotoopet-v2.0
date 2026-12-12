@@ -20,13 +20,26 @@ internal static class KeyframeResearchPngCollector
     //     recovery entry may use a status/outputs export plus PNG embedded graph.
     internal sealed record Measurement(byte[] Bytes, string Sha256, int Width, int Height, string EmbeddedPromptDigest);
     internal static Measurement Measure(JsonObject run, string promptId, JsonElement graph, string outputRoot, bool legacy,
-        string frozenAssetSha)
+        string frozenAssetSha) => MeasureCore(run, promptId, graph, outputRoot, legacy,
+            observed => MatchesFrozenGraph(observed, graph, frozenAssetSha));
+
+    internal static Measurement MeasureWaiting(JsonObject run, string promptId, JsonElement graph, string outputRoot,
+        IReadOnlyDictionary<string, string> aliases)
+    {
+        var measured = MeasureCore(run, promptId, graph, outputRoot, false,
+            observed => MatchesWaitingGraph(observed, graph, aliases));
+        if (measured.Width != 864 || measured.Height != 1536) throw Invalid("KF_WAITING_GEOMETRY_MISMATCH");
+        return measured;
+    }
+
+    private static Measurement MeasureCore(JsonObject run, string promptId, JsonElement graph, string outputRoot, bool legacy,
+        Func<JsonNode?, bool> matches)
     {
         if (run["status"]?["completed"]?.GetValue<bool>() != true
             || run["status"]?["status_str"]?.GetValue<string>() != "success"
             || (legacy ? run.ContainsKey("prompt")
                 : run["prompt"]?[1]?.GetValue<string>() != promptId)) throw Invalid("KF_HISTORY_IDENTITY_INVALID");
-        if (!legacy && !MatchesFrozenGraph(run["prompt"]?[2], graph, frozenAssetSha))
+        if (!legacy && !matches(run["prompt"]?[2]))
             throw Invalid("KF_HISTORY_GRAPH_MISMATCH");
         var save = graph.EnumerateObject().Single(n => n.Value.GetProperty("class_type").GetString() == "SaveImage");
         var prefix = save.Value.GetProperty("inputs").GetProperty("filename_prefix").GetString()!;
@@ -50,7 +63,7 @@ internal static class KeyframeResearchPngCollector
         var bytes = new byte[checked((int)file.Length)]; file.ReadExactly(bytes);
         var metadata = ReadPrompt(bytes);
         var embedded = JsonNode.Parse(metadata);
-        if (!MatchesFrozenGraph(embedded, graph, frozenAssetSha))
+        if (!matches(embedded))
             throw Invalid("KF_PNG_GRAPH_MISMATCH");
         using var decoded = new MemoryStream(bytes, false);
         var decoder = new PngBitmapDecoder(decoded, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
@@ -119,6 +132,31 @@ internal static class KeyframeResearchPngCollector
             || value != frozenAssetSha) return false;
         var comparison = actual.DeepClone().AsObject();
         comparison[id]!.AsObject().Remove("is_changed");
+        return JsonNode.DeepEquals(comparison, expected);
+    }
+
+    internal static bool MatchesWaitingGraph(JsonNode? observed, JsonElement frozen,
+        IReadOnlyDictionary<string, string> aliases)
+    {
+        if (aliases.Count is not (2 or 3) || aliases.Values.Any(hash => hash.Length != 64
+            || hash.Any(c => !char.IsAsciiHexDigitLower(c)) || hash.All(c => c == '0'))) return false;
+        var expected = JsonNode.Parse(frozen.GetRawText()) as JsonObject;
+        if (expected is null || observed is not JsonObject actual) return false;
+        var loads = expected.Where(p => p.Value?["class_type"]?.GetValue<string>() == "LoadImage").ToArray();
+        if (loads.Length != aliases.Count) return false;
+        var comparison = actual.DeepClone().AsObject();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var load in loads)
+        {
+            var name = load.Value?["inputs"]?["image"]?.GetValue<string>();
+            if (name is null || !seen.Add(name) || !aliases.TryGetValue(name, out var hash)
+                || load.Value!.AsObject().ContainsKey("is_changed") || comparison[load.Key] is not JsonObject node) return false;
+            if (!node.ContainsKey("is_changed")) continue;
+            if (node["is_changed"] is not JsonArray { Count: 1 } marker
+                || marker[0] is not JsonValue value || !value.TryGetValue<string>(out var actualHash)
+                || actualHash != hash) return false;
+            node.Remove("is_changed");
+        }
         return JsonNode.DeepEquals(comparison, expected);
     }
 

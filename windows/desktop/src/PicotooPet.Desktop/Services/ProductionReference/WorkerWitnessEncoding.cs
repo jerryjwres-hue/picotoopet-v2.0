@@ -92,20 +92,31 @@ internal static partial class WorkerWitnessEncoding
         foreach (var name in new[] { "nonce", "signature", "worker_executable_sha256" })
             if (witness.GetProperty(name).GetString()!.All(c => c == '0')) throw Invalid();
         if (!witness.GetProperty("journal_generation").TryGetInt64(out var generation) || generation < 0) throw Invalid();
-        // This first signer deliberately supports only an empty, reconciled journal.
-        Equal(witness, "journal_state", "NO_PRIOR_POST");
+        // 01. Only Wan supports the signed, exact pre-POST recovery state.
+        if (ltx || keyframe || witness.GetProperty("journal_state").GetString() != "PREPARED_NO_POST")
+            Equal(witness, "journal_state", "NO_PRIOR_POST");
         var issued = Date(witness, "issued_at"); var expires = Date(witness, "expires_at");
         if (expires <= issued || expires - issued > TimeSpan.FromSeconds(30)) throw Invalid();
         var references = witness.GetProperty("references");
         if (references.ValueKind != JsonValueKind.Array || references.GetArrayLength() is < 1 or > 12) throw Invalid();
         // 02. The current LTX Core contract admits exactly one reference.
-        if ((ltx || keyframe) && references.GetArrayLength() != 1) throw Invalid();
-        HashSet<string> tasks = new(StringComparer.Ordinal), shots = new(StringComparer.Ordinal);
+        var waiting = keyframe && (references.GetArrayLength() is 2 or 3);
+        if ((ltx || keyframe) && references.GetArrayLength() != 1 && !waiting) throw Invalid();
+        HashSet<string> tasks = new(StringComparer.Ordinal), shots = new(StringComparer.Ordinal), assets = new(StringComparer.Ordinal);
         foreach (var reference in references.EnumerateArray())
         {
             Shape(reference, ReferenceFields);
-            if (!tasks.Add(Text(reference, "production_task_id", 160)) || !shots.Add(Text(reference, "shot_id", 80))) throw Invalid();
-            Text(reference, "asset_id", 160); Text(reference, "approval_id", 160);
+            var taskId = Text(reference, "production_task_id", 160);
+            var shotId = Text(reference, "shot_id", 80);
+            var assetId = Text(reference, "asset_id", 160);
+            if (waiting)
+            {
+                tasks.Add(taskId); shots.Add(shotId);
+                if (tasks.Count != 1 || shots.Count != 1 || !assets.Add(assetId)
+                    || shotId != witness.GetProperty("task_id").GetString()) throw Invalid();
+            }
+            else if (!tasks.Add(taskId) || !shots.Add(shotId)) throw Invalid();
+            Text(reference, "approval_id", 160);
             foreach (var name in new[] { "approval_request_digest", "source_sha256", "snapshot_sha256", "snapshot_receipt_sha256", "graph_digest" }) Hex(reference, name, 64);
             foreach (var name in new[] { "source_bytes", "snapshot_bytes" })
                 if (!reference.GetProperty(name).TryGetInt64(out var count) || count is <= 0 or > 33554432) throw Invalid();

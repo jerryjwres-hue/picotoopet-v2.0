@@ -414,7 +414,7 @@ public static class P0MediaWorkerHost
             // The existing Wan worker is not the LTX signed worker.
             if (job.ProductionProfile != "production.comfyui.v1"
                 || job.Status is not ("Ready" or "Claimed")
-                || !P0ThreeShotAcceptanceGate.HasExplicitAllowFor(job.ProductionJobId)) continue;
+                || !P0ThreeShotAcceptanceGate.MaySelectWanJob(job)) continue;
             var plan = await session.GetProductionPlanAsync(job.ProductionJobId, ct).ConfigureAwait(false);
             if (plan.SchemaVersion == "1.1"
                 && await P0ThreeShotAcceptanceGate.AllowsJobAsync(session, job.ProductionJobId, ct).ConfigureAwait(false))

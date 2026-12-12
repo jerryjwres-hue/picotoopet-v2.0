@@ -19,7 +19,7 @@ from picotoopet_core.creative.repository import CreativeRepository
 from picotoopet_core.security.worker_pairing import PairedWorkerTrust
 
 from .attempts import reserve_or_bind_attempt
-from .operator_trusted_host import pilot_atomic
+from .operator_trusted_host import audit_plan_locked, pilot_atomic, require_prepared_recovery_locked
 from .compiler import compile_production_plan
 from .failures import fail_task_durably
 from .models import (
@@ -43,7 +43,7 @@ from .repository import ProductionRepository
 from .store import ProductionArtifactStore
 from .reference_assets import (
     ReferenceAssetIdentityV1, approved_reference_descriptor,
-    verify_persisted_reference_approval,
+    reference_approval_window_valid, verify_persisted_reference_approval,
 )
 from .versioned_plan import (
     ApprovedReferenceAuthorizationV11, ProductionJobCreateV11Request,
@@ -135,7 +135,9 @@ class ProductionService:
                 raise ValueError("PRODUCTION_DYNAMIC_GOAL_LINEAGE_INVALID")
             return None
         constraints = json.loads(row["constraints_json"])
-        scope = constraints.get("storypack_binding")
+        from picotoopet_core.domain.storypack_scoped_goal import effective_storypack_binding
+
+        scope = effective_storypack_binding(constraints)
         if not isinstance(scope, dict):
             if marker is not None:
                 raise ValueError("PRODUCTION_DYNAMIC_GOAL_LINEAGE_INVALID")
@@ -165,7 +167,6 @@ class ProductionService:
             load_trusted_pet_creative_binding,
             verify_current_pet_binding,
         )
-        from picotoopet_core.creative.dynamic_pet_story import DYNAMIC_PET_POLICY
         from picotoopet_core.creative.models import CreativeBriefResult, CreativeScriptResult
         from picotoopet_core.creative.video_bible import (
             VideoBible, build_keyframe_kit, shot_plan_integrity_findings,
@@ -178,7 +179,7 @@ class ProductionService:
         binding = load_trusted_pet_creative_binding(database, job)
         stages = package.manifest["stage_results"]
         expected = {
-            "policy": DYNAMIC_PET_POLICY,
+            "policy": binding.story_policy_opt_in,
             "motion_digest": scope["dynamic_motion_digest"],
             "commitment_id": binding.commitment_id,
             "review_digest": binding.review_digest,
@@ -305,6 +306,12 @@ class ProductionService:
         return bridged
 
     def create_job_v11(self, request: ProductionJobCreateV11Request) -> ProductionJobRecord:
+        # 01. Serialize compile/freeze with the delegated preparation entrypoint.
+        #     The same repository lock already protects per-stage transactions.
+        with self.repository.database._lock:
+            return self._create_job_v11(request)
+
+    def _create_job_v11(self, request: ProductionJobCreateV11Request) -> ProductionJobRecord:
         """New opt-in job only. Never upgrade any frozen v1.0 job/plan.
 
         The Windows-reported SHA is an exact consent claim here, not proof that
@@ -341,10 +348,13 @@ class ProductionService:
             if (
                 row is None or row["approval_type"] != "production.reference_asset.v1"
                 or row["status"] != "Approved" or row["task_id"] is not None
-                or datetime.fromisoformat(row["expires_at"]) <= datetime.now(UTC)
             ):
                 raise ValueError("PRODUCTION_V11_REFERENCE_NOT_APPROVED")
             scope = json.loads(row["scope_json"])
+            # 01. Apply the same decision-window rule as the live reference gate.
+            #     Every selected asset still requires the complete live verification.
+            if not isinstance(scope, dict) or not reference_approval_window_valid(row, scope):
+                raise ValueError("PRODUCTION_V11_REFERENCE_NOT_APPROVED")
             if (
                 scope.get("schema_version") != "reference_consent_batch.v1"
                 or scope.get("creative_package_id") != package.creative_package_id
@@ -361,6 +371,11 @@ class ProductionService:
                 if not isinstance(shot_id, str) or shot_id in source_by_shot:
                     raise ValueError("PRODUCTION_V11_DUPLICATE_SHOT_GRANT")
                 source_by_shot[shot_id] = (entry, row)
+
+        # 01. A delegated reference batch may create only its one full Wan plan.
+        from .delegated_references import require_delegated_plan_key
+
+        delegated = require_delegated_plan_key(source_by_shot, request)
 
         existing = self.repository.database.fetchone(
             "SELECT production_job_id FROM production_jobs WHERE idempotency_key=?",
@@ -440,6 +455,14 @@ class ProductionService:
             "schema_version": "1.1",
             "tasks": [task.model_dump(mode="json") for task in tasks],
         })
+        # 02. A standing three-image batch cannot silently add T2V or unsupported shots.
+        if delegated and (len(plan.tasks) != 3 or any(
+            task.render_intent != "IMAGE_TO_VIDEO"
+            or task.workflow_id != I2V_WORKFLOW_ID
+            or task.execution_disposition.value != "Executable"
+            or task.reference_asset is None for task in plan.tasks
+        )):
+            raise ValueError("DELEGATED_WAN_FULL_PLAN_REQUIRED")
         candidate_digest = self._digest(plan.model_dump(mode="json"))
         if existing is not None:
             old = self.repository.get_job(job_id)
@@ -631,6 +654,8 @@ class ProductionService:
         worker_key_id: str,
         executor_id: str,
         plan_digest: str,
+        *,
+        prepared_recovery: bool = False,
     ) -> tuple[str, datetime, datetime]:
         """Deliver a scoped nonce to a paired-key claimant, NOT GPU authority.
 
@@ -644,10 +669,15 @@ class ProductionService:
             with self.repository.database.transaction() as connection:
                 # Approval, frozen plan, task identities and attempts are
                 # inspected under the *same* BEGIN IMMEDIATE as nonce issuance.
-                self._audit_v11_core_before_lease(
-                    production_job_id, executor_id, connection=connection
-                )
-                job = self.repository.get_job(production_job_id)
+                if prepared_recovery:
+                    job, plan, tasks = audit_plan_locked(self.repository, production_job_id)
+                    require_prepared_recovery_locked(
+                        self.repository, job, plan, tasks, worker_key_id, executor_id)
+                else:
+                    self._audit_v11_core_before_lease(
+                        production_job_id, executor_id, connection=connection
+                    )
+                    job = self.repository.get_job(production_job_id)
                 if job.plan_digest != plan_digest:
                     raise ValueError("PRODUCTION_V11_CHALLENGE_SCOPE_INVALID")
                 if job.lease_expires_at and job.lease_expires_at > datetime.now(UTC):
@@ -664,7 +694,7 @@ class ProductionService:
                     "LIMIT 1",
                     (production_job_id,),
                 ).fetchone()
-                if old is not None or tasks is not None:
+                if not prepared_recovery and (old is not None or tasks is not None):
                     raise ValueError("PRODUCTION_V11_CHALLENGE_PRIOR_ATTEMPT_UNCERTAIN")
                 nonce = PairedWorkerTrust(self.repository.database).issue_challenge(
                     worker_key_id, production_job_id, executor_id, plan_digest,

@@ -10,6 +10,7 @@ public static class OwnerReviewWire
     public const string FrozenOpenApiSha256 = "bfcbb89952e0755085597880098ae727600deea141a191df22085aba07e7789a";
     public const string StaticPetStoryPolicy = "static-pet-story-v1.0.0";
     public const string DynamicPetStoryPolicy = "dynamic-pet-feeding-v1.0.0";
+    public const string DynamicWaitingStoryPolicy = "dynamic-pet-waiting-v1.0.0";
     public const string ProposalSchema = "owner_structured_review.proposal.v1";
     public const string PreviewSchema = "owner_structured_review.preview.v1";
     public const string CommitSchema = "owner_structured_review.commit.v1";
@@ -66,7 +67,11 @@ public sealed record OwnerReviewProposal(
     [property: JsonPropertyName("proposal_digest")] string ProposalDigest,
     [property: JsonPropertyName("schema_version")] string SchemaVersion = OwnerReviewWire.ProposalSchema,
     [property: JsonPropertyName("dynamic_motion_proposal"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    JsonElement? DynamicMotionProposal = null);
+    JsonElement? DynamicMotionProposal = null,
+    [property: JsonPropertyName("research_guidance"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    JsonElement? ResearchGuidance = null,
+    [property: JsonPropertyName("research_guidance_digest"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? ResearchGuidanceDigest = null);
 
 /// <summary>单字段主人决定。</summary>
 public sealed record OwnerFieldDecision(
@@ -82,7 +87,9 @@ public sealed record OwnerReviewPreviewRequest(
     [property: JsonPropertyName("decisions")] IReadOnlyList<OwnerFieldDecision> Decisions,
     [property: JsonPropertyName("story_policy_opt_in")] string? StoryPolicyOptIn = null,
     [property: JsonPropertyName("confirmed_motion_digest"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    string? ConfirmedMotionDigest = null);
+    string? ConfirmedMotionDigest = null,
+    [property: JsonPropertyName("confirmed_guidance_digest"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? ConfirmedGuidanceDigest = null);
 
 /// <summary>POST preview 响应；state_facts 仅作展示，客户端从不计算权威摘要。</summary>
 public sealed record OwnerReviewPreview(
@@ -100,7 +107,9 @@ public sealed record OwnerReviewPreview(
     [property: JsonPropertyName("schema_version")] string SchemaVersion = OwnerReviewWire.PreviewSchema,
     [property: JsonPropertyName("story_policy_opt_in")] string? StoryPolicyOptIn = null,
     [property: JsonPropertyName("confirmed_motion_digest"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    string? ConfirmedMotionDigest = null);
+    string? ConfirmedMotionDigest = null,
+    [property: JsonPropertyName("confirmed_guidance_digest"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? ConfirmedGuidanceDigest = null);
 
 /// <summary>POST commit 请求。</summary>
 public sealed record OwnerReviewCommitRequest(
@@ -122,4 +131,6 @@ public sealed record OwnerReviewCommit(
     [property: JsonPropertyName("facts_id")] string FactsId,
     [property: JsonPropertyName("facts_digest")] string FactsDigest,
     [property: JsonPropertyName("schema_version")] string SchemaVersion = OwnerReviewWire.CommitSchema,
-    [property: JsonPropertyName("story_policy_opt_in")] string? StoryPolicyOptIn = null);
+    [property: JsonPropertyName("story_policy_opt_in")] string? StoryPolicyOptIn = null,
+    [property: JsonPropertyName("confirmed_guidance_digest"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? ConfirmedGuidanceDigest = null);

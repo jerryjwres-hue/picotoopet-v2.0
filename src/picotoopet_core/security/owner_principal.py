@@ -19,6 +19,15 @@ _ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$"
 _FINGERPRINT_PATTERN = r"^[0-9a-f]{64}$"
 
 
+class ReferenceSourceGrant(BaseModel):
+    """Owner-provisioned rights evidence; a generated file alone is not a grant."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    source_reference: Literal["USER_SUPPLIED", "LICENSED"]
+    source_digest: str = Field(pattern=_FINGERPRINT_PATTERN)
+    rights_scope: Literal["wan22.i2v.production.v1"]
+
+
 class OwnerCredentialConfig(BaseModel):
     """Operator-controlled authorization for ONE independently provisioned secret."""
 
@@ -28,7 +37,8 @@ class OwnerCredentialConfig(BaseModel):
     actor_id: str = Field(pattern=_ID_PATTERN, max_length=80)
     token_sha256: str = Field(pattern=_FINGERPRINT_PATTERN)
     subject_keys: tuple[str, ...] = Field(min_length=1, max_length=32)
-    permissions: tuple[Literal["owner_facts.review"], ...] = ()
+    permissions: tuple[Literal["owner_facts.review", "production.keyframe.full_round", "production.reference.batch"], ...] = ()
+    reference_source_grants: tuple[ReferenceSourceGrant, ...] = Field(default=(), max_length=128)
     registry_revision: int = Field(ge=1)
     enabled: bool = False
     expires_at: datetime | None = None
@@ -72,7 +82,7 @@ class OwnerPrincipal(BaseModel):
     actor_id: str
     credential_id: str
     subject_keys: tuple[str, ...]
-    permissions: tuple[Literal["owner_facts.review"], ...]
+    permissions: tuple[Literal["owner_facts.review", "production.keyframe.full_round", "production.reference.batch"], ...]
     registry_revision: int
 
 

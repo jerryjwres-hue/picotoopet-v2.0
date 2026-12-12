@@ -130,6 +130,12 @@ public sealed class TaskCenterPageViewModel : PageViewModel
         await ResearchSession.ImportKeyframeResearchPackageAsync(path, Services.ProductionReference.FrozenKeyframeResearchPackage.C8BSha256, ct);
         return await ResearchSession.ReadImportedKeyframeOperatorStateAsync(ct);
     }
+    public async Task<System.Text.Json.JsonElement> ImportWaitingDraftRoundAsync(string path, CancellationToken ct)
+    {
+        await ResearchSession.ImportWaitingDraftRoundAsync(path, ct);
+        return await ResearchSession.ReadImportedKeyframeOperatorStateAsync(ct);
+    }
+
     public async Task<System.Text.Json.JsonElement> ExecuteKeyframeResearchAsync(CancellationToken ct)
     {
         await ResearchSession.ExecuteImportedKeyframeResearchAsync(ct);

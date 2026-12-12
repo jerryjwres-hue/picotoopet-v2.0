@@ -7,6 +7,7 @@ from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from picotoopet_core.approvals.service import ApprovalService
 from picotoopet_core.creative.service import CreativeIntelligenceService
 from picotoopet_core.db.database import Database
 from picotoopet_core.production.models import ProductionJobCreateRequest
@@ -120,6 +121,63 @@ class GoalVideoContinuationService:
             return None
         return goal
 
+    def _production_projection(
+        self, goal_id: str, creative_job_id: str, package_id: str, package_digest: str,
+    ):
+        """Read the exact delegated job, not whichever same-package job SQLite returns first."""
+        # 01. An existing delegated batch is the durable production selection.
+        #     Retain it even after expiry/revocation: observation is not admission.
+        batches = self.database.fetchall(
+            "SELECT * FROM approvals WHERE approval_type='production.reference_asset.v1' "
+            "AND json_extract(scope_json,'$.goal_id')=? "
+            "AND json_extract(scope_json,'$.creative_package_id')=? "
+            "AND json_extract(scope_json,'$.delegated_production') IS NOT NULL",
+            (goal_id, package_id),
+        )
+        if not batches:
+            # 02. Preserve the existing legacy projection for nondelegated Goals.
+            return self.database.fetchone(
+                "SELECT production_job_id,status FROM production_jobs WHERE creative_package_id=?",
+                (package_id,),
+            )
+        if len(batches) != 1:
+            raise GoalVideoContinuationStateError("GOAL_DELEGATED_BATCH_AMBIGUOUS")
+        batch = batches[0]
+        scope = json.loads(batch["scope_json"])
+        meta = scope["delegated_production"]
+        if (not isinstance(meta, dict)
+                or not meta.get("actor") or not meta.get("research_job_id")
+                or batch["requested_by"] != meta["actor"]
+                or (batch["status"] == "Approved" and batch["resolved_by"] != meta["actor"])
+                or (batch["status"] == "Revoked" and batch["resolved_by"] != "owner")
+                or not batch["resolved_at"]
+                or batch["status"] not in {"Approved", "Revoked"}
+                or batch["task_id"] is not None
+                or scope.get("schema_version") != "reference_consent_batch.v1"
+                or scope.get("creative_job_id") != creative_job_id
+                or scope.get("creative_package_digest") != package_digest
+                or scope.get("rights_scope") != "wan22.i2v.production.v1"
+                or scope.get("reference_count") != 3):
+            raise GoalVideoContinuationStateError("GOAL_DELEGATED_BATCH_IDENTITY_INVALID")
+        key = f'delegated-wan-v11-{batch["approval_id"]}-{ApprovalService._request_digest(batch)}'
+        # 03. While the exact plan is not frozen, report waiting rather than
+        #     reverting to an earlier LTX/research job or creating new work.
+        job = self.database.fetchone(
+            "SELECT * FROM production_jobs WHERE idempotency_key=?", (key,),
+        )
+        if job is None:
+            return None
+        if (job["creative_package_id"] != package_id
+                or job["creative_package_digest"] != package_digest
+                or job["project_key"] != f"goal-{goal_id}"
+                or job["production_profile"] != "production.comfyui.v1"):
+            raise GoalVideoContinuationStateError("GOAL_DELEGATED_JOB_IDENTITY_INVALID")
+        # 04. The repository may persist job identity before completing freeze.
+        #     Do not advertise an executable or finished job until its plan exists.
+        if not job["plan_digest"]:
+            return None
+        return job
+
     def _local_status(self, goal, creative_row) -> GoalVideoContinuationRecord:
         assert self.local_results is not None
         workflow = self.local_results.workflows.get_workflow(goal.workflow_id)
@@ -156,9 +214,9 @@ class GoalVideoContinuationService:
             raise GoalVideoContinuationStateError("GOAL_LOCAL_PACKAGE_NOT_PASS")
         production = None
         if package is not None:
-            production = self.database.fetchone(
-                "SELECT production_job_id,status FROM production_jobs WHERE creative_package_id=?",
-                (package.creative_package_id,),
+            production = self._production_projection(
+                goal.goal_id, creative_row["creative_job_id"],
+                package.creative_package_id, package.package_digest,
             )
         return GoalVideoContinuationRecord(
             goal_id=goal.goal_id,
@@ -219,9 +277,9 @@ class GoalVideoContinuationService:
             }
         elif not isinstance(provenance, dict) or provenance.get("goal_id") != goal_id:
             raise GoalVideoContinuationStateError("GOAL_CREATIVE_PROVENANCE_INVALID")
-        production_row = self.database.fetchone(
-            "SELECT production_job_id,status FROM production_jobs WHERE creative_package_id=?",
-            (package_row["creative_package_id"],),
+        production_row = self._production_projection(
+            goal_id, creative_row["creative_job_id"],
+            package_row["creative_package_id"], package_row["package_digest"],
         )
         return GoalVideoContinuationRecord(
             goal_id=goal_id,

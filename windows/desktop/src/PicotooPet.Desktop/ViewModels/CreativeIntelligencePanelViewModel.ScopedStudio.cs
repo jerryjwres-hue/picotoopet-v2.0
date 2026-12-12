@@ -6,6 +6,29 @@ namespace PicotooPet.Desktop.ViewModels;
 /// <summary>同一工作台内的动态示例与当前草稿提交锁；只修改草稿，不自动生成。</summary>
 public sealed partial class CreativeIntelligencePanelViewModel
 {
+    // 00. Keep separate session drafts and never inherit A references into B.
+    private readonly string[] _styleDrafts = [string.Empty, string.Empty];
+    public int StoryStyleIndex { get; private set; }
+    public string? StoryGuidancePreset => StoryStyleIndex == 1
+        ? PicotooPet.Desktop.Core.Networking.MacCoreClient.SoftCgiPreset : null;
+
+    public bool TrySwitchStoryStyle(int index)
+    {
+        if (index is < 0 or > 1 || _isAssetImportBusy || IsStoryPackPreviewBusy || _isStoryGoalBusy)
+            return false;
+        if (index == StoryStyleIndex) return true;
+        _styleDrafts[StoryStyleIndex] = StoryPackJson;
+        StoryStyleIndex = index;
+        StoryPackJson = _styleDrafts[index];
+        // Invalidate the previous review even when both drafts are empty.
+        Interlocked.Increment(ref _storyPackRevision);
+        ResetPreparedGoal();
+        RaisePropertyChanged(nameof(StoryStyleIndex));
+        RaisePropertyChanged(nameof(StoryGuidancePreset));
+        StoryPackPreviewStatus = "已切换独立风格草稿；请载入剧本或核对本风格素材。";
+        return true;
+    }
+
     public void LoadDynamicDinnerPilotDraft()
     {
         // 01. 旧示例保留；新示例明确使用已支持的三个主动作。

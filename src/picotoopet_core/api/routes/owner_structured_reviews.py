@@ -8,6 +8,8 @@ from fastapi import APIRouter, Depends, Header, Request, status
 
 from picotoopet_core.api.errors import ApiError
 from picotoopet_core.autonomous.owner_structured_review import (
+    OwnerDynamicProjectionResumeRequest,
+    OwnerDynamicProjectionResumeResult,
     OwnerStructuredReviewCommit,
     OwnerStructuredReviewCommitRequest,
     OwnerStructuredReviewError,
@@ -15,6 +17,8 @@ from picotoopet_core.autonomous.owner_structured_review import (
     OwnerStructuredReviewPreviewRequest,
     OwnerStructuredReviewProposal,
     OwnerStructuredReviewService,
+    OwnerSubjectRecoveryRequest,
+    OwnerSubjectRecoveryResult,
 )
 from picotoopet_core.security.owner_auth import require_owner_principal
 from picotoopet_core.security.owner_principal import OwnerPrincipal
@@ -24,7 +28,8 @@ OwnerIdentity = Annotated[OwnerPrincipal, Depends(require_owner_principal)]
 
 
 def _service(request: Request) -> OwnerStructuredReviewService:
-    return OwnerStructuredReviewService(request.app.state.services.database)
+    services = request.app.state.services
+    return OwnerStructuredReviewService(services.database, services=services)
 
 
 def _raise_review_error(error: OwnerStructuredReviewError) -> None:
@@ -34,6 +39,40 @@ def _raise_review_error(error: OwnerStructuredReviewError) -> None:
         message="主人结构化审核请求与当前 Core 事实不匹配。",
         retryable=False,
     ) from error
+
+
+@router.post(
+    "/owner-structured-reviews/goals/{goal_id}/recover-subject",
+    response_model=OwnerSubjectRecoveryResult,
+)
+def recover_owner_subject(
+    goal_id: str,
+    payload: OwnerSubjectRecoveryRequest,
+    request: Request,
+    principal: OwnerIdentity,
+) -> OwnerSubjectRecoveryResult:
+    """Bind an unstarted legacy Goal; this is not an approval or scheduling endpoint."""
+    try:
+        return _service(request).recover_subject(
+            goal_id, payload, principal, services=request.app.state.services,
+        )
+    except OwnerStructuredReviewError as error:
+        _raise_review_error(error)
+
+
+@router.post(
+    "/owner-structured-reviews/goals/{goal_id}/resume-projection",
+    response_model=OwnerDynamicProjectionResumeResult,
+)
+def resume_owner_dynamic_projection(
+    goal_id: str, payload: OwnerDynamicProjectionResumeRequest,
+    request: Request, principal: OwnerIdentity,
+) -> OwnerDynamicProjectionResumeResult:
+    """Resume a deterministic projection failure under the existing Owner commitment."""
+    try:
+        return _service(request).resume_dynamic_projection(goal_id, payload, principal)
+    except OwnerStructuredReviewError as error:
+        _raise_review_error(error)
 
 
 @router.get(

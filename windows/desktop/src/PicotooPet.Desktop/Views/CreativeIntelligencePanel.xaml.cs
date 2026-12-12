@@ -121,6 +121,7 @@ public partial class CreativeIntelligencePanel : System.Windows.Controls.UserCon
         var response = MessageBox.Show(
             Window.GetWindow(this),
             "将已检查的三镜头故事交给现有 Mac Core 创建本地视频创意 Goal？"
+            + "\n本次明确选择的主体键：" + viewModel.StoryOwnerSubjectKey.Trim()
             + "\n这会启动正常的来源研究与创意工作流。"
             + "\n不会批准角色资产、生产计划、Owner 或 GPU；所有 HOLD 继续有效。",
             "确认创建本地创意 Goal",

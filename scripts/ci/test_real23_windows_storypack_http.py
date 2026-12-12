@@ -56,7 +56,7 @@ def _wait_for_core(port: int, process: subprocess.Popen[bytes]) -> None:
 
 
 def _assert_sandbox_scoped_goal(db_path: Path) -> None:
-    """使用 query_only 核对唯一显式 Goal，拒绝任何执行/审批/生产写入。"""
+    """使用 query_only 核对两种策略各自唯一的显式 Goal，拒绝任何执行/审批/生产写入。"""
 
     if not db_path.is_file():
         raise RuntimeError("REAL_CORE_DATABASE_MISSING")
@@ -70,24 +70,139 @@ def _assert_sandbox_scoped_goal(db_path: Path) -> None:
             count = db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
             if count != 0:
                 raise RuntimeError(f"READ_ONLY_VIOLATION:{table}:{count}")
-        # 只读阶段已在客户端证明 TASK_DELTA=0；后续显式确认只允许一个 local Goal。
-        goals = db.execute("SELECT goal_id,workflow_id,intent_type,constraints_json FROM autonomous_goals").fetchall()
-        if len(goals) != 1 or goals[0][2] != "video.creative" or not goals[0][1]:
+        # 00. 两种策略各自只能产生一个 Goal；重复提交必须复用原工作流。
+        #     不以“至少两个”代替精确计数，也不允许跨策略混用声明或动作摘要。
+        from picotoopet_core.domain.storypack_scoped_goal import load_bound_dynamic_storypack
+
+        expected = {
+            "pet:ci-fixture": "dynamic-pet-feeding-v1.0.0",
+            "pet:ci-waiting-fixture": "dynamic-pet-waiting-v1.0.0",
+        }
+        goals = db.execute(
+            "SELECT goal_id,workflow_id,intent_type,constraints_json FROM autonomous_goals"
+        ).fetchall()
+        if (len(goals) != len(expected)
+            or len({row[0] for row in goals}) != len(expected)
+            or len({row[1] for row in goals}) != len(expected)
+            or any(row[2] != "video.creative" or not row[1] for row in goals)):
             raise RuntimeError("STUDIO_SCOPED_GOAL_REPLAY_MISMATCH")
-        constraints = json.loads(goals[0][3])
-        binding = constraints["storypack_binding"]
-        if (constraints.get("local_video_preferred") is not True
-            or constraints.get("read_only_research") is not True
-            or binding.get("owner_subject_key") != "pet:ci-fixture"
-            or len(binding.get("dynamic_motion_digest", "")) != 64):
-            raise RuntimeError("STUDIO_SCOPED_GOAL_CONSTRAINT_MISMATCH")
-        if db.execute("SELECT COUNT(*) FROM canonical_evidence").fetchone()[0] != 3:
+
+        seen_subjects = set()
+        seen_packets = set()
+        seen_motions = set()
+        expected_evidence = {}
+        for _, _, _, raw_constraints in goals:
+            constraints = json.loads(raw_constraints)
+            binding = constraints["storypack_binding"]
+            subject = binding.get("owner_subject_key")
+            pack = load_bound_dynamic_storypack(binding)
+            packet = binding.get("reviewed_packet_sha256")
+            digest = binding.get("dynamic_motion_digest")
+            if (constraints.get("local_video_preferred") is not True
+                or constraints.get("read_only_research") is not True
+                or subject not in expected or subject in seen_subjects
+                or pack is None or pack.dynamic_motion is None
+                or pack.dynamic_motion.policy != expected[subject]
+                or not isinstance(packet, str) or len(packet) != 64 or packet in seen_packets
+                or not isinstance(digest, str) or len(digest) != 64 or digest in seen_motions):
+                raise RuntimeError("STUDIO_SCOPED_GOAL_CONSTRAINT_MISMATCH")
+            seen_subjects.add(subject)
+            seen_packets.add(packet)
+            seen_motions.add(digest)
+            evidence = binding["owner_evidence"]
+            if len(evidence) != 3 or {item["kind"] for item in evidence} != {
+                "pet.owner.visible_identity", "pet.owner.visible_scene", "pet.owner.creative_intent",
+            }:
+                raise RuntimeError("STUDIO_OWNER_PACKET_SCOPE_MISMATCH")
+            for item in evidence:
+                evidence_id = item["evidence_id"]
+                if evidence_id in expected_evidence:
+                    raise RuntimeError("STUDIO_OWNER_PACKET_SCOPE_MISMATCH")
+                expected_evidence[evidence_id] = (subject, packet, item["kind"], item["raw_hash"])
+
+        # 两份独立声明各三条；检查真实记录与对应 Goal 绑定完全一致。
+        evidence_rows = db.execute(
+            "SELECT evidence_id,subject_key,evidence_type,raw_hash,provenance_json "
+            "FROM canonical_evidence"
+        ).fetchall()
+        if len(evidence_rows) != 6 or {row[0] for row in evidence_rows} != set(expected_evidence):
             raise RuntimeError("STUDIO_OWNER_PACKET_REPLAY_MISMATCH")
-        for task in db.execute("SELECT task_type,resource_tag,attempt_count,lease_owner FROM tasks"):
-            if (task[0] not in {"autonomous.discovery.v1", "autonomous.goal_synthesis.v1",
-                                "autonomous.goal_creative.v1"}
-                or task[1] != f"workflow:{goals[0][1]}"
-                or task[2] != 0 or task[3] is not None):
+        for evidence_id, subject, kind, raw_hash, provenance in evidence_rows:
+            packet = json.loads(provenance).get("reviewed_packet_sha256")
+            if (subject, packet, kind, raw_hash) != expected_evidence[evidence_id]:
+                raise RuntimeError("STUDIO_OWNER_PACKET_SCOPE_MISMATCH")
+
+        # 02. 验证两条持久化工作流及其完整 DAG，而非假定离线 Worker 已领取步骤。
+        #     Core 只有找到健康能力后才物化任务；本沙盒不启动 Worker。
+        workflow_ids = {row[1] for row in goals}
+        runs = db.execute("SELECT workflow_id,name,idempotency_key FROM workflow_runs").fetchall()
+        expected_runs = {
+            (workflow_id, f"human-goal:{goal_id}", f"human-goal-workflow:{goal_id}")
+            for goal_id, workflow_id, _, _ in goals
+        }
+        if len(runs) != 2 or set(runs) != expected_runs:
+            raise RuntimeError("STUDIO_SCOPED_GOAL_WORKFLOW_SCOPE_MISMATCH")
+
+        step_contract = {
+            "research-evidence": ("autonomous.discovery.v1", "content.discovery"),
+            "evidence-synthesis": ("autonomous.goal_synthesis.v1", "local.goal.synthesis"),
+            "local-creative": ("autonomous.goal_creative.v1", "local.goal.creative"),
+        }
+        goal_by_workflow = {row[1]: row for row in goals}
+        steps = db.execute(
+            "SELECT workflow_id,step_key,task_type,required_capability,status,"
+            "task_id,attempt_count,payload_json FROM workflow_steps"
+        ).fetchall()
+        if len(steps) != 6 or {(row[0], row[1]) for row in steps} != {
+            (workflow_id, key) for workflow_id in workflow_ids for key in step_contract
+        }:
+            raise RuntimeError("STUDIO_SCOPED_GOAL_WORKFLOW_STEP_MISMATCH")
+
+        expected_tasks = {}
+        for workflow_id, key, task_type, capability, status, task_id, attempts, raw_payload in steps:
+            if (task_type, capability) != step_contract[key]:
+                raise RuntimeError("STUDIO_SCOPED_GOAL_WORKFLOW_STEP_MISMATCH")
+            goal_id, _, _, raw_constraints = goal_by_workflow[workflow_id]
+            binding = json.loads(raw_constraints)["storypack_binding"]
+            payload = json.loads(raw_payload)
+            if key == "research-evidence":
+                if (payload.get("owner_subject_key") != binding["owner_subject_key"]
+                    or payload.get("owner_review_packet_sha256") != binding["reviewed_packet_sha256"]
+                    or payload.get("read_only") is not True):
+                    raise RuntimeError("STUDIO_SCOPED_GOAL_WORKFLOW_PAYLOAD_MISMATCH")
+                if task_id is None:
+                    if status != "Ready" or attempts != 0:
+                        raise RuntimeError("STUDIO_UNEXPECTED_EXECUTION")
+                else:
+                    # 正常物化仅允许首步绑定未执行的队列任务；不能跳过依赖。
+                    if status != "Running" or task_id in expected_tasks:
+                        raise RuntimeError("STUDIO_UNEXPECTED_EXECUTION")
+                    expected_tasks[task_id] = (task_type, f"workflow:{workflow_id}")
+            elif (payload.get("goal_id") != goal_id or status != "Blocked"
+                  or task_id is not None or attempts != 0):
+                raise RuntimeError("STUDIO_SCOPED_GOAL_WORKFLOW_PAYLOAD_MISMATCH")
+
+        dependencies = db.execute(
+            "SELECT workflow_id,step_key,depends_on_step_key FROM workflow_step_dependencies"
+        ).fetchall()
+        expected_dependencies = {
+            (workflow_id, step, parent)
+            for workflow_id in workflow_ids
+            for step, parent in (
+                ("evidence-synthesis", "research-evidence"),
+                ("local-creative", "evidence-synthesis"),
+            )
+        }
+        if len(dependencies) != 4 or set(dependencies) != expected_dependencies:
+            raise RuntimeError("STUDIO_SCOPED_GOAL_WORKFLOW_DEPENDENCY_MISMATCH")
+
+        tasks = db.execute(
+            "SELECT task_id,task_type,resource_tag,attempt_count,lease_owner FROM tasks"
+        ).fetchall()
+        if len(tasks) != len(expected_tasks) or {row[0] for row in tasks} != set(expected_tasks):
+            raise RuntimeError("STUDIO_UNEXPECTED_EXECUTION")
+        for task_id, task_type, tag, attempts, lease in tasks:
+            if (task_type, tag) != expected_tasks[task_id] or attempts != 0 or lease is not None:
                 raise RuntimeError("STUDIO_UNEXPECTED_EXECUTION")
         # 01. 保留原有三份 Core 托管副本，同时精确核对新增的
         #     Windows-only LoRA 摘要声明：不能把它算成第四份 Core 验证文件。
@@ -208,6 +323,8 @@ def main() -> int:
                     raise RuntimeError("WINDOWS_REAL_ASSET_HTTP_MISSING_PROOF")
                 if "REAL_CORE_WINDOWS_SCOPED_GOAL_HTTP=PASS" not in call.stdout:
                     raise RuntimeError("WINDOWS_REAL_SCOPED_GOAL_MISSING_PROOF")
+                if "REAL_CORE_WINDOWS_WAITING_SCOPED_GOAL_HTTP=PASS; REPLAY=PASS; UNKNOWN_POLICY=REJECTED; GPU_POST=0" not in call.stdout:
+                    raise RuntimeError("WINDOWS_REAL_WAITING_SCOPED_GOAL_MISSING_PROOF")
             finally:
                 proc.terminate()
                 try:
@@ -226,9 +343,9 @@ def main() -> int:
         _assert_sandbox_scoped_goal(root / "core-runtime" / "database" / "core.db")
 
     # 上游两端没有借用用户私有服务器，也未授予正式的 GPU/Owner 许可。
-    print("REAL_23_WINDOWS_HTTP=PASS; SQLITE_V24=PASS; READONLY_TASK_DELTA=0; SCOPED_GOAL=1; APPROVAL=0; PRODUCTION=0")
+    print("REAL_23_WINDOWS_HTTP=PASS; SQLITE_V24=PASS; READONLY_TASK_DELTA=0; SCOPED_GOAL=2; APPROVAL=0; PRODUCTION=0")
     print("REAL_ASSET_HTTP=PASS; CORE_COPIES=3; LORA_WINDOWS_CLAIMS=1; MANAGED_SHA256=PASS; REPLAY=PASS")
-    print("REAL_SCOPED_GOAL_HTTP=PASS; EVIDENCE_PACKETS=1; GOAL_REPLAY=PASS; EXECUTED_TASKS=0")
+    print("REAL_SCOPED_GOAL_HTTP=PASS; EVIDENCE_PACKETS=2; GOAL_REPLAY=PASS; WAITING_POLICY=PASS; UNKNOWN_POLICY=REJECTED; EXECUTED_TASKS=0")
     print("WORKER=NOT_STARTED; COMFY=NOT_STARTED; OWNER=NOT_APPROVED")
     return 0
 

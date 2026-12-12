@@ -34,6 +34,7 @@ internal static class Program
             ("unknown_and_empty_list_corrections_have_canonical_types", UnknownListTypesAsync),
             ("static_story_requires_separate_owner_opt_in", StaticOptInAsync),
             ("dynamic_story_exact_motion_opt_in", DynamicOptInAsync),
+            ("research_guidance_requires_exact_explicit_opt_in", ResearchGuidanceOptInAsync),
             ("preview_writes_nothing_and_commit_is_explicit", FlowAsync),
             ("idempotent_replay_uses_same_key_and_body", ReplayAsync),
             ("stale_409_forces_reload_never_overwrites", StaleAsync),
@@ -490,14 +491,62 @@ internal static class Program
         }
     }
 
+    private static Task ResearchGuidanceOptInAsync()
+    {
+        // 合成研究建议：不读取任何真实私有素材，也不授予动作或生产权限。
+        var raw = MockOwnerReviewCore.Proposal();
+        var digest = Digest64('e');
+        raw["research_guidance"] = new JsonObject
+        {
+            ["schema_version"] = "creative.research_guidance.v1",
+            ["attribution_status"] = "UNVERIFIED",
+            ["local_only"] = true,
+            ["rules"] = new JsonArray(new JsonObject
+            {
+                ["rule_id"] = "synthetic-reaction", ["category"] = "reaction",
+                ["guidance"] = "Prefer a restrained reaction.",
+                ["source_artifact_sha256"] = Digest64('a'),
+            }),
+        };
+        raw["research_guidance_digest"] = digest;
+        var proposal = JsonSerializer.Deserialize<OwnerReviewProposal>(raw.ToJsonString(), Web)!;
+        var draft = new OwnerReviewDraft(proposal);
+        foreach (var field in draft.Fields) draft.SetDecision(field.Proposal.FieldPath, "UNKNOWN");
+        True(draft.HasResearchGuidance && !draft.ResearchGuidanceSelected, "no implicit research opt-in");
+        True(Throws<InvalidOperationException>(() => draft.BuildPreviewRequest()), "explicit selection required");
+        draft.ResearchGuidanceSelected = true;
+        Eq(digest, draft.BuildPreviewRequest().ConfirmedGuidanceDigest, "exact Core digest");
+        var previewJson = MockOwnerReviewCore.Preview(false);
+        previewJson["confirmed_guidance_digest"] = Digest64('0');
+        var wrong = JsonSerializer.Deserialize<OwnerReviewPreview>(previewJson.ToJsonString(), Web)!;
+        True(Throws<OwnerReviewException>(() => draft.AcceptPreview(wrong)), "wrong guidance rejected");
+        previewJson["confirmed_guidance_digest"] = digest;
+        var accepted = JsonSerializer.Deserialize<OwnerReviewPreview>(previewJson.ToJsonString(), Web)!;
+        draft.AcceptPreview(accepted);
+        True(draft.CommitBlock() == OwnerReviewCommitBlock.NotExplicitlyConfirmed, "final consent still needed");
+        draft.OwnerExplicitlyConfirmed = true;
+        Eq(digest, draft.BuildCommitRequest().PreviewRequest.ConfirmedGuidanceDigest, "exact guidance retained");
+        draft.ResearchGuidanceSelected = false;
+        True(!draft.OwnerExplicitlyConfirmed && draft.CommitBlock() == OwnerReviewCommitBlock.NoPreview,
+            "changed guidance selection invalidates consent");
+        return Task.CompletedTask;
+    }
+
     private static Task DynamicOptInAsync()
+    {
+        VerifyDynamicOptIn(OwnerReviewWire.DynamicPetStoryPolicy);
+        VerifyDynamicOptIn(OwnerReviewWire.DynamicWaitingStoryPolicy);
+        return Task.CompletedTask;
+    }
+
+    private static void VerifyDynamicOptIn(string policy)
     {
         // 合成资料验证动态授权合同，无实际设备或生产写入。
         var raw = MockOwnerReviewCore.Proposal();
         var digest = new string('9', 64);
         raw["dynamic_motion_proposal"] = new JsonObject
         {
-            ["policy"] = OwnerReviewWire.DynamicPetStoryPolicy,
+            ["policy"] = policy,
             ["motion_digest"] = digest,
             ["motion"] = new JsonObject(),
             ["shots"] = new JsonArray(new JsonObject(), new JsonObject(), new JsonObject()),
@@ -513,9 +562,9 @@ internal static class Program
         True(Throws<InvalidOperationException>(() => draft.StaticPetStorySelected = true), "no static downgrade");
         draft.DynamicPetStorySelected = true;
         var request = draft.BuildPreviewRequest();
-        Eq(OwnerReviewWire.DynamicPetStoryPolicy, request.StoryPolicyOptIn, "exact dynamic policy");
+        Eq(policy, request.StoryPolicyOptIn, "exact dynamic policy");
         Eq(digest, request.ConfirmedMotionDigest, "exact Core motion digest");
-        var previewJson = MockOwnerReviewCore.Preview(false, OwnerReviewWire.DynamicPetStoryPolicy);
+        var previewJson = MockOwnerReviewCore.Preview(false, policy);
         previewJson["confirmed_motion_digest"] = new string('0', 64);
         var wrong = JsonSerializer.Deserialize<OwnerReviewPreview>(previewJson.ToJsonString(), Web)!;
         True(Throws<OwnerReviewException>(() => draft.AcceptPreview(wrong)), "mismatched motion rejected");
@@ -527,7 +576,6 @@ internal static class Program
         Eq(digest, draft.BuildCommitRequest().PreviewRequest.ConfirmedMotionDigest, "commit retains frozen motion");
         draft.DynamicPetStorySelected = false;
         True(!draft.OwnerExplicitlyConfirmed && draft.CommitBlock() == OwnerReviewCommitBlock.NoPreview, "changed policy invalidates consent");
-        return Task.CompletedTask;
     }
 
     private static async Task FlowAsync()
@@ -825,6 +873,9 @@ internal static class Program
             True(banner.Text.Contains("TRANSPORT_SECURITY=BLOCKED", StringComparison.Ordinal), "banner shows blocked transport");
             Find(panel, "OwnerReviewPreview"); Find(panel, "OwnerReviewConfirm"); Find(panel, "OwnerReviewCommit"); Find(panel, "OwnerReviewCancel");
             Find(panel, "OwnerReviewDynamicMotionProposal"); Find(panel, "OwnerReviewDynamicStoryOptIn");
+            Find(panel, "OwnerReviewResearchGuidance");
+            var guidance = (CheckBox)Find(panel, "OwnerReviewResearchGuidanceOptIn");
+            True(guidance.IsChecked != true, "research guidance is never selected by default");
             var policy = (CheckBox)Find(panel, "OwnerReviewStaticStoryOptIn");
             True(policy.IsChecked != true, "static story is never selected by default");
             var confirm = (CheckBox)Find(panel, "OwnerReviewConfirm");
