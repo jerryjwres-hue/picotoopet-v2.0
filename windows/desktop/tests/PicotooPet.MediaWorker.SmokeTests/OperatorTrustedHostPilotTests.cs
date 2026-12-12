@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Net;
 using System.Net.Http;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Org.BouncyCastle.Math.EC.Rfc8032;
 using PicotooPet.Desktop.Core.Production;
 using PicotooPet.Desktop.Core.Contracts;
@@ -43,6 +44,7 @@ internal static class OperatorTrustedHostPilotTests
         using var wrongGpu = other.Journal.AcquireGpu();
         await DeniedAsync(() => InvokeAsync(wrongGpu));
         RecoveryTests.Assert(f.Journal.Pending().Count == 0, "signing allocates no attempt or GPU submission");
+        await PreparedRecoverySignsOnlyExactMarkerAsync();
         await ChangedJournalStopsBeforePostAsync();
         await PilotCreateWireAsync();
         await RevokedAfterReservationStopsBeforePostAsync();
@@ -50,6 +52,40 @@ internal static class OperatorTrustedHostPilotTests
 
         Task<string> InvokeAsync(object lease) => (Task<string>)underLock!.Invoke(key,
             [witness, f.Plan, new[] { snapshot }, f.Journal, lease, now, CancellationToken.None])!;
+    }
+
+    private static async Task PreparedRecoverySignsOnlyExactMarkerAsync()
+    {
+        // 01. The same real protected signer and journal lock, never live GPU.
+        using var f = new DurableReferenceSnapshotTests.Fixture();
+        const string executor = "windows-same-exe-worker";
+        var root = Path.Combine(f.Root, "recovery-key");
+        var identity = ProtectedWorkerSigningKey.Create(root, executor);
+        var key = ProtectedWorkerSigningKey.Open(root, executor, identity.Fingerprint);
+        using var snapshot = await f.PrepareAsync();
+        var m = snapshot.Measurement;
+        var marker = new ProductionSubmission(m.JobId, m.TaskId, m.PlanDigest, m.GraphDigest, "Prepared", null);
+        var now = DateTimeOffset.UtcNow;
+        var measured = typeof(WorkerSignerTests).GetMethod("MeasuredAsync", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var fresh = await (Task<JsonElement>)measured.Invoke(null, [f, snapshot, identity, now])!;
+        var body = JsonNode.Parse(fresh.GetRawText())!.AsObject();
+        body["journal_state"] = "PREPARED_NO_POST";
+        body["journal_generation"] = 1;
+        body["journal_digest"] = CoreWorkerChallengeClient.PreparedRecoveryDigest(marker);
+        var witness = JsonSerializer.SerializeToElement(body);
+        using var gpu = f.Journal.AcquireGpu();
+        f.Journal.Save(marker with { Phase = "Submitting" });
+        await DeniedAsync(() => key.SignMeasuredUnderLockAsync(witness, f.Plan, [snapshot], f.Journal, gpu, now, CancellationToken.None));
+        f.Journal.Save(marker with { GraphDigest = new string('b', 64) });
+        await DeniedAsync(() => key.SignMeasuredUnderLockAsync(witness, f.Plan, [snapshot], f.Journal, gpu, now, CancellationToken.None));
+        f.Journal.Save(marker);
+        await DeniedAsync(() => key.SignMeasuredUnderLockAsync(fresh, f.Plan, [snapshot], f.Journal, gpu, now, CancellationToken.None));
+        var signature = await key.SignMeasuredUnderLockAsync(witness, f.Plan, [snapshot], f.Journal, gpu, now, CancellationToken.None);
+        var payload = WorkerWitnessEncoding.Payload(witness);
+        RecoveryTests.Assert(Ed25519.Verify(Convert.FromHexString(signature), 0,
+            Convert.FromHexString(identity.PublicKeyHex), 0, payload, 0, payload.Length)
+            && f.Journal.Read(m.JobId, m.TaskId) == marker, "only exact Prepared is signed, without modifying intent");
+        Console.WriteLine("P0_PREPARED_RECOVERY_SIGNER=PASS; GPU_POSTS=0");
     }
 
     internal static async Task RevokedAfterReservationStopsBeforePostAsync()

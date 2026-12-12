@@ -102,15 +102,22 @@ internal sealed class ProtectedWorkerSigningKey
         WorkerWitnessEncoding.RequireFresh(witness, now);
         snapshots = snapshots.ToArray();
         using var witnessPins = new SnapshotPins(snapshots);
-        if (journal.Pending().Count != 0 || plan.Tasks.Any(t => journal.Read(plan.ProductionJobId, t.ProductionTaskId) is not null))
-            throw new ProductionWorkerException("MEDIA_PENDING_RECONCILIATION");
         ProductionExecutionService.ValidateV11FrozenReferenceIdentities(plan.ProductionJobId, plan);
         var planDigest = Hash(CanonicalJson.Serialize(JsonSerializer.SerializeToNode(plan)!));
         Match(witness, "executor_id", _executor); Match(witness, "worker_key_id", Identity.KeyId);
         Match(witness, "production_job_id", plan.ProductionJobId); Match(witness, "plan_digest", planDigest);
-        Match(witness, "journal_digest", Hash("[]"u8.ToArray()));
+        // 01. Sign only locally measured journal state, never a caller's assertion.
+        var recovery = CoreWorkerChallengeClient.ReadPreparedRecoveryMarker(journal, plan, planDigest);
+        Match(witness, "journal_state", recovery is null ? "NO_PRIOR_POST" : "PREPARED_NO_POST");
+        Match(witness, "journal_digest", recovery is null ? Hash("[]"u8.ToArray())
+            : CoreWorkerChallengeClient.PreparedRecoveryDigest(recovery));
+        if (recovery is null && plan.Tasks.Any(t => journal.Read(plan.ProductionJobId, t.ProductionTaskId) is not null)
+            || recovery is not null && !snapshots.Any(s => s.Measurement.TaskId == recovery.TaskId
+                && s.Measurement.GraphDigest == recovery.GraphDigest))
+            throw new ProductionWorkerException("MEDIA_PENDING_RECONCILIATION");
         var referenceTasks = plan.Tasks.Where(t => t.RenderIntent == "IMAGE_TO_VIDEO").ToArray();
-        if (witness.GetProperty("journal_generation").GetInt64() != 0 || snapshots.Count != referenceTasks.Length) throw InvalidScope();
+        if (witness.GetProperty("journal_generation").GetInt64() != (recovery is null ? 0 : 1)
+            || snapshots.Count != referenceTasks.Length) throw InvalidScope();
         // Reuse the OS-derived EXE measurement, never the managed DLL or caller
         // path. Retain the file/namespace pins through nonce reservation/signing.
         // This remains local integrity evidence, NOT remote process attestation.
@@ -135,6 +142,9 @@ internal sealed class ProtectedWorkerSigningKey
             Match(reference, "snapshot_relative_path", m.SnapshotRelativePath); Match(reference, "graph_digest", m.GraphDigest);
             if (reference.GetProperty("source_bytes").GetInt64() != m.SourceBytes || reference.GetProperty("snapshot_bytes").GetInt64() != m.SnapshotBytes) throw InvalidScope();
         }
+        if (CoreWorkerChallengeClient.ReadPreparedRecoveryMarker(journal, plan, planDigest) != recovery
+            || recovery is null && plan.Tasks.Any(t => journal.Read(plan.ProductionJobId, t.ProductionTaskId) is not null))
+            throw new ProductionWorkerException("MEDIA_PENDING_RECONCILIATION");
         return await SignPinnedAsync(witness, payload, executable, journal, gpu, ct).ConfigureAwait(false);
     }
 

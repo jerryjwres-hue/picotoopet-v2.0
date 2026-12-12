@@ -234,10 +234,18 @@ public sealed class ProductionExecutionService : IProductionJobExecutor, IAsyncD
         // A v1.1 candidate may not displace recovery of its own unknown previous
         // POST. The same-EXE Host's existing global recovery owns reconciliation;
         // until it drains, deny preflight/lease/all fresh GPU work here as well.
+        var originalDigest = Convert.ToHexString(SHA256.HashData(CanonicalJson.Serialize(JsonSerializer.SerializeToNode(originalPlan)!))).ToLowerInvariant();
+        ProductionSubmission? preparedRecovery = null;
         if (originalPlan.SchemaVersion == "1.1"
             && (ReferenceSnapshots is null || ShippingReferences is not null)
             && _journal.Pending().Any(p => p.JobId == productionJobId))
-            throw new ProductionWorkerException("MEDIA_PENDING_RECONCILIATION");
+        {
+            // 01. Only the shipping signed claimant may resume one exact pre-POST reservation.
+            if (ShippingReferences is null)
+                throw new ProductionWorkerException("MEDIA_PENDING_RECONCILIATION");
+            preparedRecovery = CoreWorkerChallengeClient.ReadPreparedRecoveryMarker(_journal, originalPlan, originalDigest)
+                ?? throw new ProductionWorkerException("MEDIA_PENDING_RECONCILIATION");
+        }
         if (originalPlan.SchemaVersion == "1.1")
             ShippingReferences?.RequireVerifiedWorkerProof(originalPlan);
         ValidateMultiShotPlan(productionJobId, originalPlan, ReferenceSnapshots is not null || ShippingReferences is not null);
@@ -246,7 +254,6 @@ public sealed class ProductionExecutionService : IProductionJobExecutor, IAsyncD
         {
             throw new ProductionWorkerException("MEDIA_PREFLIGHT_FAILED");
         }
-        var originalDigest = Convert.ToHexString(SHA256.HashData(CanonicalJson.Serialize(JsonSerializer.SerializeToNode(originalPlan)!))).ToLowerInvariant();
         using var references = new DurableReferenceSnapshotBatch();
         var preparedGraphs = new Dictionary<string, string>(StringComparer.Ordinal);
         if (originalPlan.SchemaVersion == "1.1")
@@ -326,7 +333,8 @@ public sealed class ProductionExecutionService : IProductionJobExecutor, IAsyncD
                 try
                 {
                     await ExecuteTaskAsync(claim, task, originalDigest, preflight, lifetime.Token, references.Get(task.ProductionTaskId),
-                        preparedGraphs.GetValueOrDefault(task.ProductionTaskId))
+                        preparedGraphs.GetValueOrDefault(task.ProductionTaskId),
+                        preparedRecovery?.TaskId == task.ProductionTaskId ? preparedRecovery : null)
                         .ConfigureAwait(false);
                     ObserveShot(new(productionJobId, task.ProductionTaskId, observed.AttemptCount,
                         knownPrompt, timer.ElapsedMilliseconds, "CORE_COMMITTED"));
@@ -469,7 +477,8 @@ public sealed class ProductionExecutionService : IProductionJobExecutor, IAsyncD
 
     private async Task ExecuteTaskAsync(ProductionClaimRecord claim, ProductionTaskPlanRecord task, string planDigest,
         ProductionPreflightSnapshot preflight, CancellationToken cancellationToken,
-        DurableReferenceSnapshot? reference = null, string? preparedGraphDigest = null)
+        DurableReferenceSnapshot? reference = null, string? preparedGraphDigest = null,
+        ProductionSubmission? preparedRecovery = null)
     {
         var snapshot = claim.Tasks.SingleOrDefault(t => t.ProductionTaskId == task.ProductionTaskId)
             ?? throw new ProductionWorkerException("PRODUCTION_TASK_SNAPSHOT_MISSING");
@@ -489,6 +498,12 @@ public sealed class ProductionExecutionService : IProductionJobExecutor, IAsyncD
             throw new ProductionWorkerException("MEDIA_PROMPT_ID_CONFLICT");
         state ??= new ProductionSubmission(claim.ProductionJobId, task.ProductionTaskId, planDigest, graphDigest, "Prepared", promptId);
         if (state.Phase == "Settled") throw new ProductionWorkerException("MEDIA_CORE_RESULT_CONFLICT");
+        var recoverPrepared = preparedRecovery is not null;
+        if (recoverPrepared && (ShippingReferences is null || claim.Plan.SchemaVersion != "1.1"
+            || state != preparedRecovery || state.Phase != "Prepared" || promptId is not null
+            || !(snapshot.Status == "Pending" && snapshot.AttemptCount == 0
+                || snapshot.Status == "Running" && snapshot.AttemptCount == 1)))
+            throw new ProductionWorkerException("MEDIA_PENDING_RECONCILIATION");
 
         // Opt-in reboot recovery for a single explicitly approved third shot.
         // No approval file => unchanged behavior: resume only the original prompt.
@@ -565,7 +580,7 @@ public sealed class ProductionExecutionService : IProductionJobExecutor, IAsyncD
             promptId = await _comfy.SubmitPromptAsync(prompt, cancellationToken)
                 .ConfigureAwait(false);
         }
-        else if (promptId is null && (state.Phase is "Submitting" or "Submitted" || snapshot.AttemptCount > 0))
+        else if (promptId is null && !recoverPrepared && (state.Phase is "Submitting" or "Submitted" || snapshot.AttemptCount > 0))
         {
             // Legacy unbound attempts AND crash after reservation are uncertain, even if Prepared.
             // Persist the GPU barrier before any network read that can fail or return no match.
@@ -585,7 +600,7 @@ public sealed class ProductionExecutionService : IProductionJobExecutor, IAsyncD
             if (claim.Plan.SchemaVersion == "1.1" && ShippingReferences is not null && permit is null)
                 throw new ProductionWorkerException("P0_THREE_SHOT_ACCEPTANCE_HELD");
             if (reference is not null) await reference.ReauthorizeAsync(cancellationToken).ConfigureAwait(false);
-            if (claim.Plan.SchemaVersion == "1.1") await RecheckBeforePostAsync(state, expectedJournal: null).ConfigureAwait(false);
+            if (claim.Plan.SchemaVersion == "1.1") await RecheckBeforePostAsync(state, expectedJournal: recoverPrepared ? state : null).ConfigureAwait(false);
             // Write intent first. An uncertain reservation is safe to replay, an uncertain POST is not.
             _journal.Save(state);
             var reserved = await _session.MarkProductionAttemptAsync(claim.ProductionJobId, task.ProductionTaskId,

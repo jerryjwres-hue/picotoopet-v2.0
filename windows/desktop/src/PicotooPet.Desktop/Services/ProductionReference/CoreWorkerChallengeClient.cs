@@ -156,21 +156,36 @@ internal sealed partial class CoreWorkerChallengeClient : IDisposable
             using var executable = await MeasureProcessImageAsync(ct).ConfigureAwait(false);
             var key = ProtectedWorkerSigningKey.Open(keyRoot, executorId, expectedFingerprint);
             _requireCurrentSession();
-            RequireCleanJournal(journal, plan);
+            var recovery = ReadPreparedRecoveryMarker(journal, plan, digest);
+            RequireClaimJournal(journal, plan, digest, recovery);
+            if (recovery is not null && graphs[recovery.TaskId] != recovery.GraphDigest)
+                throw Invalid("CORE_CHALLENGE_GRAPH_SCOPE_INVALID");
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
             budget.CancelAfter(TimeSpan.FromSeconds(30));
             var token = budget.Token;
             var route = "api/v1/production/jobs/" + Uri.EscapeDataString(plan.ProductionJobId);
-            using var challengeDocument = await PostAsync(route + "/worker-challenge", new
-            { worker_key_id = key.Identity.KeyId, executor_id = executorId, plan_digest = digest }, HttpStatusCode.OK, token).ConfigureAwait(false);
+            // 01. Ask only for a recovery nonce when a matching durable Prepared exists.
+            var challengeRequest = new JsonObject
+            {
+                ["worker_key_id"] = key.Identity.KeyId, ["executor_id"] = executorId, ["plan_digest"] = digest,
+            };
+            if (recovery is not null) challengeRequest["prepared_recovery"] = true;
+            using var challengeDocument = await PostAsync(route + "/worker-challenge", challengeRequest,
+                HttpStatusCode.OK, token).ConfigureAwait(false);
             var challenge = challengeDocument.RootElement;
             ValidateChallenge(challenge, key.Identity, executorId, plan.ProductionJobId, digest);
             var witness = await BuildWitnessAsync(plan, digest, executorId, key.Identity.KeyId, challenge, snapshots, executable, token).ConfigureAwait(false);
+            if (recovery is not null)
+            {
+                witness["journal_state"] = "PREPARED_NO_POST";
+                witness["journal_generation"] = 1;
+                witness["journal_digest"] = PreparedRecoveryDigest(recovery);
+            }
             witness["signature"] = await key.SignMeasuredUnderLockAsync(JsonSerializer.SerializeToElement(witness), plan,
                 snapshots, journal, gpu, DateTimeOffset.UtcNow, token).ConfigureAwait(false);
             _requireCurrentSession();
             gpu.RequireOwnedBy(journal);
-            RequireCleanJournal(journal, plan);
+            RequireClaimJournal(journal, plan, digest, recovery);
             foreach (var snapshot in snapshots) await snapshot.RecheckForWitnessAsync(token).ConfigureAwait(false);
             await executable.RequireCurrentAsync(token).ConfigureAwait(false);
             ValidateChallenge(challenge, key.Identity, executorId, plan.ProductionJobId, digest);
@@ -182,11 +197,16 @@ internal sealed partial class CoreWorkerChallengeClient : IDisposable
             if (claim.ProductionJobId != plan.ProductionJobId || claim.ExecutorId != executorId
                 || string.IsNullOrWhiteSpace(claim.LeaseToken) || claim.LeaseExpiresAt <= DateTimeOffset.UtcNow
                 || claim.Tasks.Length != plan.Tasks.Length || claim.Plan.Tasks.Length != plan.Tasks.Length
-                || claim.Tasks.Any(t => t.ProductionJobId != plan.ProductionJobId || t.Status != "Pending"
-                    || t.AttemptCount != 0 || t.ComfyPromptId is not null
+                || claim.Tasks.Select(t => t.ProductionTaskId).Distinct(StringComparer.Ordinal).Count() != plan.Tasks.Length
+                || claim.Tasks.Any(t => t.ProductionJobId != plan.ProductionJobId
+                    || !(t.Status == "Pending" && t.AttemptCount == 0
+                        || recovery is not null && t.ProductionTaskId == recovery.TaskId
+                            && t.Status == "Running" && t.AttemptCount == 1)
+                    || t.ComfyPromptId is not null || t.OutputRelpath is not null || t.OutputSha256 is not null
                     || !plan.Tasks.Any(p => p.ProductionTaskId == t.ProductionTaskId && p == t.TaskPlan))
                 || Hash(CanonicalJson.Serialize(JsonSerializer.SerializeToNode(claim.Plan)!)) != digest)
                 throw Invalid("CORE_PILOT_CLAIM_SCOPE_INVALID");
+            RequireClaimJournal(journal, plan, digest, recovery);
             return claim;
         }
         finally { for (var i = pins.Count - 1; i >= 0; i--) pins[i].Dispose(); }
@@ -806,6 +826,38 @@ internal sealed partial class CoreWorkerChallengeClient : IDisposable
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
     private static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, [Out] char[] name, uint size, uint flags);
 #pragma warning restore SYSLIB1054
+
+    // 02. The v1.1 writer persists Submitting before POST. Only the exact
+    //     first-shot Prepared marker can prove that no POST was started.
+    internal static ProductionSubmission? ReadPreparedRecoveryMarker(ProductionSubmissionJournal journal,
+        ProductionPlanRecord plan, string planDigest)
+    {
+        var pending = journal.Pending();
+        if (pending.Count == 0) return null;
+        var first = plan.Tasks.OrderBy(t => t.Order).FirstOrDefault();
+        if (plan.SchemaVersion != "1.1" || first?.ReferenceAsset is null || pending.Count != 1)
+            throw new ProductionWorkerException("MEDIA_PENDING_RECONCILIATION");
+        var marker = pending[0];
+        if (marker != new ProductionSubmission(plan.ProductionJobId, first.ProductionTaskId,
+                planDigest, marker.GraphDigest, "Prepared", null)
+            || journal.Read(marker.JobId, marker.TaskId) != marker
+            || plan.Tasks.Any(t => t.ProductionTaskId != marker.TaskId
+                && journal.Read(plan.ProductionJobId, t.ProductionTaskId) is not null))
+            throw new ProductionWorkerException("MEDIA_PENDING_RECONCILIATION");
+        return marker;
+    }
+
+    internal static string PreparedRecoveryDigest(ProductionSubmission marker) =>
+        ProductionSubmissionJournal.Hash(string.Join("\n", "picotoopet.wan.prepared.v1",
+            marker.JobId, marker.TaskId, marker.PlanDigest, marker.GraphDigest));
+
+    private static void RequireClaimJournal(ProductionSubmissionJournal journal, ProductionPlanRecord plan,
+        string digest, ProductionSubmission? recovery)
+    {
+        if (recovery is null) RequireCleanJournal(journal, plan);
+        else if (ReadPreparedRecoveryMarker(journal, plan, digest) != recovery)
+            throw new ProductionWorkerException("MEDIA_PENDING_RECONCILIATION");
+    }
 
     private static void RequireCleanJournal(ProductionSubmissionJournal journal, ProductionPlanRecord plan)
     {

@@ -19,7 +19,7 @@ from picotoopet_core.creative.repository import CreativeRepository
 from picotoopet_core.security.worker_pairing import PairedWorkerTrust
 
 from .attempts import reserve_or_bind_attempt
-from .operator_trusted_host import pilot_atomic
+from .operator_trusted_host import audit_plan_locked, pilot_atomic, require_prepared_recovery_locked
 from .compiler import compile_production_plan
 from .failures import fail_task_durably
 from .models import (
@@ -654,6 +654,8 @@ class ProductionService:
         worker_key_id: str,
         executor_id: str,
         plan_digest: str,
+        *,
+        prepared_recovery: bool = False,
     ) -> tuple[str, datetime, datetime]:
         """Deliver a scoped nonce to a paired-key claimant, NOT GPU authority.
 
@@ -667,10 +669,15 @@ class ProductionService:
             with self.repository.database.transaction() as connection:
                 # Approval, frozen plan, task identities and attempts are
                 # inspected under the *same* BEGIN IMMEDIATE as nonce issuance.
-                self._audit_v11_core_before_lease(
-                    production_job_id, executor_id, connection=connection
-                )
-                job = self.repository.get_job(production_job_id)
+                if prepared_recovery:
+                    job, plan, tasks = audit_plan_locked(self.repository, production_job_id)
+                    require_prepared_recovery_locked(
+                        self.repository, job, plan, tasks, worker_key_id, executor_id)
+                else:
+                    self._audit_v11_core_before_lease(
+                        production_job_id, executor_id, connection=connection
+                    )
+                    job = self.repository.get_job(production_job_id)
                 if job.plan_digest != plan_digest:
                     raise ValueError("PRODUCTION_V11_CHALLENGE_SCOPE_INVALID")
                 if job.lease_expires_at and job.lease_expires_at > datetime.now(UTC):
@@ -687,7 +694,7 @@ class ProductionService:
                     "LIMIT 1",
                     (production_job_id,),
                 ).fetchone()
-                if old is not None or tasks is not None:
+                if not prepared_recovery and (old is not None or tasks is not None):
                     raise ValueError("PRODUCTION_V11_CHALLENGE_PRIOR_ATTEMPT_UNCERTAIN")
                 nonce = PairedWorkerTrust(self.repository.database).issue_challenge(
                     worker_key_id, production_job_id, executor_id, plan_digest,

@@ -92,8 +92,9 @@ internal static partial class WorkerWitnessEncoding
         foreach (var name in new[] { "nonce", "signature", "worker_executable_sha256" })
             if (witness.GetProperty(name).GetString()!.All(c => c == '0')) throw Invalid();
         if (!witness.GetProperty("journal_generation").TryGetInt64(out var generation) || generation < 0) throw Invalid();
-        // This first signer deliberately supports only an empty, reconciled journal.
-        Equal(witness, "journal_state", "NO_PRIOR_POST");
+        // 01. Only Wan supports the signed, exact pre-POST recovery state.
+        if (ltx || keyframe || witness.GetProperty("journal_state").GetString() != "PREPARED_NO_POST")
+            Equal(witness, "journal_state", "NO_PRIOR_POST");
         var issued = Date(witness, "issued_at"); var expires = Date(witness, "expires_at");
         if (expires <= issued || expires - issued > TimeSpan.FromSeconds(30)) throw Invalid();
         var references = witness.GetProperty("references");
