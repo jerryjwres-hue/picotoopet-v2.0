@@ -274,6 +274,12 @@ public static class P0MediaWorkerHost
                             {
                                 continue;
                             }
+                            // Discovery/admission awaits can outlive an Exit signal.
+                            if (stopSignal.WaitOne(0))
+                            {
+                                explicitStop = true;
+                                break;
+                            }
                             try
                             {
                                 _ = await executor.RunAsync(jobId, cancellationToken).ConfigureAwait(false);

@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 
@@ -101,3 +102,19 @@ def test_headless_postproduction_reports_typed_api_status_by_stage_and_retries_5
     assert "api?.StatusCode ?? 0" in session
     assert "http_status={status} code={code}" in session
     assert "stage={stage} exception_type=" in session
+
+
+def test_explicit_exit_after_live_admission_stops_new_goal_dispatch() -> None:
+    """A signal arriving during either async lookup must not be lost before launch."""
+    host = ROOT / "windows/desktop/src/PicotooPet.Desktop/Services/P0MediaWorkerHost.cs"
+    source = host.read_text(encoding="utf-8")
+    start = source.index("foreach (var goal in goals)")
+    allow = source.index("P0ThreeShotAcceptanceGate.AllowsJobAsync(", start)
+    execute = source.index("await executor.RunAsync(jobId", allow)
+    gated = source[allow:execute]
+    guard = re.search(
+        r"if\s*\(stopSignal\.WaitOne\(0\)\)\s*\{\s*explicitStop\s*=\s*true;\s*break;\s*\}",
+        gated,
+    )
+    assert guard is not None
+    assert "await " not in gated[guard.end():]
