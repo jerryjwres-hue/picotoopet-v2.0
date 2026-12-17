@@ -19,6 +19,14 @@ _ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$"
 _FINGERPRINT_PATTERN = r"^[0-9a-f]{64}$"
 
 
+class ReusableSourceContext(BaseModel):
+    """Explicitly reusable rights for the waiting workflow's exact input asset bytes."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    project_id: str = Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+    waiting_assets_digest: str = Field(pattern=_FINGERPRINT_PATTERN)
+
+
 class ReferenceSourceGrant(BaseModel):
     """Owner-provisioned rights evidence; a generated file alone is not a grant."""
 
@@ -26,6 +34,7 @@ class ReferenceSourceGrant(BaseModel):
     source_reference: Literal["USER_SUPPLIED", "LICENSED"]
     source_digest: str = Field(pattern=_FINGERPRINT_PATTERN)
     rights_scope: Literal["wan22.i2v.production.v1"]
+    reusable_source_context: ReusableSourceContext | None = None
 
 
 class OwnerCredentialConfig(BaseModel):

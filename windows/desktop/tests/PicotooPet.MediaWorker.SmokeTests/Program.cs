@@ -17,6 +17,7 @@ if (args.Contains("--keyframe-research-only", StringComparer.Ordinal))
     await PicotooPet.MediaWorker.SmokeTests.KeyframeResearchEntryTests.RunAsync();
     await PicotooPet.MediaWorker.SmokeTests.KeyframePromptCrlfTests.RunAsync();
     await PicotooPet.MediaWorker.SmokeTests.KeyframeResearchGateTests.RunAsync();
+    await PicotooPet.MediaWorker.SmokeTests.DelegatedWanReferenceStagingTests.RunAsync();
     return;
 }
 
@@ -93,6 +94,7 @@ PicotooPet.MediaWorker.SmokeTests.ReferenceV11BindingTests.Run();
 await PicotooPet.MediaWorker.SmokeTests.DurableReferenceSnapshotTests.RunAsync();
 await PicotooPet.MediaWorker.SmokeTests.I2VExecutorSnapshotTests.RunAsync();
 await PicotooPet.MediaWorker.SmokeTests.ShippingReferenceProofTests.RunAsync();
+await PicotooPet.MediaWorker.SmokeTests.DelegatedWanReferenceStagingTests.RunAsync();
 await PicotooPet.MediaWorker.SmokeTests.WorkerSignerTests.RunAsync();
 await PicotooPet.MediaWorker.SmokeTests.WorkerChallengePreflightTests.RunAsync();
 await PicotooPet.MediaWorker.SmokeTests.LegacyContractTests.RunAsync();

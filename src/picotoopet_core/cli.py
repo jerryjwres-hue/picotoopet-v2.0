@@ -91,7 +91,7 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("serve", help="启动 REST、WebSocket 和 OpenAPI 服务")
     delegate = commands.add_parser("production-delegate", help="本地受权代理调用既有生产接口")
-    delegate.add_argument("action", choices=("approve-keyframes", "prepare-wan"))
+    delegate.add_argument("action", choices=("approve-keyframes", "prepare-wan", "prepare-wan-staged"))
     delegate.add_argument("--credential-id", required=True)
     delegate.add_argument("--request-file", required=True)
     delegate.add_argument("--job-id")
@@ -517,6 +517,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = _parser().parse_args(argv)
     if arguments.command == "production-delegate":
         from picotoopet_core.production.local_delegate import (
+            StagedWanDenied,
             invoke_local_delegate,
             read_local_delegate_request,
         )
@@ -528,6 +529,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 load_settings(), arguments.credential_id, arguments.action,
                 read_local_delegate_request(arguments.request_file), job_id=arguments.job_id,
             )
+        except StagedWanDenied as error:
+            print(json.dumps({"status": "BLOCKED", "code": error.code}))
+            return 5
         except (OSError, ValueError):
             print(json.dumps({"status": "BLOCKED", "code": "LOCAL_DELEGATE_FAILED"}))
             return 5

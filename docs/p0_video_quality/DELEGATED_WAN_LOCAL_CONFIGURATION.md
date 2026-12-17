@@ -24,3 +24,34 @@ Actual installation, grant provisioning, valid source evidence, configuration, r
 For a first-shot Wan v1.1 reservation with an expired lease, no prompt ID and an exact single Submitting marker, the same installed EXE offers `--p0-reconcile-rejected-wan JOB_ID PLAN_DIGEST ORIGINAL_COMFY_LOG_PATH`. This is a deliberate authorized local operator maintenance action, not Owner approval or an automatic reset. Stop the Worker normally, use the existing disable command and retain armed HOLD; use the correct Comfy instance. The action correlates the last exact original Worker log observation/HTTP 400 with the original renderer's complete validation-rejection block for the exact staged input, verifies the frozen graph, current Core standing admission, local paired identity, live /view bytes, idle queue, no matching prompt or first-shot output, and records the evidence digest and type in the same durable journal before restoring Prepared. It does not assert that an old HTTP response body was captured. The normal signed claim must still verify the exact prior reservation. Missing or contradictory evidence, unknown POST, second rejection, revoked grant, or another pending intent stays blocked. No manual journal edit, no test POST, no Core changes. Do not substitute a generated log or mere empty queue/history. Keep original evidence files.
 
 New production verifies the exact staged input bytes via the running renderer before claim and each POST. A directly observed structured all-output validation rejection is classified separately from an unknown response. A single first-shot rejection can preserve its receipt digest and resume the same reserved attempt under the existing signed recovery path; repeated or later-shot rejection is not automatically retried. The existing lease, authorization, plan, graph and GPU exclusion still apply.
+
+## Headless handoff after a full B research round
+
+Enrolled local production delegates can use `production-delegate prepare-wan-staged`
+with the same `--credential-id` and `--request-file` options. Run the installed
+Windows EXE's `--p0-stage-delegated-wan-references RESEARCH_JOB_ID BUNDLE_SHA256 PLAN_DIGEST`
+on the paired host and hand its JSON result to the Mac-local delegate. Its input is the Windows
+staging receipt `delegated_wan_staged.v1`: exact research job, frozen bundle, creative
+package ID and digest, and three content-addressed PNG snapshots. The receipt contains
+no approval, asserted rights, credential, operator decision, or renderer permit.
+It is insufficient by itself. Mac Core independently matches each exact SHA-256 to the
+sealed research and the single settled attempt after signed admission. It also checks
+size and image metadata when the Core receipt records them. Staging and the existing
+Worker must rehash the actual Windows bytes before a renderer claim or POST.
+
+This route uses only an existing Owner-managed reference-source grant with an explicit
+`reusable_source_context` matching the verified project ID and frozen character/scene/style asset-set digest. The asset-set digest
+is SHA-256 of canonical sorted-key compact UTF-8 JSON for the three role-to-SHA-256
+bindings. It is not the Goal-specific digest, so a truly reusable grant covers
+a different Goal in the same project from the same authorized subject and exact inputs.
+A reusable entry must cover the actual evidence and permitted authoring scope. A legacy
+one-preview source digest, unknown provenance, missing scope, ambiguous scope or
+revoked grant cannot authorize the staged route. The recorded reusable scope is checked
+again at admission and execution. Credentials remain per agent and local; another
+agent never takes over a frozen approval or creates a duplicate batch.
+
+The result records the same scoped approval and ready plan as the existing delegate
+workflow, not a GPU submission. Once a machine is explicitly in its authorized standing
+mode, the existing paired Worker proceeds without a UI approval per round. This does
+not change HOLD, enroll a delegate, start first-frame research, release the machine,
+or assert visual acceptance. Keep real operator stop/revocation behavior intact.

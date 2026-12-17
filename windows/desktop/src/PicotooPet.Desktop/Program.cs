@@ -27,6 +27,9 @@ internal static class Program
         {
             return Services.DelegatedWanConfigurationCommand.RunAsync(args).GetAwaiter().GetResult();
         }
+        // Explicit CPU staging for settled B evidence; never launch WPF or a media worker.
+        if (args.Length > 0 && args[0] == Services.ProductionReference.DelegatedWanReferenceStaging.Mode)
+            return Services.ProductionReference.DelegatedWanReferenceStaging.RunAsync(args).GetAwaiter().GetResult();
         if (MockProviderChild.TryRun(
                 args,
                 Console.Out,

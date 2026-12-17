@@ -44,13 +44,14 @@ def local_context(monkeypatch, tmp_path):
     return settings, grant, calls
 
 
-def test_prepare_uses_fixed_loopback_and_redacts_response(local_context):
+@pytest.mark.parametrize("action", ["prepare-wan", "prepare-wan-staged"])
+def test_prepare_uses_fixed_loopback_and_redacts_response(local_context, action):
     settings, _, calls = local_context
-    result = local.invoke_local_delegate(settings, 'agent-fixture', 'prepare-wan', {'fixture': True})
+    result = local.invoke_local_delegate(settings, 'agent-fixture', action, {'fixture': True})
     assert result == {'approval_id': BATCH, 'approval_status': 'Approved',
                       'production_job_id': JOB, 'production_status': 'Ready', 'plan_digest': '1'*64}
     assert len(calls) == 1
-    assert str(calls[0].url) == 'http://127.0.0.1:8766/api/v1/production/references/batches/delegated/prepare-wan'
+    assert str(calls[0].url) == f'http://127.0.0.1:8766/api/v1/production/references/batches/delegated/{action}'
     assert calls[0].headers['Authorization'] == 'Bearer ' + TOKEN
     assert TOKEN not in str(result)
 
@@ -130,3 +131,26 @@ def test_bounded_request_file(tmp_path):
     path.write_text('[]')
     with pytest.raises(ValueError, match='LOCAL_DELEGATE_REQUEST_INVALID'):
         local.read_local_delegate_request(str(path))
+
+
+
+@pytest.mark.parametrize("code, expected", [
+    ("DELEGATED_REFERENCE_OUTPUT_MISMATCH", "DELEGATED_REFERENCE_OUTPUT_MISMATCH"),
+    ("unexpected: " + TOKEN, "LOCAL_DELEGATE_HTTP_409"),
+])
+def test_staged_failure_exposes_only_fixed_codes(local_context, monkeypatch, code, expected):
+    settings, _, calls = local_context
+
+    def client(**kwargs):
+        def reply(request):
+            calls.append(request)
+            return httpx.Response(409, json={"error": {"code": code, "message": TOKEN}})
+
+        return CLIENT(transport=httpx.MockTransport(reply), **kwargs)
+
+    monkeypatch.setattr(local.httpx, "Client", client)
+    with pytest.raises(ValueError) as error:
+        local.invoke_local_delegate(settings, "agent-fixture", "prepare-wan-staged", {})
+    assert str(error.value) == expected
+    assert TOKEN not in str(error.value)
+    assert len(calls) == 1

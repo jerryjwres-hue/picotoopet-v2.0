@@ -6,38 +6,80 @@ import os
 from datetime import UTC, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from picotoopet_core.approvals.service import ApprovalService
 from picotoopet_core.config.owner_registry import load_owner_review_registry
 from picotoopet_core.creative.execution import load_trusted_pet_creative_binding
 from picotoopet_core.production.models import ProductionJobRecord
 from picotoopet_core.production.reference_registration import (
-    DelegatedReferenceBatchRequestV1, ReferenceBatchReceiptV1, ReferenceRegistrationService, _digest,
+    DelegatedReferenceBatchRequestV1,
+    ReferenceBatchReceiptV1,
+    ReferenceCandidateV1,
+    ReferenceRegistrationService,
+    _digest,
 )
 from picotoopet_core.production.versioned_plan import ProductionJobCreateV11Request
-from picotoopet_core.security.owner_principal import OwnerPrincipal, OwnerReviewRegistry
+from picotoopet_core.security.owner_principal import (
+    OwnerPrincipal,
+    OwnerReviewRegistry,
+    ReusableSourceContext,
+)
 
 _PERMISSION = "production.reference.batch"
 _WAN = "wan22.i2v.production.v1"
 
 
+def _reference_sources(registry: OwnerReviewRegistry, actor: str, subject: str,
+                       context: ReusableSourceContext | None) -> set[tuple[str, str, str]]:
+    for grant in registry.credentials:
+        identity = f"production-delegate:{grant.credential_id}:{grant.registry_revision}:{grant.actor_id}"
+        if (identity != actor or not grant.enabled or subject not in grant.subject_keys
+                or _PERMISSION not in grant.permissions
+                or (grant.expires_at is not None and grant.expires_at <= datetime.now(UTC))):
+            continue
+        return {(x.source_reference, x.source_digest, x.rights_scope)
+                for x in grant.reference_source_grants if x.reusable_source_context == context}
+    return set()
+
+
 def require_reference_grant(registry: OwnerReviewRegistry, actor: str, subject: str,
-                            purpose: str, references: list[dict]) -> None:
-    """Exact rights evidence and engine scope, not inference from a local PNG."""
-    if purpose == _WAN and references and all(isinstance(x, dict) for x in references):
-        for grant in registry.credentials:
-            identity = f"production-delegate:{grant.credential_id}:{grant.registry_revision}:{grant.actor_id}"
-            if (identity != actor or not grant.enabled or subject not in grant.subject_keys
-                    or _PERMISSION not in grant.permissions
-                    or (grant.expires_at is not None and grant.expires_at <= datetime.now(UTC))):
-                continue
-            allowed = {(x.source_reference, x.source_digest, x.rights_scope)
-                       for x in grant.reference_source_grants}
-            if all((x.get("source_reference"), x.get("source_digest"),
-                    x.get("rights_scope", purpose)) in allowed for x in references):
-                return
+                            purpose: str, references: list[dict], *,
+                            context: ReusableSourceContext | None = None) -> None:
+    """Exact evidence (and reusable scope, when present), never inference from a PNG."""
+    allowed = _reference_sources(registry, actor, subject, context)
+    if context is not None and len(allowed) != 1:
+        raise ValueError("DELEGATED_REFERENCE_GRANT_INACTIVE")
+    if (purpose == _WAN and references and all(isinstance(x, dict) and
+            (x.get("source_reference"), x.get("source_digest"),
+             x.get("rights_scope", purpose)) in allowed for x in references)):
+        return
     raise ValueError("DELEGATED_REFERENCE_GRANT_INACTIVE")
+
+
+def _actor(principal: OwnerPrincipal) -> str:
+    return f"production-delegate:{principal.credential_id}:{principal.registry_revision}:{principal.actor_id}"
+
+
+def _reusable_context(frozen_source, project_id: str) -> ReusableSourceContext:
+    if set(frozen_source.assets) != {"character", "scene", "style"}:
+        raise ValueError("DELEGATED_WAN_STANDING_SOURCE_UNAVAILABLE")
+    # The trusted round verifier pins actual assets and roles. A Goal-specific
+    # manifest digest would make even an explicit reusable grant single-Goal.
+    return ReusableSourceContext(project_id=project_id, waiting_assets_digest=_digest({
+        role: asset.sha256 for role, asset in frozen_source.assets.items()
+    }))
+
+
+def _bound_context(services, package, frozen_source) -> ReusableSourceContext:
+    scope = services.production._dynamic_scope(package)
+    project_id = scope.get("project_id") if isinstance(scope, dict) else None
+    if not isinstance(project_id, str) or not project_id:
+        raise ValueError("DELEGATED_WAN_STANDING_SOURCE_UNAVAILABLE")
+    try:
+        return _reusable_context(frozen_source, project_id)
+    except ValidationError as error:
+        raise ValueError("DELEGATED_WAN_STANDING_SOURCE_UNAVAILABLE") from error
 
 
 def _registry():
@@ -48,20 +90,24 @@ def _registry():
 def verify_delegated_reference_scope(row, scope: dict) -> None:
     """Keep every existing plan/claim/pre-POST reference verification revocable."""
     meta = scope.get("delegated_production")
-    if (not isinstance(meta, dict) or set(meta) != {"actor", "subject", "research_job_id"}
+    fields = {"actor", "subject", "research_job_id"}
+    if (not isinstance(meta, dict) or set(meta) not in (fields, fields | {"reusable_source_context"})
             or row["requested_by"] != meta["actor"] or row["resolved_by"] != meta["actor"]):
         raise ValueError("DELEGATED_REFERENCE_DECISION_INVALID")
+    context = (ReusableSourceContext.model_validate(meta["reusable_source_context"])
+               if "reusable_source_context" in meta else None)
     require_reference_grant(_registry(), meta["actor"], meta["subject"],
-                            scope["rights_scope"], scope["references"])
+                            scope["rights_scope"], scope["references"], context=context)
 
 
 def register_delegated_references(services, request: DelegatedReferenceBatchRequestV1,
-                                  principal: OwnerPrincipal):
+                                  principal: OwnerPrincipal, *,
+                                  context: ReusableSourceContext | None = None):
     """Reuse the reference registration transaction and finished signed research facts."""
     from .keyframe_research import KeyframeResearchService
     from .waiting_keyframe_draft import verify_waiting_draft_round
 
-    actor = f"production-delegate:{principal.credential_id}:{principal.registry_revision}:{principal.actor_id}"
+    actor = _actor(principal)
     service = KeyframeResearchService(services.database, services.approvals, services)
     registration = ReferenceRegistrationService(services.database, services.approvals, services.creative_store)
 
@@ -85,6 +131,8 @@ def register_delegated_references(services, request: DelegatedReferenceBatchRequ
         if (owner.goal_id != request.goal_id or owner.commitment_id != binding.source.commitment_id
                 or owner.subject_key not in principal.subject_keys or _PERMISSION not in principal.permissions):
             raise ValueError("DELEGATED_REFERENCE_SUBJECT_FORBIDDEN")
+        if context is not None and _bound_context(services, package, binding.source) != context:
+            raise ValueError("DELEGATED_WAN_STANDING_SOURCE_UNAVAILABLE")
         selected = {ref.shot_id: ref for ref in request.selected_references}
         if (set(selected) != {task["shot_id"] for task in tasks}
                 or len({ref.sha256 for ref in selected.values()}) != 3):
@@ -97,9 +145,27 @@ def register_delegated_references(services, request: DelegatedReferenceBatchRequ
                     or not task["comfy_prompt_id"] or attempt["status"] != "Succeeded"
                     or attempt["comfy_prompt_id"] != task["comfy_prompt_id"]):
                 raise ValueError("DELEGATED_REFERENCE_OUTPUT_MISMATCH")
+            if context is not None:
+                # Ordinary signed finish records the exact SHA, while recovered
+                # records may also contain canonical PNG metadata. Check every
+                # available fact; Windows re-verifies the actual input before
+                # claim and POST even when the normal finish left fields null.
+                metadata = {
+                    "output_bytes": selected[task["shot_id"]].bytes,
+                    "output_mime_type": "image/png",
+                    "output_width": 864,
+                    "output_height": 1536,
+                }
+                if any(task[key] is not None and task[key] != expected
+                       for key, expected in metadata.items()):
+                    raise ValueError("DELEGATED_WAN_STAGED_OUTPUT_MISMATCH")
         require_reference_grant(_registry(), actor, owner.subject_key, _WAN,
-                                [ref.model_dump(mode="json") for ref in selected.values()])
-        return {"actor": actor, "subject": owner.subject_key, "research_job_id": request.research_job_id}
+                                [ref.model_dump(mode="json") for ref in selected.values()],
+                                context=context)
+        scope = {"actor": actor, "subject": owner.subject_key, "research_job_id": request.research_job_id}
+        if context is not None:
+            scope["reusable_source_context"] = context.model_dump(mode="json")
+        return scope
 
     # 03. Stable key for the exact set: reordering or restarting cannot mint another batch.
     payload = request.model_dump(mode="json", exclude={"selected_references"})
@@ -135,13 +201,14 @@ class DelegatedWanPreparationV1(BaseModel):
 
 
 def prepare_delegated_wan(services, request: DelegatedReferenceBatchRequestV1,
-                          principal: OwnerPrincipal) -> DelegatedWanPreparationV1:
+                          principal: OwnerPrincipal, *,
+                          context: ReusableSourceContext | None = None) -> DelegatedWanPreparationV1:
     """One local agent action from settled candidates to a durable Wan plan."""
     # 01. Serialize the existing CPU operations under the existing Core RLock.
     #     Each durable stage keeps its original transaction; no nested BEGIN.
     #     A restart after registration reuses that batch instead of granting again.
     with services.database._lock:
-        receipt = register_delegated_references(services, request, principal)
+        receipt = register_delegated_references(services, request, principal, context=context)
         if receipt.status != "Approved":
             raise ValueError("DELEGATED_REFERENCE_NOT_APPROVED")
         # 02. Derive the only permitted plan key server-side. No caller-supplied
@@ -155,6 +222,69 @@ def prepare_delegated_wan(services, request: DelegatedReferenceBatchRequestV1,
         if job.plan_digest is None:
             raise ValueError("DELEGATED_WAN_PLAN_NOT_FROZEN")
         return DelegatedWanPreparationV1(reference_batch=receipt, production_job=job)
+
+
+class StagedWanSnapshotV1(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    shot_id: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,80}$")
+    input_relative_path: str = Field(min_length=1, max_length=300)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    bytes: int = Field(gt=0, le=32 * 1024 * 1024)
+
+
+class StagedWanRoundV1(BaseModel):
+    """Byte observations only. No caller-supplied rights, authority or renderer action."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    schema_version: Literal["delegated_wan_staged.v1"]
+    research_job_id: str = Field(min_length=1, max_length=128)
+    creative_package_id: str = Field(min_length=1, max_length=128)
+    creative_package_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    bundle_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    snapshots: list[StagedWanSnapshotV1] = Field(min_length=3, max_length=3)
+
+
+def prepare_staged_wan(services, staged: StagedWanRoundV1,
+                       principal: OwnerPrincipal) -> DelegatedWanPreparationV1:
+    """Derive authority solely from verified Core facts and one explicit reusable grant."""
+    from .keyframe_research import KeyframeResearchService
+
+    research = KeyframeResearchService(services.database, services.approvals, services)
+    with services.database._lock:
+        with services.database.transaction() as connection:
+            _, _, frozen, _, _ = research._load(connection, staged.research_job_id, approved=False)
+            binding = frozen.waiting_draft
+            if (binding is None or binding.source.selection is not None
+                    or binding.source.creative_package_id != staged.creative_package_id
+                    or binding.source.creative_package_sha256 != staged.creative_package_digest
+                    or frozen.package_sha256 != staged.bundle_sha256):
+                raise ValueError("DELEGATED_WAN_STAGED_ROUND_MISMATCH")
+            package = services.creative_repository.get_package(staged.creative_package_id)
+            job = services.creative_repository.get_job(package.creative_job_id)
+            owner = load_trusted_pet_creative_binding(services.database, job)
+            if (owner.goal_id != binding.source.goal_id
+                    or owner.commitment_id != binding.source.commitment_id
+                    or owner.subject_key not in principal.subject_keys or _PERMISSION not in principal.permissions):
+                raise ValueError("DELEGATED_REFERENCE_SUBJECT_FORBIDDEN")
+            context = _bound_context(services, package, binding.source)
+            evidence = _reference_sources(_registry(), _actor(principal), owner.subject_key, context)
+            if len(evidence) != 1:
+                raise ValueError("DELEGATED_WAN_STANDING_SOURCE_UNAVAILABLE")
+            (kind, digest, scope), = evidence
+        # The original transaction revalidates settled attempts, exact bytes,
+        # context and live authority before it can write a reference approval.
+        try:
+            selected = [ReferenceCandidateV1(
+                **snap.model_dump(), source_reference=kind, source_digest=digest, rights_scope=scope,
+            ) for snap in staged.snapshots]
+            request = DelegatedReferenceBatchRequestV1(
+                goal_id=binding.source.goal_id, creative_package_id=staged.creative_package_id,
+                creative_package_digest=staged.creative_package_digest,
+                research_job_id=staged.research_job_id, selected_references=selected,
+            )
+        except ValidationError as error:
+            raise ValueError("DELEGATED_WAN_STAGED_OUTPUT_MISMATCH") from error
+        return prepare_delegated_wan(services, request, principal, context=context)
 
 
 class DelegatedWanAdmissionV1(BaseModel):
