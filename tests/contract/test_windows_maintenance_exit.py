@@ -9,7 +9,7 @@ APP = BASE / "src/PicotooPet.Desktop"
 
 class MaintenanceExit(unittest.TestCase):
     def test_single_headless_dispatch_precedes_broker_and_wpf(self):
-        src = (APP / "Program.cs").read_text()
+        src = (APP / "Program.cs").read_text(encoding="utf-8")
         self.assertIn("MaintenanceExitCommand.Mode", src)
         self.assertLess(src.index("MaintenanceExitCommand.Mode"), src.index("MockProviderChild"))
 
@@ -29,7 +29,7 @@ class MaintenanceExit(unittest.TestCase):
         self.assertIn("[string]$previousCurrent.version -ne $versionId", src)
 
     def test_explicit_stop_rechecked_before_both_existing_recovery_dispatches(self):
-        src = (APP / "Services/P0MediaWorkerHost.cs").read_text()
+        src = (APP / "Services/P0MediaWorkerHost.cs").read_text(encoding="utf-8")
         for dispatch in ("await LtxProductionExecutor.RecoverAsync", "_ = await executor.RunAsync(resumeJobId"):
             prefix = src.split(dispatch, 1)[0]
             self.assertTrue(prefix.rstrip().endswith("if (stopSignal.WaitOne(0)) break;"))
@@ -37,7 +37,7 @@ class MaintenanceExit(unittest.TestCase):
     def test_security_boundary_no_network_or_arbitrary_command_execution(self):
         path = APP / "Services/MaintenanceExitCommand.cs"
         self.assertTrue(path.exists(), "missing app-owned local IPC")
-        src = path.read_text()
+        src = path.read_text(encoding="utf-8")
         for required in (
             "WellKnownSidType.NetworkSid",
             "GetNamedPipeClientSessionId",

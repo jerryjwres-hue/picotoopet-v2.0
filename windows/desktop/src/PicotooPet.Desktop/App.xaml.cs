@@ -126,21 +126,21 @@ public partial class App : WpfApplication, IDisposable
                 budget.ThrowIfCancellationRequested();
                 if (!MaintenanceExitPolicy.EnabledFor(Environment.ProcessPath))
                 {
-                    reply(MaintenanceExitCommand.Result.Disabled);
+                    reply(MaintenanceExitCommand.ExitReply.Disabled);
                     return;
                 }
                 if (_runtimeDisposing || _initialization?.IsCompletedSuccessfully != true ||
                     _shellWindow is not { } shell || !shell.IsSafeForMaintenanceExit() ||
                     !P0MediaWorkerHost.TryPinExplicitStop(out var stopHandle))
                 {
-                    reply(MaintenanceExitCommand.Result.Busy);
+                    reply(MaintenanceExitCommand.ExitReply.Busy);
                     return;
                 }
                 using (stopHandle)
                 {
                     // Single dispatcher turn: no edit/modal can interleave the guard and exit.
                     budget.ThrowIfCancellationRequested();
-                    reply(MaintenanceExitCommand.Result.Accepted);
+                    reply(MaintenanceExitCommand.ExitReply.Accepted);
                     _maintenanceDelivery = delivery;
                     shell.IsEnabled = false;
                     shell.RequestExplicitExit();

@@ -16,12 +16,12 @@ internal static class MaintenanceExitCommand
     internal const string Mode = "--maintenance-exit";
     private const byte Request = 1;
     private const byte DeliveryReceipt = 0xA5;
-    internal enum Result : byte { Accepted = 0, Busy = 2, Disabled = 3, Unavailable = 4, Invalid = 5 }
+    internal enum ExitReply : byte { Accepted = 0, Busy = 2, Disabled = 3, Unavailable = 4, Invalid = 5 }
     private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(3);
 
     internal static async Task<int> RunAsync(string[] args)
     {
-        Result result = Result.Invalid;
+        ExitReply result = ExitReply.Invalid;
         if (args.Length == 1 && string.Equals(args[0], Mode, StringComparison.Ordinal))
         {
             try
@@ -46,12 +46,12 @@ internal static class MaintenanceExitCommand
                 var answer = new byte[1];
                 await pipe.ReadExactlyAsync(answer, budget.Token).ConfigureAwait(false);
                 await pipe.WriteAsync(new byte[] { DeliveryReceipt }, budget.Token).ConfigureAwait(false);
-                result = pipe.IsMessageComplete && Enum.IsDefined((Result)answer[0])
-                    ? (Result)answer[0] : Result.Unavailable;
+                result = pipe.IsMessageComplete && Enum.IsDefined((ExitReply)answer[0])
+                    ? (ExitReply)answer[0] : ExitReply.Unavailable;
             }
             catch (Exception e) when (e is IOException or OperationCanceledException
                 or UnauthorizedAccessException or InvalidOperationException or System.Security.SecurityException)
-            { result = Result.Unavailable; }
+            { result = ExitReply.Unavailable; }
         }
         Console.Out.WriteLine("PICOTOOPET_MAINTENANCE_EXIT=" + result.ToString().ToUpperInvariant());
         return (int)result;
@@ -62,7 +62,7 @@ internal static class MaintenanceExitCommand
             + "." + session.ToString(CultureInfo.InvariantCulture);
 
     internal static async Task ListenAsync(
-        Func<Action<Result>, Task, CancellationToken, Task> onRequest, CancellationToken stop)
+        Func<Action<ExitReply>, Task, CancellationToken, Task> onRequest, CancellationToken stop)
     {
         using var user = WindowsIdentity.GetCurrent();
         using var process = Process.GetCurrentProcess();
@@ -93,7 +93,7 @@ internal static class MaintenanceExitCommand
                 try
                 {
                     if (verb[0] != Request || !pipe.IsMessageComplete)
-                        pipe.WriteByte((byte)Result.Invalid);
+                        pipe.WriteByte((byte)ExitReply.Invalid);
                     else
                         await onRequest(r => pipe.WriteByte((byte)r), delivered.Task, budget.Token)
                             .ConfigureAwait(false);
