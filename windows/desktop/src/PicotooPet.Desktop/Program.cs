@@ -10,6 +10,9 @@ internal static class Program
     public static int Main(string[] args)
     {
         ArgumentNullException.ThrowIfNull(args);
+        if (args.Length > 0 && args[0] == Services.MaintenanceExitCommand.Mode)
+            return Services.MaintenanceExitCommand.RunAsync(args).GetAwaiter().GetResult();
+
         // Explicit local key lifecycle only. This never enrolls Core or releases GPU HOLD.
         if (args.Length == 1 && args[0] == "--p0-worker-key-init")
         {

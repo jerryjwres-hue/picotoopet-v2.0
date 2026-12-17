@@ -35,6 +35,11 @@ public static class P0MediaWorkerHost
     }
     private const string ExplicitStopEventName = @"Local\PicotooPetV2.P0MediaWorker.ExplicitExit";
 
+    // Pin the worker's already-created stop endpoint through GUI dispatch. Never create an
+    // early signal that is lost before the worker registers, and never signal a wrong PID.
+    internal static bool TryPinExplicitStop(out EventWaitHandle? handle) =>
+        EventWaitHandle.TryOpenExisting(ExplicitStopEventName, out handle);
+
     /// <summary>Only explicit Exit stops background work; ordinary WPF close never signals.</summary>
     public static void RequestExplicitStop()
     {
@@ -128,6 +133,7 @@ public static class P0MediaWorkerHost
                                 {
                                     try
                                     {
+                                        if (stopSignal.WaitOne(0)) break;
                                         await LtxProductionExecutor.RecoverAsync(session, resumeJobId, journal,
                                             cancellationToken).ConfigureAwait(false);
                                         backoff.Remove(resumeJobId);
@@ -149,6 +155,7 @@ public static class P0MediaWorkerHost
                             {
                                 try
                                 {
+                                    if (stopSignal.WaitOne(0)) break;
                                     _ = await executor.RunAsync(resumeJobId, cancellationToken)
                                         .ConfigureAwait(false);
                                     backoff.Remove(resumeJobId);

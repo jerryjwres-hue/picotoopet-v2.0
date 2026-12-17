@@ -86,6 +86,7 @@ public partial class GoalCenterPanel : WpfUserControl
 
     private async void CreateGoal_Click(object sender, RoutedEventArgs e)
     {
+        using var maintenanceOperation = PicotooPet.Desktop.Services.MaintenanceUiOperation.Begin();
         if (DataContext is not OperatorHomePageViewModel viewModel)
         {
             return;
@@ -96,6 +97,7 @@ public partial class GoalCenterPanel : WpfUserControl
 
     private async void CopyPrompt_Click(object sender, RoutedEventArgs e)
     {
+        using var maintenanceOperation = PicotooPet.Desktop.Services.MaintenanceUiOperation.Begin();
         if (DataContext is not OperatorHomePageViewModel viewModel || !viewModel.HandoffReady)
         {
             return;
@@ -125,6 +127,7 @@ public partial class GoalCenterPanel : WpfUserControl
 
     private async void SaveHandoff_Click(object sender, RoutedEventArgs e)
     {
+        using var maintenanceOperation = PicotooPet.Desktop.Services.MaintenanceUiOperation.Begin();
         if (DataContext is not OperatorHomePageViewModel viewModel
             || viewModel.CurrentHandoff is not { HandoffReady: true } handoff)
         {
@@ -176,6 +179,7 @@ public partial class GoalCenterPanel : WpfUserControl
 
     private async void PasteGoalVideoReturn_Click(object sender, RoutedEventArgs e)
     {
+        using var maintenanceOperation = PicotooPet.Desktop.Services.MaintenanceUiOperation.Begin();
         if (DataContext is not OperatorHomePageViewModel viewModel
             || !viewModel.VideoContinuation.CanSubmit)
         {
@@ -212,6 +216,7 @@ public partial class GoalCenterPanel : WpfUserControl
 
     private async void OpenFinalVideo_Click(object sender, RoutedEventArgs e)
     {
+        using var maintenanceOperation = PicotooPet.Desktop.Services.MaintenanceUiOperation.Begin();
         if (DataContext is not OperatorHomePageViewModel viewModel
             || !viewModel.VideoContinuation.CanOpenFinalVideo)
         {
@@ -322,6 +327,7 @@ public partial class GoalCenterPanel : WpfUserControl
 
     private async void ReferenceBatchPreview_Click(object sender, RoutedEventArgs e)
     {
+        using var maintenanceOperation = PicotooPet.Desktop.Services.MaintenanceUiOperation.Begin();
         if (_openingReferences || DataContext is not OperatorHomePageViewModel viewModel) return;
         var context = viewModel.CurrentGoal?.GoalId + ":" + viewModel.VideoContinuation.Continuation?.CreativePackageDigest;
         if (_referencePreviewWindow is { IsVisible: true } && context == _referencePreviewContext)

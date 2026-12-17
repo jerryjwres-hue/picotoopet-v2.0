@@ -232,6 +232,16 @@ jobs:
           & windows/desktop/scripts/Test-Phase2WindowsRelease.ps1 `
             -ReleaseRoot windows/desktop/artifacts/release
 
+      - name: P0 exact installed package unattended exit (disposable runner only)
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369'
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          dotnet run --project windows/desktop/tests/PicotooPet.MaintenanceExit.PolicyTests -c Release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/ci/test_published_maintenance_exit.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
       - name: P0 launch actual published GUI and unique same-EXE Worker under HOLD
         if: github.ref_name == 'fix/keyframe-research-runtime-contention-20261204' || github.head_ref == 'fix/keyframe-research-runtime-contention-20261204' || github.ref_name == 'integration/p0-three-shot-gate-creative-candidate-v1' || github.ref_name == 'fix/p0-91-diagnostics-null-owner-crash-20261022' || ((github.ref_name == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle') || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028')) || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369')
         shell: pwsh
