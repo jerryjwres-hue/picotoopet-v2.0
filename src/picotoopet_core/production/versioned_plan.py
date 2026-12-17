@@ -153,6 +153,10 @@ class WorkerReferenceSnapshotWitnessV11(BaseModel):
     snapshot_relative_path: str = Field(min_length=1, max_length=300)
 
 
+_LEGACY_WAN_WITNESS_SCHEMA = "production.worker_witness.v1"
+SCOPED_WAN_WITNESS_SCHEMA = "production.scoped_wan.worker_witness.v1"
+
+
 class WorkerWitnessV11(BaseModel):
     """Canonical signature-covered proposed claim, NOT a production credential.
 
@@ -165,7 +169,9 @@ class WorkerWitnessV11(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: Literal["production.worker_witness.v1"] = "production.worker_witness.v1"
+    schema_version: Literal[
+        "production.worker_witness.v1", "production.scoped_wan.worker_witness.v1",
+    ] = _LEGACY_WAN_WITNESS_SCHEMA
     algorithm: Literal["ed25519"] = "ed25519"
     worker_key_id: str = Field(min_length=16, max_length=128, pattern=r"^[A-Za-z0-9_.-]+$")
     executor_id: str = Field(min_length=1, max_length=120, pattern=r"^[A-Za-z0-9_.-]+$")

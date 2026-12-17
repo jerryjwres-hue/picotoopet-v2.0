@@ -13,6 +13,13 @@ public sealed partial class ControlCenterSession
         return await client.GetDelegatedWanAdmissionAsync(productionJobId, cancellationToken).ConfigureAwait(false);
     }
 
+    internal async Task<ProductionDelegatedWanAdmissionRecord> GetScopedWanAdmissionAsync(
+        string productionJobId, CancellationToken cancellationToken)
+    {
+        await using var client = CreateProductionClient();
+        return await client.GetScopedWanAdmissionAsync(productionJobId, cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task<ProductionReferenceAuthorizationV11Record> GetReferenceAuthorizationV11Async(
         string productionJobId, string productionTaskId, CancellationToken cancellationToken)
     {

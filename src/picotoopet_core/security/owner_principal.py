@@ -10,9 +10,9 @@ import hashlib
 import hmac
 import re
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 _SUBJECT_PATTERN = r"^pet:[a-z0-9][a-z0-9-]{1,63}$"
 _ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$"
@@ -27,6 +27,31 @@ class ReusableSourceContext(BaseModel):
     waiting_assets_digest: str = Field(pattern=_FINGERPRINT_PATTERN)
 
 
+_Digest = Annotated[str, Field(pattern=_FINGERPRINT_PATTERN)]
+_RoundId = Annotated[str, Field(min_length=1, max_length=128)]
+_ShotId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]{1,80}$")]
+
+
+class OneTimeSourceContext(ReusableSourceContext):
+    """Protected Owner authority for the exact, immutable output of one B round."""
+
+    subject_key: str = Field(pattern=_SUBJECT_PATTERN)
+    goal_id: _RoundId
+    research_job_id: _RoundId
+    research_plan_digest: _Digest
+    research_scope_digest: _Digest
+    bundle_sha256: _Digest
+    creative_package_id: _RoundId
+    creative_package_digest: _Digest
+    snapshot_sha256_by_shot: dict[_ShotId, _Digest] = Field(min_length=3, max_length=3)
+
+    @model_validator(mode="after")
+    def _distinct_snapshots(self) -> OneTimeSourceContext:
+        if len(set(self.snapshot_sha256_by_shot.values())) != 3:
+            raise ValueError("OWNER_SINGLE_SOURCE_SNAPSHOTS_NOT_DISTINCT")
+        return self
+
+
 class ReferenceSourceGrant(BaseModel):
     """Owner-provisioned rights evidence; a generated file alone is not a grant."""
 
@@ -35,6 +60,16 @@ class ReferenceSourceGrant(BaseModel):
     source_digest: str = Field(pattern=_FINGERPRINT_PATTERN)
     rights_scope: Literal["wan22.i2v.production.v1"]
     reusable_source_context: ReusableSourceContext | None = None
+    one_time_source_context: OneTimeSourceContext | None = None
+    one_time_expires_at: AwareDatetime | None = None
+
+    @model_validator(mode="after")
+    def _unambiguous_source_scope(self) -> ReferenceSourceGrant:
+        if ((self.one_time_source_context is None) != (self.one_time_expires_at is None)
+                or (self.one_time_source_context is not None
+                    and self.reusable_source_context is not None)):
+            raise ValueError("OWNER_REFERENCE_SOURCE_SCOPE_AMBIGUOUS")
+        return self
 
 
 class OwnerCredentialConfig(BaseModel):

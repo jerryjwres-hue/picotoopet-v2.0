@@ -14,7 +14,7 @@ from functools import wraps
 from picotoopet_core.security.worker_pairing import PairedWorkerTrust, _verify_ed25519
 
 from .reference_assets import verify_persisted_reference_approval
-from .versioned_plan import ProductionPlanV11, WorkerWitnessV11
+from .versioned_plan import SCOPED_WAN_WITNESS_SCHEMA, ProductionPlanV11, WorkerWitnessV11
 
 
 def pilot_atomic(operation):
@@ -76,6 +76,24 @@ def audit_plan_locked(repository, production_job_id: str):
     return job, plan, tasks
 
 
+
+def require_witness_scope_locked(connection, plan: ProductionPlanV11, witness: WorkerWitnessV11):
+    """Signed intent from a scoped-capable Worker; legacy exact Allow cannot opt in."""
+    approval_ids = {task.reference_asset.approval_id
+                    for task in plan.tasks if task.reference_asset is not None}
+    single = set()
+    for approval_id in approval_ids:
+        row = connection.execute("SELECT scope_json FROM approvals WHERE approval_id=?",
+                                 (approval_id,)).fetchone()
+        if row is None:
+            raise ValueError("PRODUCTION_V11_WITNESS_SCOPE_MISMATCH")
+        scope = json.loads(row["scope_json"])
+        if "one_time_source_context" in scope.get("delegated_production", {}):
+            single.add(approval_id)
+    if ((witness.schema_version == SCOPED_WAN_WITNESS_SCHEMA) != bool(single)
+            or (single and (len(single) != 1 or single != approval_ids))):
+        raise ValueError("PRODUCTION_V11_WITNESS_SCOPE_MISMATCH")
+
 def require_b_key_locked(connection, key_id: str, executor_id: str):
     key = connection.execute("SELECT * FROM production_worker_keys WHERE key_id=?", (key_id,)).fetchone()
     if (key is None or key["executor_id"] != executor_id or key["revoked_at"] is not None
@@ -133,6 +151,7 @@ def require_prepared_recovery_locked(repository, job, plan, tasks, key_id: str, 
             or hashlib.sha256(old["admitted_witness_json"].encode()).hexdigest() != old["admitted_witness_sha256"]):
         raise ValueError("PRODUCTION_V11_PREPARED_RECOVERY_UNVERIFIED")
     prior = WorkerWitnessV11.model_validate_json(old["admitted_witness_json"])
+    require_witness_scope_locked(connection, plan, prior)
     if (prior.production_job_id != job.production_job_id or prior.plan_digest != job.plan_digest
             or prior.executor_id != executor_id or prior.worker_key_id != key_id
             or prior.journal_state not in {"NO_PRIOR_POST", "PREPARED_NO_POST"}
@@ -151,6 +170,7 @@ def admit_claim_locked(repository, production_job_id: str, executor_id: str,
                        witness: WorkerWitnessV11) -> str:
     connection = repository.database.connection
     job, plan, tasks = audit_plan_locked(repository, production_job_id)
+    require_witness_scope_locked(connection, plan, witness)
     if witness.production_job_id != production_job_id:
         raise ValueError("PRODUCTION_V11_WITNESS_JOB_MISMATCH")
     if witness.executor_id != executor_id:
@@ -228,6 +248,7 @@ def require_admitted_lease_locked(repository, production_job_id: str) -> None:
     if not payload or hashlib.sha256(payload.encode()).hexdigest() != row["admitted_witness_sha256"]:
         raise ValueError("PRODUCTION_V11_WORKER_ADAPTER_REQUIRED")
     witness = WorkerWitnessV11.model_validate_json(payload)
+    require_witness_scope_locked(connection, plan, witness)
     if (witness.production_job_id != production_job_id or witness.plan_digest != job.plan_digest
         or witness.executor_id != job.lease_executor_id or witness.worker_key_id != row["key_id"]
         or hashlib.sha256(witness.nonce.encode()).hexdigest() != row["nonce_digest"]):

@@ -55,3 +55,39 @@ workflow, not a GPU submission. Once a machine is explicitly in its authorized s
 mode, the existing paired Worker proceeds without a UI approval per round. This does
 not change HOLD, enroll a delegate, start first-frame research, release the machine,
 or assert visual acceptance. Keep real operator stop/revocation behavior intact.
+
+## An Owner-authorized single production
+
+Single-production authorization is distinct from standing permissions. An
+independent local Owner/operator may provision one expiring source entry in
+the existing protected registry (see owner_review_principal_v1.md). The entry
+must include genuine source-evidence type/digest and the specific Wan purpose,
+plus a one_time_source_context and aware one_time_expires_at. It cannot also
+contain reusable_source_context. No application or agent command issues this
+grant, turns a chat message into a credential, or transfers old preview rights.
+
+The exact context consists of subject_key, project_id, goal_id,
+research_job_id, research_plan_digest, research_scope_digest, bundle_sha256,
+creative_package_id, creative_package_digest, waiting_assets_digest (defined
+above), and snapshot_sha256_by_shot (three distinct exact digests keyed by
+their signed shot IDs). Do not disclose the registry, Keychain entries, or
+their fingerprints. Never ask a delegate to write its own Owner consent.
+
+The existing independently enrolled local delegate uses the verified Windows
+staged receipt with production-delegate prepare-wan-once --credential-id
+CREDENTIAL_ID --request-file STAGED_JSON on Mac. The same exact request
+replays the same approval and plan; a different request or a revoked approval
+cannot mint another batch for that Goal. Preparing never claims a Worker
+lease, changes HOLD, or calls a renderer.
+
+Only the separate scoped-wan-admission GET returns the scope kind
+single_production and the effective expiry. Legacy standing admission refuses
+these jobs. A compatible Windows Worker must use its separate exact-job
+local permit and sign the production.scoped_wan.worker_witness.v1 schema
+marker; Core rejects an ordinary signed legacy witness for a scoped job.
+Claim, lease renewal and per-attempt reservation preserve existing exact
+plan, device pairing and attempt checks, and recheck live Owner authority
+and the original settled research. Expiry or loss of rights stops new work;
+it does not recall an already submitted renderer prompt. Use the existing
+resource approval revoke operation for terminal cancellation; staging,
+approval and execution are deliberately separate.

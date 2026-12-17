@@ -7,17 +7,17 @@ using PicotooPet.Desktop.Services.ProductionReference;
 namespace PicotooPet.Desktop.Services;
 
 /// <summary>仅首次实机三镜头验收使用；配置不存在时沿用原无人值守调度。</summary>
-internal static class P0ThreeShotAcceptanceGate
+internal static partial class P0ThreeShotAcceptanceGate
 {
     internal static string DefaultPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "PicotooPetV2", "MediaWorker", "v1", "three-shot-acceptance.json");
 
     // ── 首次看到验收配置就写入持久 armed 标记；进程重启不解除门禁。 ──
-    private enum Mode { Unattended, Hold, Allow, AllowLtxBatch, DelegatedWan }
+    private enum Mode { Unattended, Hold, Allow, AllowLtxBatch, DelegatedWan, ScopedWan }
     private sealed record Entry(string JobId, string PlanDigest);
     private sealed record Snapshot(Mode Mode, string? JobId = null, string? PlanDigest = null,
-        Entry[]? Batch = null)
+        Entry[]? Batch = null, ScopedGrant? Scoped = null)
     {
         // 01. Bind order and exact digests so a gate edit between discovery
         //     and acquisition cannot substitute or reorder a renderer job.
@@ -39,7 +39,10 @@ internal static class P0ThreeShotAcceptanceGate
     internal static bool MaySelectWanJob(ProductionJobRecord job)
     {
         var gate = Read();
-        return (gate.Mode == Mode.Allow && gate.JobId == job.ProductionJobId)
+        return (gate.Mode == Mode.ScopedWan && gate.Scoped is { } scoped
+                && scoped.JobId == job.ProductionJobId && scoped.PlanDigest == job.PlanDigest
+                && scoped.ExpiresAt > DateTimeOffset.UtcNow)
+            || (gate.Mode == Mode.Allow && gate.JobId == job.ProductionJobId)
             || (gate.Mode == Mode.DelegatedWan
                 && job.IdempotencyKey.StartsWith("delegated-wan-v11-", StringComparison.Ordinal));
     }
@@ -161,6 +164,17 @@ internal static class P0ThreeShotAcceptanceGate
     {
         var gate = Read();
         if (gate.Mode == Mode.Unattended) return true;
+        if (gate.Mode == Mode.ScopedWan)
+        {
+            try
+            {
+                // Selection must obey the same durable approval pin as claim/POST.
+                using var permitted = await AcquireWanSubmissionPermitAsync(session, jobId,
+                    gate.Scoped!.PlanDigest, cancellationToken).ConfigureAwait(false);
+                return IsScopedWanPermit(permitted);
+            }
+            catch (ProductionWorkerException) { return false; }
+        }
         if (gate.Mode != Mode.DelegatedWan && (gate.Mode != Mode.Allow || gate.JobId != jobId)) return false;
 
         try
@@ -613,14 +627,18 @@ internal static class P0ThreeShotAcceptanceGate
     internal static Task<IDisposable> AcquireWanSubmissionPermitAsync(
         ControlCenterSession session, string jobId, string planDigest, CancellationToken ct) =>
         AcquireWanSubmissionPermitAtPathAsync(jobId, planDigest, DefaultPath,
-            token => session.GetDelegatedWanAdmissionAsync(jobId, token), ct);
+            token => session.GetDelegatedWanAdmissionAsync(jobId, token), ct,
+            token => session.GetScopedWanAdmissionAsync(jobId, token));
 
     internal static async Task<IDisposable> AcquireWanSubmissionPermitAtPathAsync(
         string jobId, string planDigest, string path,
         Func<CancellationToken, Task<ProductionDelegatedWanAdmissionRecord>> readAdmission,
-        CancellationToken ct)
+        CancellationToken ct,
+        Func<CancellationToken, Task<ProductionDelegatedWanAdmissionRecord>>? readScopedAdmission = null,
+        Func<DateTimeOffset>? utcNow = null)
     {
         FileStream? stream = null;
+        utcNow ??= static () => DateTimeOffset.UtcNow;
         try
         {
             stream = OpenGate(path);
@@ -628,6 +646,18 @@ internal static class P0ThreeShotAcceptanceGate
             var gate = Parse(stream);
             if (gate.Mode == Mode.Allow && gate.JobId == jobId && gate.PlanDigest == planDigest)
                 return stream;
+            if (gate.Mode == Mode.ScopedWan)
+            {
+                var scoped = gate.Scoped!;
+                if (readScopedAdmission is null || !scoped.MatchesJob(jobId, planDigest, utcNow())
+                    || !ScopedActivationMatches(path, scoped))
+                    throw new ProductionWorkerException("P0_THREE_SHOT_ACCEPTANCE_HELD");
+                var live = await readScopedAdmission(ct).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                if (ReadScopedGrant(live, jobId, planDigest, utcNow()) != scoped)
+                    throw new ProductionWorkerException("P0_THREE_SHOT_ACCEPTANCE_HELD");
+                return new ScopedPermit(stream, scoped.ExpiresAt);
+            }
             if (gate.Mode != Mode.DelegatedWan)
                 throw new ProductionWorkerException("P0_THREE_SHOT_ACCEPTANCE_HELD");
             var proof = await readAdmission(ct).ConfigureAwait(false);
@@ -651,6 +681,7 @@ internal static class P0ThreeShotAcceptanceGate
     private static bool MatchesStandingWanAdmission(ProductionDelegatedWanAdmissionRecord? proof,
         string jobId, string? expectedDigest) =>
         proof is not null && proof.SchemaVersion == "delegated_wan_admission.v1"
+        && proof.ScopeKind is null && proof.ExpiresAt is null
         && ValidJobId(jobId) && proof.ProductionJobId == jobId && ValidDigest(proof.PlanDigest)
         && (expectedDigest is null || proof.PlanDigest == expectedDigest)
         && ValidJobId(proof.ApprovalId) && ValidDigest(proof.ApprovalRequestDigest);
@@ -725,6 +756,20 @@ internal static class P0ThreeShotAcceptanceGate
         // ── 先持久化 armed，再读取 HOLD/ALLOW；写入失败不能降级无人值守。 ──
         if (MarkerExists(markerPath) == false)
         {
+            // Scoped permission is never implicitly armed by a read, including after deletion.
+            using (var candidate = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                try
+                {
+                    if (candidate.Length <= 512 && Parse(candidate).Mode == Mode.ScopedWan)
+                        throw new IOException("P0_ACCEPTANCE_MARKER_INVALID");
+                }
+                catch (JsonException)
+                {
+                    // Malformed legacy content still arms HOLD before parsing again.
+                    // Deleting the corrupt policy later must never restore unattended.
+                }
+            }
             using var marker = new FileStream(markerPath, FileMode.OpenOrCreate, FileAccess.Write,
                 FileShare.Read, bufferSize: 8, options: FileOptions.WriteThrough);
             if (marker.Length == 0)
@@ -792,6 +837,8 @@ internal static class P0ThreeShotAcceptanceGate
         // 02. Explicit standing policy, not a reinterpretation of the old HOLD.
         if (mode.GetString() == "delegated_wan" && count == 2)
             return new(Mode.DelegatedWan);
+        if (mode.GetString() == "scoped_wan")
+            return ParseScopedPolicy(root, count);
         if (mode.GetString() != "allow" || count != 4
             || !root.TryGetProperty("production_job_id", out var job)
             || !root.TryGetProperty("plan_digest", out var digest)

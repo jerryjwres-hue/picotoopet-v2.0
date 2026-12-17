@@ -12,7 +12,8 @@ from fastapi.responses import FileResponse
 
 from picotoopet_core.api.errors import ApiError
 from picotoopet_core.production.delegated_references import (
-    DelegatedWanAdmissionV1, read_delegated_wan_admission,
+    DelegatedWanAdmissionV1, ScopedWanAdmissionV1,
+    read_delegated_wan_admission, read_single_wan_admission,
 )
 from picotoopet_core.production.models import (
     ProductionClaimRecord,
@@ -126,6 +127,17 @@ def authorize_production_reference_v11(
 def delegated_wan_admission(production_job_id: str, request: Request, response: Response) -> DelegatedWanAdmissionV1:
     # 01. Paired devices read a fresh Core decision; device credentials cannot create it.
     result = execute_production(lambda: read_delegated_wan_admission(
+        request.app.state.services.production, production_job_id))
+    response.headers["Cache-Control"] = "no-store, private"
+    return result
+
+
+@router.get("/production/jobs/{production_job_id}/scoped-wan-admission",
+            response_model=ScopedWanAdmissionV1)
+def scoped_wan_admission(
+    production_job_id: str, request: Request, response: Response,
+) -> ScopedWanAdmissionV1:
+    result = execute_production(lambda: read_single_wan_admission(
         request.app.state.services.production, production_job_id))
     response.headers["Cache-Control"] = "no-store, private"
     return result

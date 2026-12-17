@@ -294,8 +294,9 @@ public sealed class ProductionExecutionService : IProductionJobExecutor, IAsyncD
             if (originalPlan.SchemaVersion == "1.1" && ShippingReferences is not null && claimPermit is null)
                 throw new ProductionWorkerException("P0_THREE_SHOT_ACCEPTANCE_HELD");
             await references.ReauthorizeAsync(cancellationToken).ConfigureAwait(false);
+            P0ThreeShotAcceptanceGate.RequireCurrentScopedPermit(claimPermit);
             claim = originalPlan.SchemaVersion == "1.1" && ShippingReferences is not null
-                ? await ShippingReferences.ClaimAsync(originalPlan, references.Snapshots, preparedGraphs, _journal, gpu, cancellationToken).ConfigureAwait(false)
+                ? await ShippingReferences.ClaimAsync(originalPlan, references.Snapshots, preparedGraphs, _journal, gpu, cancellationToken, claimPermit).ConfigureAwait(false)
                 : await _session.ClaimProductionJobAsync(productionJobId, _executorId, cancellationToken).ConfigureAwait(false);
         }
         catch (ApiException error) when (error.StatusCode == 409 && originalPlan.SchemaVersion != "1.1")
@@ -607,6 +608,7 @@ public sealed class ProductionExecutionService : IProductionJobExecutor, IAsyncD
                 throw new ProductionWorkerException("P0_THREE_SHOT_ACCEPTANCE_HELD");
             if (reference is not null) await reference.ReauthorizeAsync(cancellationToken).ConfigureAwait(false);
             if (claim.Plan.SchemaVersion == "1.1") await RecheckBeforePostAsync(state, expectedJournal: recoverPrepared ? state : null).ConfigureAwait(false);
+            P0ThreeShotAcceptanceGate.RequireCurrentScopedPermit(permit);
             // Write intent first. An uncertain reservation is safe to replay, an uncertain POST is not.
             _journal.Save(state);
             var reserved = await _session.MarkProductionAttemptAsync(claim.ProductionJobId, task.ProductionTaskId,
@@ -629,6 +631,9 @@ public sealed class ProductionExecutionService : IProductionJobExecutor, IAsyncD
                 if (_journal.Read(state.JobId, state.TaskId) != state
                     || _journal.Pending().Any(p => p.JobId != state.JobId || p.TaskId != state.TaskId))
                     throw new ProductionWorkerException("MEDIA_PENDING_RECONCILIATION");
+                // No awaited operation between the deadline check and network uncertainty.
+                // If authorization expired during the last Core/read checks, retain Prepared.
+                P0ThreeShotAcceptanceGate.RequireCurrentScopedPermit(permit);
                 state = state with { Phase = "Submitting" }; _journal.Save(state);
             }
             else
@@ -638,6 +643,9 @@ public sealed class ProductionExecutionService : IProductionJobExecutor, IAsyncD
             }
             try
             {
+                // A slow durable write can cross the boundary too. If this
+                // check denies, retain Submitting as a conservative barrier.
+                P0ThreeShotAcceptanceGate.RequireCurrentScopedPermit(permit);
                 promptId = await _comfy.SubmitPromptAsync(prompt, cancellationToken).ConfigureAwait(false);
             }
             catch (ComfyValidationRejectedException rejected) when (claim.Plan.SchemaVersion == "1.1"

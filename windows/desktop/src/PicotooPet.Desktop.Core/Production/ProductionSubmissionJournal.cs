@@ -148,7 +148,9 @@ public sealed class ProductionSubmissionJournal
         var file = FileFor(job, task);
         return File.Exists(file) ? ReadFile(file) : null;
     }
-    public IReadOnlyList<ProductionSubmission> Pending()
+    public IReadOnlyList<ProductionSubmission> Pending() => Pending(pruneSettled: true);
+
+    internal IReadOnlyList<ProductionSubmission> Pending(bool pruneSettled)
     {
         EnsureRoot();
         using var gate = Acquire("journal.lock");
@@ -157,9 +159,12 @@ public sealed class ProductionSubmissionJournal
             .Select(file => (File: file, Value: ReadFile(file))).ToArray();
         var pending = records.Where(r => r.Value.Phase != "Settled").Select(r => r.Value).ToArray();
         if (pending.Length > 1000) throw new ProductionWorkerException("MEDIA_JOURNAL_INVALID");
-        foreach (var old in records.Where(r => r.Value.Phase == "Settled")
-            .OrderByDescending(r => File.GetLastWriteTimeUtc(r.File)).ThenBy(r => r.File, StringComparer.Ordinal).Skip(128))
-            File.Delete(old.File);
+        if (pruneSettled)
+        {
+            foreach (var old in records.Where(r => r.Value.Phase == "Settled")
+                .OrderByDescending(r => File.GetLastWriteTimeUtc(r.File)).ThenBy(r => r.File, StringComparer.Ordinal).Skip(128))
+                File.Delete(old.File);
+        }
         return pending;
     }
     private ProductionSubmission ReadFile(string file)

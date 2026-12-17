@@ -625,3 +625,211 @@ def test_staged_http_is_loopback_only_and_never_accepts_caller_rights(batch_cont
     denied = local.post(url, json=body, headers=owner)
     assert "DELEGATED_WAN_STANDING_SOURCE_UNAVAILABLE" in denied.text
     assert db.scalar("SELECT COUNT(*) FROM approvals") == 1
+
+
+def test_one_time_wan_frozen_round_and_live_admission(batch_context, monkeypatch):
+    import hashlib
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from picotoopet_core.api.errors import install_error_handlers
+    from picotoopet_core.approvals.service import ApprovalError
+    from picotoopet_core.api.routes import production, reference_registration
+    from picotoopet_core.creative.models import CreativeJobStatus
+    from picotoopet_core.production import delegated_references as delegated
+    from picotoopet_core.production.models import (
+        ProductionHeartbeatRequest, ProductionTaskAttemptRequest,
+    )
+    from picotoopet_core.production.reference_registration import _digest
+    from picotoopet_core.production.repository import ProductionRepository
+    from picotoopet_core.production.service import ProductionService
+    from picotoopet_core.production.versioned_plan import WorkerWitnessV11
+    from picotoopet_core.security.owner_principal import owner_token_fingerprint
+
+    db, services, request, principal = batch_context
+    snapshots = [ref.model_dump(include={"shot_id", "input_relative_path", "sha256", "bytes"})
+                 for ref in request.selected_references]
+    staged = delegated.StagedWanRoundV1(
+        schema_version="delegated_wan_staged.v1",
+        research_job_id=request.research_job_id, bundle_sha256="e" * 64,
+        creative_package_id=request.creative_package_id,
+        creative_package_digest=request.creative_package_digest, snapshots=snapshots,
+    )
+    research = db.fetchone("SELECT plan_digest FROM production_jobs WHERE production_job_id=?",
+                           (request.research_job_id,))
+    scope = dict(
+        project_id="fixture-project", subject_key="pet:fixture", goal_id=request.goal_id,
+        research_job_id=request.research_job_id, research_plan_digest=research["plan_digest"],
+        bundle_sha256=staged.bundle_sha256, research_scope_digest="f" * 64,
+        creative_package_id=request.creative_package_id,
+        creative_package_digest=request.creative_package_digest,
+        waiting_assets_digest=_digest({
+            role: str(i) * 64 for i, role in enumerate(("character", "scene", "style"), 1)
+        }),
+        snapshot_sha256_by_shot={snap["shot_id"]: snap["sha256"] for snap in snapshots},
+    )
+    services.creative_repository.get_job = lambda _: SimpleNamespace(
+        creative_job_id=db.fetchone(
+            "SELECT creative_job_id FROM creative_packages WHERE creative_package_id=?",
+            (request.creative_package_id,),
+        )["creative_job_id"],
+        status=CreativeJobStatus.CREATIVE_READY, project_key="goal-" + request.goal_id,
+    )
+    services.production = ProductionService(
+        repository=ProductionRepository(db), creative_repository=services.creative_repository,
+        store=SimpleNamespace(),
+    )
+    monkeypatch.setattr(services.production, "_verify_dynamic_reference_scope", lambda _: True)
+    monkeypatch.setattr(services.production, "_dynamic_scope", lambda _: {"project_id": "fixture-project"})
+    until = datetime.now(UTC) + timedelta(minutes=10)
+    with pytest.raises(ValueError, match="DELEGATED_WAN_SINGLE_SOURCE_UNAVAILABLE"):
+        delegated.prepare_single_wan(services, staged, principal)
+    assert db.scalar("SELECT COUNT(*) FROM approvals") == 1
+
+    grant = dict(SOURCE, one_time_source_context=scope, one_time_expires_at=until)
+    owner, device = "a" * 43, "fixture-device-not-owner"
+    active = registry(token_sha256=owner_token_fingerprint(owner), reference_source_grants=(grant,))
+    monkeypatch.setattr(delegated, "_registry", lambda: active)
+    monkeypatch.delenv("PICOTOO_OWNER_REVIEW_REGISTRY_FILE", raising=False)
+    services.settings = SimpleNamespace(api_token=device, owner_review_registry=active)
+    app = FastAPI()
+    app.state.services = services
+    app.include_router(production.router, prefix="/api/v1")
+    app.include_router(reference_registration.delegated_router, prefix="/api/v1")
+    install_error_handlers(app)
+    local = TestClient(app, client=("127.0.0.1", 12345))
+    remote = TestClient(app, client=("192.0.2.1", 12345))
+    route = "/api/v1/production/references/batches/delegated/prepare-wan-once"
+    payload = staged.model_dump(mode="json")
+    owner_headers = {"Authorization": f"Bearer {owner}"}
+    device_headers = {"Authorization": f"Bearer {device}"}
+    assert local.post(route, json=payload).status_code == 401
+    assert local.post(route, json=payload, headers=device_headers).status_code == 403
+    assert remote.post(route, json=payload, headers=owner_headers).status_code == 403
+    assert local.post(route, json=payload | {"rights_scope": SCOPE},
+                      headers=owner_headers).status_code == 422
+    with pytest.raises(ValueError, match="DELEGATED_WAN_STANDING_SOURCE_UNAVAILABLE"):
+        delegated.prepare_staged_wan(services, staged, principal)
+    with pytest.raises(ValueError, match="DELEGATED_REFERENCE_GRANT_INACTIVE"):
+        delegated.prepare_delegated_wan(services, request, principal)
+    with pytest.raises(ValueError, match="DELEGATED_WAN_SINGLE_SOURCE_UNAVAILABLE"):
+        delegated.prepare_single_wan(services, staged.model_copy(update={
+            "snapshots": [staged.snapshots[0].model_copy(update={"sha256": "f" * 64}),
+                          *staged.snapshots[1:]],
+        }), principal)
+    assert db.scalar("SELECT COUNT(*) FROM approvals") == 1
+
+    created = local.post(route, json=payload, headers=owner_headers)
+    assert created.status_code == 201, created.text
+    result = delegated.DelegatedWanPreparationV1.model_validate(created.json())
+    job = result.production_job
+    root = f"/api/v1/production/jobs/{job.production_job_id}"
+    legacy_get = local.get(f"{root}/delegated-wan-admission", headers=device_headers)
+    assert legacy_get.status_code == 409
+    assert "DELEGATED_WAN_ADMISSION_SCOPE_MISMATCH" in legacy_get.text
+    denied = local.get(f"{root}/scoped-wan-admission")
+    assert denied.status_code == 401
+    accepted = local.get(f"{root}/scoped-wan-admission", headers=device_headers)
+    assert accepted.status_code == 200 and accepted.headers["Cache-Control"] == "no-store, private"
+    assert accepted.json()["scope_kind"] == "single_production"
+    assert job.status.value == "Ready" and job.lease_executor_id is None
+    assert delegated.prepare_single_wan(services, staged.model_copy(update={
+        "snapshots": list(reversed(staged.snapshots)),
+    }), principal) == result
+    with pytest.raises(ValueError, match="DELEGATED_WAN_ADMISSION_SCOPE_MISMATCH"):
+        delegated.read_delegated_wan_admission(services.production, job.production_job_id)
+    proof = delegated.read_single_wan_admission(services.production, job.production_job_id)
+    assert proof.scope_kind == "single_production" and proof.expires_at == until
+    assert proof.plan_digest == job.plan_digest and proof.approval_id == result.reference_batch.approval_id
+    assert db.scalar("SELECT COUNT(*) FROM approvals") == 2
+    assert db.scalar("SELECT COUNT(*) FROM production_jobs") == 2
+    assert db.scalar("SELECT COUNT(*) FROM production_attempts WHERE production_job_id=?",
+                     (job.production_job_id,)) == 0
+    rotated = registry(reference_source_grants=(dict(grant, source_digest="8" * 64),))
+    monkeypatch.setattr(delegated, "_registry", lambda: rotated)
+    with pytest.raises(ApprovalError, match="REFERENCE_IDEMPOTENCY_CONFLICT"):
+        delegated.prepare_single_wan(services, staged, principal)
+    assert db.scalar("SELECT COUNT(*) FROM approvals") == 2
+    assert db.scalar("SELECT COUNT(*) FROM production_jobs") == 2
+    monkeypatch.setattr(delegated, "_registry", lambda: active)
+    with db.transaction() as conn:
+        conn.execute("UPDATE production_tasks SET output_sha256=? "
+                     "WHERE production_job_id=? AND shot_id=?",
+                     ("9" * 64, staged.research_job_id, snapshots[0]["shot_id"]))
+    with pytest.raises(ValueError, match="DELEGATED_WAN_SINGLE_RESEARCH_SCOPE_CHANGED"):
+        delegated.read_single_wan_admission(services.production, job.production_job_id)
+    with db.transaction() as conn:
+        conn.execute("UPDATE production_tasks SET output_sha256=? "
+                     "WHERE production_job_id=? AND shot_id=?",
+                     (snapshots[0]["sha256"], staged.research_job_id, snapshots[0]["shot_id"]))
+
+    key = Ed25519PrivateKey.generate()
+    public = key.public_key().public_bytes_raw()
+    fingerprint = hashlib.sha256(public).hexdigest()
+    key_id, worker = "wk-" + fingerprint[:40], "isolated-fixture-worker"
+    db.execute("INSERT INTO production_worker_keys("
+               "key_id,executor_id,public_key_hex,key_fingerprint,registered_by,"
+               "operator_receipt_sha256,enrolled_at,trust_model) VALUES (?,?,?,?,?,?,?,?)",
+               (key_id, worker, public.hex(), fingerprint, "TEST_FIXTURE_ONLY",
+                "b" * 64, datetime.now(UTC).isoformat(), "OPERATOR_TRUSTED_PRIVATE_HOST_V1"))
+    nonce, issued, expiry = services.production.issue_worker_challenge_v11(
+        job.production_job_id, key_id, worker, job.plan_digest,
+    )
+    plan = services.production.get_plan(job.production_job_id)
+    legacy = WorkerWitnessV11(
+        worker_key_id=key_id, executor_id=worker, production_job_id=job.production_job_id,
+        plan_digest=job.plan_digest, issued_at=issued, expires_at=expiry, nonce=nonce,
+        worker_executable_sha256="a" * 64, journal_digest="b" * 64, journal_generation=0,
+        journal_state="NO_PRIOR_POST", signature="c" * 128,
+        references=[dict(
+            production_task_id=task.production_task_id, shot_id=task.shot_id,
+            asset_id=ref.asset_id, approval_id=ref.approval_id,
+            approval_request_digest=ref.approval_request_digest,
+            source_sha256=ref.sha256, source_bytes=ref.bytes,
+            source_relative_path=ref.input_relative_path,
+            snapshot_sha256=ref.sha256, snapshot_bytes=ref.bytes,
+            snapshot_relative_path=ref.input_relative_path,
+            snapshot_receipt_sha256="d" * 64, graph_digest="e" * 64,
+        ) for task in plan.tasks if (ref := task.reference_asset) is not None],
+    )
+    legacy = legacy.model_copy(update={"signature": key.sign(legacy.signed_payload()).hex()})
+    with pytest.raises(ValueError, match="PRODUCTION_V11_WITNESS_SCOPE_MISMATCH"):
+        services.production.claim(job.production_job_id, worker, worker_witness=legacy)
+    assert db.scalar("SELECT COUNT(*) FROM production_worker_challenges WHERE consumed_at IS NOT NULL") == 0
+    scoped = WorkerWitnessV11.model_validate(legacy.model_dump() | {
+        "schema_version": "production.scoped_wan.worker_witness.v1",
+    })
+    assert scoped.signed_payload() != legacy.signed_payload()
+    scoped = scoped.model_copy(update={"signature": key.sign(scoped.signed_payload()).hex()})
+    claimed = services.production.claim(job.production_job_id, worker, worker_witness=scoped)
+    assert claimed.lease_token
+    monkeypatch.setattr(delegated, "_registry", registry)
+    with pytest.raises(ValueError, match="DELEGATED_REFERENCE_GRANT_INACTIVE"):
+        services.production.heartbeat(job.production_job_id, ProductionHeartbeatRequest(
+            executor_id=worker, lease_token=claimed.lease_token,
+        ))
+    with pytest.raises(ValueError, match="DELEGATED_REFERENCE_GRANT_INACTIVE"):
+        services.production.mark_attempt(
+            job.production_job_id, plan.tasks[0].production_task_id,
+            ProductionTaskAttemptRequest(executor_id=worker, lease_token=claimed.lease_token),
+        )
+    assert db.scalar("SELECT COUNT(*) FROM production_attempts WHERE production_job_id=?",
+                     (job.production_job_id,)) == 0
+    monkeypatch.setattr(delegated, "_registry", lambda: registry(reference_source_grants=(
+        dict(grant, one_time_expires_at=datetime.now(UTC) - timedelta(seconds=1)),)))
+    with pytest.raises(ValueError, match="DELEGATED_REFERENCE_GRANT_INACTIVE"):
+        delegated.read_single_wan_admission(services.production, job.production_job_id)
+
+    monkeypatch.setattr(delegated, "_registry", lambda: active)
+    target = result.reference_batch
+    delegate_rights = services.approvals
+    # Terminal batch revocation cannot be undone by replaying the same valid grant.
+    from picotoopet_core.production.reference_registration import ReferenceRegistrationService
+    ReferenceRegistrationService(db, delegate_rights, services.creative_store).revoke(
+        target.approval_id, request_digest=target.approval_request_digest, reason="fixture revoke",
+    )
+    with pytest.raises(ValueError, match="DELEGATED_REFERENCE_NOT_APPROVED"):
+        delegated.prepare_single_wan(services, staged, principal)
+    assert db.scalar("SELECT COUNT(*) FROM production_jobs") == 2

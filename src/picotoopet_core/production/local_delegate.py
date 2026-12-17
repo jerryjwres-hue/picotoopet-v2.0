@@ -17,6 +17,8 @@ from picotoopet_core.security.owner_principal import resolve_owner_principal
 _MAX_REQUEST_BYTES = 64 * 1024
 _STAGED_DENIALS = frozenset({
     "DELEGATED_WAN_STANDING_SOURCE_UNAVAILABLE",
+    "DELEGATED_WAN_SINGLE_SOURCE_UNAVAILABLE",
+    "DELEGATED_WAN_SINGLE_RESEARCH_SCOPE_CHANGED",
     "DELEGATED_WAN_STAGED_ROUND_MISMATCH",
     "DELEGATED_WAN_STAGED_OUTPUT_MISMATCH",
     "DELEGATED_REFERENCE_FINISHED_ROUND_REQUIRED",
@@ -24,6 +26,8 @@ _STAGED_DENIALS = frozenset({
     "DELEGATED_REFERENCE_GRANT_INACTIVE",
     "DELEGATED_REFERENCE_SUBJECT_FORBIDDEN",
     "REFERENCE_DELEGATED_BATCH_ALREADY_EXISTS",
+    "REFERENCE_IDEMPOTENCY_CONFLICT",
+    "REFERENCE_DELEGATION_CONFLICT",
 })
 
 
@@ -57,7 +61,7 @@ def invoke_local_delegate(settings, credential_id: str, action: str, payload: di
                           *, job_id: str | None = None) -> dict:
     """Use a pre-existing independent grant, never the generic device credential."""
     # 01. Closed operations and fixed local transport; caller cannot supply a URL.
-    preparing = action in ("prepare-wan", "prepare-wan-staged")
+    preparing = action in ("prepare-wan", "prepare-wan-staged", "prepare-wan-once")
     if preparing and job_id is None:
         permission = "production.reference.batch"
         path = "/api/v1/production/references/batches/delegated/" + action
@@ -92,7 +96,7 @@ def invoke_local_delegate(settings, credential_id: str, action: str, payload: di
                           follow_redirects=False, timeout=60.0) as client:
             response = client.post(path, json=payload, headers={"Authorization": f"Bearer {secret}"})
             if response.status_code not in (200, 201):
-                if action == "prepare-wan-staged" and len(response.content) <= 4096:
+                if action in ("prepare-wan-staged", "prepare-wan-once") and len(response.content) <= 4096:
                     try:
                         code = response.json()["error"]["code"]
                     except (TypeError, KeyError, ValueError):

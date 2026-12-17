@@ -59,6 +59,7 @@ internal static class ThreeShotAcceptanceGateTests
             AssertHeld(path, JobId, Digest);
             VerifyDelegatedWanMode(path);
             VerifyDelegatedWanConfiguration(Path.Combine(root, "delegated-config.json"));
+            VerifyScopedWan(Path.Combine(root, "scoped-wan.json"));
             VerifyLtxBatch(path);
             VerifyStoryBatchLifecycle(Path.Combine(root, "lifecycle-acceptance.json"));
             Console.WriteLine("P0_THREE_SHOT_GATE_FILE_HOLD_ALLOW_RESTART=PASS");
@@ -67,6 +68,121 @@ internal static class ThreeShotAcceptanceGateTests
         {
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
+    }
+
+    private static void VerifyScopedWan(string path)
+    {
+        const string hold = "{\"schema_version\":\"1.0\",\"mode\":\"hold\"}";
+        // Malformed pre-existing policy must still arm durable HOLD on first read.
+        var corruptFirstRead = path + ".corrupt-first-read";
+        File.WriteAllText(corruptFirstRead, "{invalid");
+        AssertHeld(corruptFirstRead, JobId, Digest);
+        RecoveryTests.Assert(File.Exists(corruptFirstRead + ".armed"), "corrupt first read must preserve durable HOLD");
+        File.Delete(corruptFirstRead);
+        AssertHeld(corruptFirstRead, JobId, Digest);
+        var journalRoot = Path.Combine(Path.GetDirectoryName(path)!, "scoped-wan-journal");
+        var journal = new ProductionSubmissionJournal(journalRoot);
+        for (var i = 0; i < 131; i++)
+            journal.Save(new ProductionSubmission(JobId, $"archived-fixture-{i}", Digest, Digest, "Settled", null));
+        void AssertHistory() => RecoveryTests.Assert(
+            Directory.EnumerateFiles(journalRoot, "*.submission.json").Count() == 131,
+            "scoped operator must never prune settled evidence during inspection");
+        var now = DateTimeOffset.UtcNow;
+        var proof = new ProductionDelegatedWanAdmissionRecord("delegated_wan_admission.v1",
+            JobId, Digest, "10000000-0000-4000-8000-000000000002", new string('c', 64),
+            "single_production", now.AddMinutes(10));
+        var otherId = Guid.NewGuid().ToString("D");
+        var reads = 0;
+        Task<ProductionDelegatedWanAdmissionRecord> Good(CancellationToken _) { reads++; return Task.FromResult(proof); }
+        void Enable(Func<CancellationToken, Task<ProductionDelegatedWanAdmissionRecord>> get) =>
+            P0ThreeShotAcceptanceGate.EnableScopedWanAtPathAsync(JobId, Digest, path, journal,
+                get, CancellationToken.None, () => now).GetAwaiter().GetResult();
+        IDisposable Acquire(string job, string digest, Func<CancellationToken, Task<ProductionDelegatedWanAdmissionRecord>> get) =>
+            P0ThreeShotAcceptanceGate.AcquireWanSubmissionPermitAtPathAsync(job, digest, path,
+                _ => throw new InvalidOperationException("standing admission called from scoped gate"),
+                CancellationToken.None, get, () => now).GetAwaiter().GetResult();
+        static void Denied(string code, Action action)
+        {
+            try { action(); }
+            catch (ProductionWorkerException error) when (error.Code == code) { return; }
+            throw new InvalidOperationException("expected denial: " + code);
+        }
+        void NoPermit(string job, string digest, Func<CancellationToken, Task<ProductionDelegatedWanAdmissionRecord>> get) =>
+            Denied("P0_THREE_SHOT_ACCEPTANCE_HELD", () => { using var forbidden = Acquire(job, digest, get); });
+
+        File.WriteAllText(path, hold);
+        Denied("SCOPED_WAN_CONFIGURATION_INVALID", () => Enable(Good));
+        AssertHistory();
+        AssertHeld(path, JobId, Digest); // fixture-only marker creation
+        File.WriteAllText(path, "{invalid");
+        try { Enable(Good); throw new InvalidOperationException("malformed HOLD accepted"); }
+        catch (JsonException) { }
+        File.WriteAllText(path, "{\"schema_version\":\"1.0\",\"mode\":\"delegated_wan\"}");
+        Denied("SCOPED_WAN_CONFIGURATION_INVALID", () => Enable(Good));
+        Denied("P0_THREE_SHOT_ACCEPTANCE_HELD", () =>
+        {
+            using var forbidden = P0ThreeShotAcceptanceGate.AcquireWanSubmissionPermitAtPathAsync(
+                JobId, Digest, path, Good, CancellationToken.None).GetAwaiter().GetResult();
+        });
+        reads = 0;
+        File.WriteAllText(path, hold);
+        NoPermit(JobId, Digest, Good);
+        RecoveryTests.Assert(reads == 0, "HOLD must not consult scoped Core");
+        using (journal.AcquireGpu()) Denied("MEDIA_WORKER_BUSY", () => Enable(Good));
+        var pending = new ProductionSubmission(JobId, "fixture-task", Digest, Digest, "Submitting", null);
+        journal.Save(pending);
+        Denied("MEDIA_PENDING_RECONCILIATION", () => Enable(Good));
+        journal.Save(pending with { Phase = "Settled" });
+        Denied("SCOPED_WAN_ADMISSION_REQUIRED", () => Enable(_ => Task.FromResult(proof with { PlanDigest = new string('b', 64) })));
+        Denied("SCOPED_WAN_ADMISSION_REQUIRED", () => Enable(_ => Task.FromResult(proof with { ScopeKind = null })));
+        Denied("SCOPED_WAN_ADMISSION_REQUIRED", () => Enable(_ => Task.FromResult(proof with { ExpiresAt = now })));
+        RecoveryTests.Assert(File.ReadAllText(path) == hold, "failure must not change HOLD");
+
+        Enable(Good);
+        Denied("SCOPED_WAN_OTHER_MEDIA_HELD", () => P0ThreeShotAcceptanceGate.RequireNoScopedWanReservation(path));
+        Denied("SCOPED_WAN_CONFIGURATION_INVALID", () => Enable(Good));
+        var expectedReads = reads;
+        NoPermit(otherId, Digest, Good);
+        NoPermit(JobId, new string('d', 64), Good);
+        AssertHeld(path, JobId, Digest); // legacy/LTX cannot use scoped permit
+        RecoveryTests.Assert(reads == expectedReads, "another job/plan must not consult Core");
+        NoPermit(JobId, Digest, _ => Task.FromResult(proof with { ApprovalRequestDigest = new string('f', 64) }));
+        NoPermit(JobId, Digest, _ => Task.FromResult(proof with { ExpiresAt = proof.ExpiresAt!.Value.AddMinutes(1) }));
+        NoPermit(JobId, Digest, _ => Task.FromException<ProductionDelegatedWanAdmissionRecord>(new IOException("revoked")));
+        using (var permit = Acquire(JobId, Digest, Good))
+        {
+            P0ThreeShotAcceptanceGate.RequireCurrentScopedPermit(permit, () => now);
+            var locked = false;
+            try { P0ThreeShotAcceptanceGate.DisableScopedWanAtPath(JobId, Digest, path); }
+            catch (IOException) { locked = true; }
+            RecoveryTests.Assert(locked, "close must not interrupt an in-flight permit");
+            now = proof.ExpiresAt!.Value;
+            Denied("P0_THREE_SHOT_ACCEPTANCE_HELD", () =>
+                P0ThreeShotAcceptanceGate.RequireCurrentScopedPermit(permit, () => now));
+        }
+        NoPermit(JobId, Digest, Good);
+        Denied("SCOPED_WAN_OTHER_MEDIA_HELD", () => P0ThreeShotAcceptanceGate.RequireNoScopedWanReservation(path));
+        Denied("SCOPED_WAN_CONFIGURATION_INVALID", () => P0ThreeShotAcceptanceGate.DisableScopedWanAtPath(otherId, Digest, path));
+        P0ThreeShotAcceptanceGate.DisableScopedWanAtPath(JobId, Digest, path);
+        P0ThreeShotAcceptanceGate.RequireNoScopedWanReservation(path);
+        RecoveryTests.Assert(File.ReadAllText(path) == hold && File.Exists(path + ".armed"), "exact close restores armed HOLD");
+        now = now.AddMinutes(-2);
+        Denied("SCOPED_WAN_ALREADY_ACTIVATED", () => Enable(Good)); // replay of same receipt after close/crash
+        AssertHeld(path, JobId, Digest);
+
+        // A deadline after the durable arming record but before policy publication
+        // must leave HOLD and still consume the local slot (crash-equivalent).
+        var edge = proof with { ApprovalId = "10000000-0000-4000-8000-000000000003" };
+        var clockReads = 0;
+        Denied("SCOPED_WAN_ADMISSION_REQUIRED", () =>
+            P0ThreeShotAcceptanceGate.EnableScopedWanAtPathAsync(JobId, Digest, path, journal,
+                _ => Task.FromResult(edge), CancellationToken.None,
+                () => ++clockReads == 1 ? now : edge.ExpiresAt!.Value).GetAwaiter().GetResult());
+        RecoveryTests.Assert(File.ReadAllText(path) == hold, "deadline at write boundary leaves HOLD");
+        Denied("SCOPED_WAN_ALREADY_ACTIVATED", () => Enable(_ => Task.FromResult(edge)));
+        RecoveryTests.Assert(Directory.EnumerateFiles(journalRoot, "*.submission.json").Count() == 132,
+            "scope arm checks and exact close preserve all old and newly settled records");
+        Console.WriteLine("SCOPED_WAN_GATE=PASS; GPU_POST=0");
     }
 
     private static void VerifyDelegatedWanMode(string path)

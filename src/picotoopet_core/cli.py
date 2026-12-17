@@ -92,7 +92,8 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_parser("serve", help="启动 REST、WebSocket 和 OpenAPI 服务")
     delegate = commands.add_parser("production-delegate", help="本地受权代理调用既有生产接口")
     delegate.add_argument(
-        "action", choices=("approve-keyframes", "prepare-wan", "prepare-wan-staged"),
+        "action",
+        choices=("approve-keyframes", "prepare-wan", "prepare-wan-staged", "prepare-wan-once"),
     )
     delegate.add_argument("--credential-id", required=True)
     delegate.add_argument("--request-file", required=True)

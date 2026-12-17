@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -14,6 +15,7 @@ from picotoopet_core.production.delegated_references import (
     StagedWanRoundV1,
     prepare_delegated_wan,
     prepare_staged_wan,
+    prepare_single_wan,
     register_delegated_references,
 )
 from picotoopet_core.production.reference_registration import (
@@ -66,6 +68,19 @@ def prepare_staged_wan_plan(
     return execute_production(lambda: _run(lambda: prepare_staged_wan(
         request.app.state.services, payload, principal)))
 
+
+
+@delegated_router.post(
+    "/production/references/batches/delegated/prepare-wan-once",
+    response_model=DelegatedWanPreparationV1, response_model_exclude_none=True, status_code=201,
+)
+def prepare_single_wan_plan(
+    payload: StagedWanRoundV1, request: Request,
+    principal: Annotated[OwnerPrincipal, Depends(require_production_principal)],
+) -> DelegatedWanPreparationV1:
+    """Apply independently managed, expiring consent to one immutable production."""
+    return execute_production(lambda: _run(lambda: prepare_single_wan(
+        request.app.state.services, payload, principal)))
 
 def _run[T](action: Callable[[], T]) -> T:
     try:

@@ -135,7 +135,7 @@ internal sealed partial class CoreWorkerChallengeClient : IDisposable
     internal async Task<ProductionClaimRecord> ClaimPreparedAsync(ProductionPlanRecord frozenPlan,
         string keyRoot, string executorId, string expectedFingerprint, IReadOnlyList<DurableReferenceSnapshot> preparedSnapshots,
         IReadOnlyDictionary<string, string> graphDigests, ProductionSubmissionJournal journal,
-        ProductionSubmissionJournal.GpuLease gpu, CancellationToken ct)
+        ProductionSubmissionJournal.GpuLease gpu, CancellationToken ct, IDisposable? permit = null)
     {
         gpu.RequireOwnedBy(journal);
         var plan = JsonSerializer.Deserialize<ProductionPlanRecord>(JsonSerializer.Serialize(frozenPlan))
@@ -170,11 +170,14 @@ internal sealed partial class CoreWorkerChallengeClient : IDisposable
                 ["worker_key_id"] = key.Identity.KeyId, ["executor_id"] = executorId, ["plan_digest"] = digest,
             };
             if (recovery is not null) challengeRequest["prepared_recovery"] = true;
+            P0ThreeShotAcceptanceGate.RequireCurrentScopedPermit(permit);
             using var challengeDocument = await PostAsync(route + "/worker-challenge", challengeRequest,
                 HttpStatusCode.OK, token).ConfigureAwait(false);
             var challenge = challengeDocument.RootElement;
             ValidateChallenge(challenge, key.Identity, executorId, plan.ProductionJobId, digest);
             var witness = await BuildWitnessAsync(plan, digest, executorId, key.Identity.KeyId, challenge, snapshots, executable, token).ConfigureAwait(false);
+            if (P0ThreeShotAcceptanceGate.IsScopedWanPermit(permit))
+                witness["schema_version"] = WorkerWitnessEncoding.ScopedWanSchema;
             if (recovery is not null)
             {
                 witness["journal_state"] = "PREPARED_NO_POST";
@@ -190,6 +193,7 @@ internal sealed partial class CoreWorkerChallengeClient : IDisposable
             await executable.RequireCurrentAsync(token).ConfigureAwait(false);
             ValidateChallenge(challenge, key.Identity, executorId, plan.ProductionJobId, digest);
             _requireCurrentSession();
+            P0ThreeShotAcceptanceGate.RequireCurrentScopedPermit(permit);
             var claim = await _session.ClaimProductionJobWithWorkerWitnessAsync(plan.ProductionJobId, executorId,
                 JsonSerializer.SerializeToElement(witness), token).ConfigureAwait(false);
             _requireCurrentSession();

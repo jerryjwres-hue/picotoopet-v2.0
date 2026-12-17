@@ -31,13 +31,14 @@ internal sealed class ShippingReferenceComposition(ControlCenterSession session,
 
     internal async Task<ProductionClaimRecord> ClaimAsync(ProductionPlanRecord plan,
         IReadOnlyList<DurableReferenceSnapshot> snapshots, IReadOnlyDictionary<string, string> graphs,
-        ProductionSubmissionJournal journal, ProductionSubmissionJournal.GpuLease gpu, CancellationToken ct)
+        ProductionSubmissionJournal journal, ProductionSubmissionJournal.GpuLease gpu, CancellationToken ct,
+        IDisposable? permit = null)
     {
         var pairing = WorkerLocalPairing.Require(executorId);
         SessionGuard();
         using var client = session.CreateWorkerChallengePreflightClient();
         var claim = await client.ClaimPreparedAsync(plan, WorkerLocalPairing.KeyRoot, executorId, pairing.Fingerprint,
-            snapshots, graphs, journal, gpu, ct).ConfigureAwait(false);
+            snapshots, graphs, journal, gpu, ct, permit).ConfigureAwait(false);
         SessionGuard();
         return claim;
     }

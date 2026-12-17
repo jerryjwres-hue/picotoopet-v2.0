@@ -123,6 +123,13 @@ public sealed partial class MacCoreProductionClient : IAsyncDisposable
             HttpMethod.Get, $"api/v1/production/jobs/{Escape(productionJobId)}/delegated-wan-admission",
             null, cancellationToken);
 
+    // An older desktop must never see these on the standing admission endpoint.
+    public Task<ProductionDelegatedWanAdmissionRecord> GetScopedWanAdmissionAsync(
+        string productionJobId, CancellationToken cancellationToken = default) =>
+        SendJsonAsync<ProductionDelegatedWanAdmissionRecord>(
+            HttpMethod.Get, $"api/v1/production/jobs/{Escape(productionJobId)}/scoped-wan-admission",
+            null, cancellationToken);
+
     public Task<ProductionPlanRecord> GetPlanAsync(
         string productionJobId,
         CancellationToken cancellationToken = default) =>
