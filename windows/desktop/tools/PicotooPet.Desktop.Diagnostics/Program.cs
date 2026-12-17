@@ -171,9 +171,8 @@ internal static class Program
 
         try
         {
-            await connectionReady.Task.WaitAsync(options.ConnectTimeout, cancellationToken)
-                .ConfigureAwait(false);
-            await responsive.Task.WaitAsync(options.ConnectTimeout, cancellationToken)
+            await WaitForWebSocketReadinessAsync(
+                connectionReady.Task, responsive.Task, failureContext, options.ConnectTimeout, cancellationToken)
                 .ConfigureAwait(false);
             for (var index = 0; index < options.TaskSamples; index++)
             {
@@ -248,6 +247,18 @@ internal static class Program
             SampleTaskFirstId: firstTaskId,
             SampleTaskLastId: lastTaskId,
             Errors: streamErrors.ToArray());
+    }
+
+    internal static async Task WaitForWebSocketReadinessAsync(
+        Task connectionReady,
+        Task firstPong,
+        DiagnosticFailureContext failureContext,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        await connectionReady.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
+        failureContext.EnterStage("websocket_first_pong");
+        await firstPong.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task<double> WaitForTaskEventAsync(
@@ -581,7 +592,8 @@ internal sealed class DiagnosticFailureContext
         _durations[_stage] = _durations.GetValueOrDefault(_stage)
             + Stopwatch.GetElapsedTime(_stageStarted).TotalMilliseconds;
         _stage = stage is "credential_read" or "rest_health" or "websocket_connect"
-            or "cpu_task_submit" or "cpu_task_event_wait" or "websocket_ping" or "report_write"
+            or "websocket_first_pong" or "cpu_task_submit" or "cpu_task_event_wait"
+            or "websocket_ping" or "report_write"
             ? stage : "unknown";
         _sampleIndex = sampleIndex;
         _stageStarted = Stopwatch.GetTimestamp();
@@ -702,13 +714,13 @@ internal sealed class DiagnosticFailureContext
         {
             "rest_health" => "api/v1/health",
             "cpu_task_submit" => "api/v1/tasks",
-            "websocket_connect" or "cpu_task_event_wait" or "websocket_ping" => "api/v1/events",
+            "websocket_connect" or "websocket_first_pong" or "cpu_task_event_wait" or "websocket_ping" => "api/v1/events",
             _ => null,
         };
         if (relative is null) return null;
         var target = new Uri(new Uri(_baseUri.AbsoluteUri.TrimEnd('/') + "/"), relative);
         var safe = new UriBuilder(target) { UserName = "", Password = "", Query = "", Fragment = "" };
-        if (_stage is "websocket_connect" or "cpu_task_event_wait" or "websocket_ping")
+        if (_stage is "websocket_connect" or "websocket_first_pong" or "cpu_task_event_wait" or "websocket_ping")
         {
             safe.Scheme = _baseUri.Scheme == "https" ? "wss" : "ws";
         }
