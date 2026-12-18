@@ -24,57 +24,43 @@ def test_windows_executes_only_the_claim_resume_plan() -> None:
 
 
 def test_finished_package_finalization_is_not_blocked_by_gpu_hold() -> None:
-    # ── Journal uncertainty still blocks ALL fresh dispatch before CPU QA.
-    # ── A ready existing package needs no new GPU claim, even when HOLD.
-    host = ROOT / "windows/desktop/src/PicotooPet.Desktop/Services/P0MediaWorkerHost.cs"
-    source = host.read_text(encoding="utf-8")
-    start = source.index("var pending = await pendingRecovery.ReconcileAsync")
-    ready = source.index('if (continuation.ProductionStatus is "production_ready")', start)
-    observe = source.index("session.FinalVideoDelivery.Observe", ready)
-    allow = source.index("P0ThreeShotAcceptanceGate.AllowsJobAsync(", observe)
-    execute = source.index("await executor.RunAsync(jobId", allow)
-    assert start < ready < observe < allow < execute
-    # ── No new executor/Claim/Comfy path can enter the ready branch.
-    # ── Ignore comment text when checking for executable renderer calls.
-    ready_branch = "\n".join(
-        line.split("//", 1)[0] for line in source[ready:allow].splitlines()
-    )
-    assert "executor.RunAsync" not in ready_branch
-    assert "ClaimProductionJobAsync" not in ready_branch
-    assert "ComfyProductionClient" not in ready_branch
-    # ── The old journal-recovery branch remains the outer dispatch barrier.
-    assert "if (pending.HasPending)" in source[start:ready]
+    # Same real reconciliation first; GPU uncertainty still blocks ALL fresh GPU dispatch.
+    host = EXECUTOR.with_name("P0MediaWorkerHost.cs").read_text(encoding="utf-8")
+    start = host.index("var poll = await CompletedGoalDeliveryPoll.RunAsync")
+    pending = host.index("if (pending.HasPending)", start)
+    observe = host.index("session.FinalVideoDelivery.Observe", start)
+    allow = host.index("P0ThreeShotAcceptanceGate.AllowsJobAsync(", pending)
+    execute = host.index("await executor.RunAsync(jobId", allow)
+    assert start < observe < pending < allow < execute
+    assert "pendingRecovery.ReconcileAsync" in host[start:observe]
+    assert "journal.Pending(pruneSettled: false)" in host[start:observe]
+    assert "if (poll is null) break;" in host[observe:pending]
+    assert "P0ThreeShotAcceptanceGate.SelectLtxAsync" in host[pending:execute]
 
 
 def test_hidden_autonomous_goal_ready_package_uses_only_existing_cpu_delivery() -> None:
-    # ── Real-world old Goal can have an exact trusted continuation while hidden
-    # ── from the GUI-visible Goal list; this must not authorize GPU execution.
-    source = (ROOT / "windows/desktop/src/PicotooPet.Desktop/Services/P0MediaWorkerHost.cs").read_text(encoding="utf-8")
-    journal = source.index("var pending = await pendingRecovery.ReconcileAsync")
-    visible = source.index("var goals = await session.GetGoalsAsync", journal)
-    ready_jobs = source.index("var readyJobs = await session.GetProductionJobsAsync", visible)
-    recovery = source.index("session.FinalVideoDelivery.Observe(hiddenGoalId, hiddenContinuation)", ready_jobs)
-    end = source.index("} // ── End fresh Goal dispatch", recovery)
-    # ── Historical CPU-only block starts AFTER the separately gated B pilot.
-    hidden_start = source.index("foreach (var completedJob in readyJobs)", ready_jobs)
-    assert journal < visible < ready_jobs < hidden_start < recovery < end
-    guarded = source[hidden_start:recovery]
+    source = EXECUTOR.with_name("CompletedGoalDeliveryPoll.cs").read_text(encoding="utf-8")
+    reconcile = source.index("await reconcile(caller)")
+    checked = source.index("readPending().Select", reconcile)
+    observe = source.index("observe(goalId, continuation)", checked)
+    guarded = source[checked:observe]
     for requirement in (
-        'completedJob.Status != "production_ready"',
-        '"autonomous-goal:"',
-        'Guid.TryParseExact(hiddenGoalId, "D"',
-        "GetGoalVideoContinuationAsync(",
-        "hiddenContinuation.ProductionJobId != completedJob.ProductionJobId",
-        'hiddenContinuation.ProductionStatus != "production_ready"',
-        "GetProductionPackageAsync(",
-        'completedPackage.QualityOutcome != "PASS"',
-        "completedPackage.PlanDigest != completedJob.PlanDigest",
+        'job.Status == "production_ready"',
+        "excluded.Contains(job.ProductionJobId)",
+        "CanonicalGoalId(job.ProjectKey)",
+        "await readContinuation(goalId, ct)",
+        "completed.ProductionJobId != jobId",
+        'continuation?.ProductionStatus != "production_ready"',
+        "await readPackage(completed.ProductionJobId, ct)",
+        'package.QualityOutcome != "PASS"',
+        "package.PlanDigest != completed.PlanDigest",
+        "if (Stopping()) return null;",
     ):
         assert requirement in guarded
-    # ── Hidden completed Goals retain a strict CPU-only recovery boundary.
-    assert "executor.RunAsync" not in source[hidden_start:end]
-    assert "ClaimProductionJobAsync" not in source[hidden_start:end]
-    assert "ComfyProductionClient" not in source[hidden_start:end]
+    for requirement in ('"autonomous-goal:"', '"goal-"', 'Guid.TryParseExact(id, "D"'):
+        assert requirement in source[observe:]
+    for forbidden in ("executor.RunAsync", "ClaimProductionJobAsync", "ComfyProductionClient"):
+        assert forbidden not in source
 
 
 def test_headless_postproduction_failure_has_redacted_diagnostic() -> None:

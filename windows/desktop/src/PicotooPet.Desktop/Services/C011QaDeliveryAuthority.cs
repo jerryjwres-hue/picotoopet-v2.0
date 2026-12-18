@@ -27,23 +27,22 @@ public sealed record C011QaDeliveryAuthority(
         ControlCenterSession session, string goalId, string jobId, CancellationToken ct)
     {
         var goalTask = session.GetGoalVideoContinuationAsync(goalId, ct);
-        var jobsTask = session.GetProductionJobsAsync(ct);
+        var jobTask = session.GetProductionJobAsync(jobId, ct);
         var planTask = session.GetProductionPlanAsync(jobId, ct);
         var packageTask = session.GetProductionPackageAsync(jobId, ct);
-        await Task.WhenAll(goalTask, jobsTask, planTask, packageTask).ConfigureAwait(false);
-        var matches = (await jobsTask.ConfigureAwait(false))
-            .Where(j => string.Equals(j.ProductionJobId, jobId, StringComparison.Ordinal)).Take(2).ToArray();
+        await Task.WhenAll(goalTask, jobTask, planTask, packageTask).ConfigureAwait(false);
+        var job = await jobTask.ConfigureAwait(false);
         var package = await packageTask.ConfigureAwait(false);
         var goal = await goalTask.ConfigureAwait(false);
         var plan = await planTask.ConfigureAwait(false);
-        if (matches.Length != 1 || package is null
+        if (package is null || job.ProductionJobId != jobId
             || goal.GoalId != goalId || goal.ProductionJobId != jobId
-            || matches[0].ProductionJobId != plan.ProductionJobId
+            || job.ProductionJobId != plan.ProductionJobId
             || package.ProductionJobId != jobId)
         {
             throw new InvalidDataException("C011_CORE_AUTHORITY_MISMATCH");
         }
-        return new(goal, matches[0], plan, package);
+        return new(goal, job, plan, package);
     }
 
     /// <summary>

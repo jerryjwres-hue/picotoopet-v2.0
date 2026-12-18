@@ -76,6 +76,7 @@ if (args.Contains("--three-shot-gate-probe", StringComparer.Ordinal))
 if (args.Contains("--independent-three-shot-gate-only", StringComparer.Ordinal))
 {
     await PicotooPet.MediaWorker.SmokeTests.IndependentThreeShotGateTests.RunAsync();
+    await PicotooPet.MediaWorker.SmokeTests.CompletedGoalDeliveryPollTests.RunAsync();
     return;
 }
 
@@ -88,6 +89,7 @@ if (!typeof(ProductionExecutionService).GetConstructors().Any(ctor =>
 }
 await PicotooPet.MediaWorker.SmokeTests.RecoveryTests.RunAsync();
 await PicotooPet.MediaWorker.SmokeTests.RecoveryFixTests.RunAsync();
+await PicotooPet.MediaWorker.SmokeTests.CompletedGoalDeliveryPollTests.RunAsync();
 await PicotooPet.MediaWorker.SmokeTests.MultiShotProductionTests.RunAsync();
 PicotooPet.MediaWorker.SmokeTests.ThreeShotAcceptanceGateTests.Run();
 PicotooPet.MediaWorker.SmokeTests.ReferenceV11BindingTests.Run();
