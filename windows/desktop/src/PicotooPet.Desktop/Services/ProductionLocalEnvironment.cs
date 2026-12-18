@@ -6,7 +6,9 @@ namespace PicotooPet.Desktop.Services;
 /// <summary>Production executor 与最终视频合成共享的受信本地数据根和路径边界。</summary>
 public static class ProductionLocalEnvironment
 {
-    public static string ResolveComfyDataRoot()
+    public static string ResolveComfyDataRoot() => ResolveComfyDataRoot(fixedLocalOnly: false);
+
+    internal static string ResolveComfyDataRoot(bool fixedLocalOnly)
     {
         var candidates = new List<string>();
         var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
@@ -42,7 +44,12 @@ public static class ProductionLocalEnvironment
 
         foreach (var candidate in candidates.Where(item => !string.IsNullOrWhiteSpace(item)))
         {
-            var full = Path.GetFullPath(Environment.ExpandEnvironmentVariables(candidate));
+            var expanded = Environment.ExpandEnvironmentVariables(candidate);
+            // A CPU-only headless staging invocation must not probe a UNC or mapped network root.
+            if (fixedLocalOnly && (expanded.Length < 3 || !char.IsAsciiLetter(expanded[0])
+                || expanded[1] != ':' || expanded[2] is not ('\\' or '/'))) continue;
+            var full = Path.GetFullPath(expanded);
+            if (fixedLocalOnly && new DriveInfo(Path.GetPathRoot(full)!).DriveType != DriveType.Fixed) continue;
             if (!Directory.Exists(full) || IsDesktopResourceTree(full))
             {
                 continue;

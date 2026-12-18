@@ -30,6 +30,10 @@ public partial class App : WpfApplication, IDisposable
     private SafeFileLogger? _logger;
     private bool _ownsSingleInstance;
     private bool _runtimeDisposing;
+    private readonly CancellationTokenSource _maintenanceListener = new();
+    private Task? _initialization;
+    private Task? _maintenanceDelivery;
+    private bool _maintenanceDisposed;
     private bool _readabilityHandlerRegistered;
 
     /// <summary>只创建常规桌面组合根；Broker 子模式已在 Program 中提前分流。</summary>
@@ -94,9 +98,60 @@ public partial class App : WpfApplication, IDisposable
 
         MainWindow = _shellWindow;
         _shellWindow.Show();
+        // Some legacy views launch async-void operations that have no app-level lifetime.
+        // A human may navigate Home while such an operation still owns a draft or a device.
+        EventManager.RegisterClassHandler(typeof(System.Windows.Controls.Primitives.ButtonBase),
+            System.Windows.Controls.Primitives.ButtonBase.ClickEvent,
+            new RoutedEventHandler(ObserveMaintenanceBoundary), handledEventsToo: true);
         // ── Start even before pairing: the independent worker reconnects after Core setup. ──
         StartP0MediaWorker(logger);
-        _ = InitializeViewModelAsync(_session, _shellWindow, logger);
+        _initialization = InitializeViewModelAsync(_session, _shellWindow, logger);
+        _ = RunMaintenanceListenerAsync(logger, _maintenanceListener.Token);
+    }
+
+    private static void ObserveMaintenanceBoundary(object sender, RoutedEventArgs e)
+    {
+        if (Current is App { _shellWindow: { } shell } &&
+            sender is System.Windows.Controls.Primitives.ButtonBase button &&
+            ReferenceEquals(e.Source, button) && Window.GetWindow(button) is { } window)
+            shell.ObserveMaintenanceBoundary(window, button);
+    }
+
+    private async Task RunMaintenanceListenerAsync(SafeFileLogger logger, CancellationToken token)
+    {
+        try
+        {
+            await MaintenanceExitCommand.ListenAsync((reply, delivery, budget) => Dispatcher.InvokeAsync(() =>
+            {
+                budget.ThrowIfCancellationRequested();
+                if (!MaintenanceExitPolicy.EnabledFor(Environment.ProcessPath))
+                {
+                    reply(MaintenanceExitCommand.ExitReply.Disabled);
+                    return;
+                }
+                if (_runtimeDisposing || _initialization?.IsCompletedSuccessfully != true ||
+                    _shellWindow is not { } shell || !shell.IsSafeForMaintenanceExit() ||
+                    !P0MediaWorkerHost.TryPinExplicitStop(out var stopHandle))
+                {
+                    reply(MaintenanceExitCommand.ExitReply.Busy);
+                    return;
+                }
+                using (stopHandle)
+                {
+                    // Single dispatcher turn: no edit/modal can interleave the guard and exit.
+                    budget.ThrowIfCancellationRequested();
+                    reply(MaintenanceExitCommand.ExitReply.Accepted);
+                    _maintenanceDelivery = delivery;
+                    shell.IsEnabled = false;
+                    shell.RequestExplicitExit();
+                }
+            }, DispatcherPriority.Background, budget).Task, token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception exception)
+        {
+            logger.Error("本机无人值守维护入口不可用；正常托盘退出仍可使用。", exception);
+        }
     }
 
     /// <summary>
@@ -233,6 +288,7 @@ public partial class App : WpfApplication, IDisposable
         }
         finally
         {
+            if (_maintenanceDelivery is { } reply) await reply.ConfigureAwait(true);
             _shellWindow?.AllowExplicitClose();
             Shutdown();
         }
@@ -256,6 +312,7 @@ public partial class App : WpfApplication, IDisposable
             return;
         }
         _runtimeDisposing = true;
+        _maintenanceListener.Cancel();
 
         DispatcherUnhandledException -= OnDispatcherUnhandledException;
         if (_shellWindow is not null)
@@ -288,6 +345,12 @@ public partial class App : WpfApplication, IDisposable
     /// <summary>显式释放应用持有的单实例互斥锁。</summary>
     public void Dispose()
     {
+        if (!_maintenanceDisposed)
+        {
+            _maintenanceDisposed = true;
+            _maintenanceListener.Cancel();
+            _maintenanceListener.Dispose();
+        }
         DisposeSingleInstanceMutex();
         GC.SuppressFinalize(this);
     }

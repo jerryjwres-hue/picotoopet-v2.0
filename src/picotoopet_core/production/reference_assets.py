@@ -233,4 +233,4 @@ def _verify_reference_scope(
     if "delegated_production" in scope:
         # 01. Revalidate the live standing grant at each existing reference gate.
         from .delegated_references import verify_delegated_reference_scope
-        verify_delegated_reference_scope(row, scope)
+        verify_delegated_reference_scope(row, scope, database)

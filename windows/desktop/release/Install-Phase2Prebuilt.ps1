@@ -4,11 +4,16 @@ param(
     [string]$PackageRoot = $PSScriptRoot,
     [string]$DataRoot = "",
     [string]$DesktopDirectory = "",
+    [switch]$EnableUnattendedMaintenanceExit,
+    [switch]$DisableUnattendedMaintenanceExit,
     [switch]$PreflightOnly,
     [switch]$ActivationSelfTest,
     [switch]$SuppressReportOpen
 )
 
+if ($EnableUnattendedMaintenanceExit -and $DisableUnattendedMaintenanceExit) {
+    throw 'CONFLICTING_MAINTENANCE_EXIT_POLICY'
+}
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 $ProgressPreference    = "Continue"
@@ -361,6 +366,13 @@ try {
     $productVersion = Assert-PicotooProductVersion -ProductVersion ([string]$manifest.product_version)
     # 仅作用于可选 UI 影视预览；旧桌宠完整发行仍保持独立原逻辑。
     $script:StrictP0Activation = ([string]$manifest.validation_scope -eq 'windows-ui-preview')
+    if (($EnableUnattendedMaintenanceExit -or $DisableUnattendedMaintenanceExit) -and
+        -not $script:StrictP0Activation) {
+        throw 'MAINTENANCE_EXIT_REQUIRES_STRICT_PREVIEW'
+    }
+    if (($EnableUnattendedMaintenanceExit -or $DisableUnattendedMaintenanceExit) -and -not $ActivationSelfTest) {
+        throw 'MAINTENANCE_EXIT_POLICY_REQUIRES_ACTIVATION_SELF_TEST'
+    }
     if ($manifest.PSObject.Properties.Name -contains "user_install_allowed" -and
         -not [bool]$manifest.user_install_allowed) {
         throw "发布清单不允许用户安装。"
@@ -473,7 +485,7 @@ try {
 
     Write-InstallProgress -Percent 70 -Stage "激活新版本" -Detail "原子更新指针和三处版本快捷方式"
     $activationStarted = $true
-    if ($null -ne $previousCurrent) {
+    if ($null -ne $previousCurrent -and [string]$previousCurrent.version -ne $versionId) {
         $previousCurrent | Add-Member -NotePropertyName "shortcut_state" `
             -NotePropertyValue @($preActivationShortcutState) -Force
         if (-not ($previousCurrent.PSObject.Properties.Name -contains "product_version")) {
@@ -529,6 +541,36 @@ try {
     $report.executable_sha256 = [string]$appEntry.sha256
     $report.diagnostic_sha256 = [string]$diagEntry.sha256
     Write-JsonAtomic -Value $report -Path $reportPath
+    # Per-user maintenance policy is not a version pointer: rollback must not resurrect a revoked grant.
+    # The only write happens AFTER successful activation; a dry/preflight run never opts in.
+    if ($EnableUnattendedMaintenanceExit -or $DisableUnattendedMaintenanceExit) {
+        $policyPath = Join-Path $dataRoot 'maintenance-exit-policy.v1'
+        if ((Get-Item -LiteralPath $dataRoot -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw 'MAINTENANCE_EXIT_POLICY_REPARSE_ROOT'
+        }
+        if (Test-Path -LiteralPath $policyPath) {
+            if ((Get-Item -LiteralPath $policyPath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw 'MAINTENANCE_EXIT_POLICY_REPARSE_FILE'
+            }
+        }
+        $policyTemp = Join-Path $dataRoot ([IO.Path]::GetRandomFileName())
+        $policyFile = [IO.File]::Open($policyTemp, 'CreateNew', 'Write', 'None')
+        try {
+            try {
+                $value = if ($EnableUnattendedMaintenanceExit) { 'ENABLED' } else { 'DISABLED' }
+                $bytes = [Text.Encoding]::ASCII.GetBytes("PICOTOOPET_MAINTENANCE_EXIT_V1=$value")
+                $policyFile.Write($bytes, 0, $bytes.Length)
+                $policyFile.Flush($true)
+            }
+            finally { $policyFile.Dispose() }
+            # Both .NET Framework (Windows PowerShell 5.1) and PowerShell 7 support these overloads.
+            if ([IO.File]::Exists($policyPath)) {
+                [IO.File]::Replace($policyTemp, $policyPath, [System.Management.Automation.Language.NullString]::Value)
+            }
+            else { [IO.File]::Move($policyTemp, $policyPath) }
+        }
+        finally { if ([IO.File]::Exists($policyTemp)) { [IO.File]::Delete($policyTemp) } }
+    }
     Write-InstallProgress -Percent 100 -Stage "安装完成" -Detail "预编译版本已激活并验证三处唯一版本快捷方式"
     $exitCode = 0
 }

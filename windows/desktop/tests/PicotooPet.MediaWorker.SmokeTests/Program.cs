@@ -17,6 +17,7 @@ if (args.Contains("--keyframe-research-only", StringComparer.Ordinal))
     await PicotooPet.MediaWorker.SmokeTests.KeyframeResearchEntryTests.RunAsync();
     await PicotooPet.MediaWorker.SmokeTests.KeyframePromptCrlfTests.RunAsync();
     await PicotooPet.MediaWorker.SmokeTests.KeyframeResearchGateTests.RunAsync();
+    await PicotooPet.MediaWorker.SmokeTests.DelegatedWanReferenceStagingTests.RunAsync();
     return;
 }
 
@@ -75,6 +76,7 @@ if (args.Contains("--three-shot-gate-probe", StringComparer.Ordinal))
 if (args.Contains("--independent-three-shot-gate-only", StringComparer.Ordinal))
 {
     await PicotooPet.MediaWorker.SmokeTests.IndependentThreeShotGateTests.RunAsync();
+    await PicotooPet.MediaWorker.SmokeTests.CompletedGoalDeliveryPollTests.RunAsync();
     return;
 }
 
@@ -87,12 +89,14 @@ if (!typeof(ProductionExecutionService).GetConstructors().Any(ctor =>
 }
 await PicotooPet.MediaWorker.SmokeTests.RecoveryTests.RunAsync();
 await PicotooPet.MediaWorker.SmokeTests.RecoveryFixTests.RunAsync();
+await PicotooPet.MediaWorker.SmokeTests.CompletedGoalDeliveryPollTests.RunAsync();
 await PicotooPet.MediaWorker.SmokeTests.MultiShotProductionTests.RunAsync();
 PicotooPet.MediaWorker.SmokeTests.ThreeShotAcceptanceGateTests.Run();
 PicotooPet.MediaWorker.SmokeTests.ReferenceV11BindingTests.Run();
 await PicotooPet.MediaWorker.SmokeTests.DurableReferenceSnapshotTests.RunAsync();
 await PicotooPet.MediaWorker.SmokeTests.I2VExecutorSnapshotTests.RunAsync();
 await PicotooPet.MediaWorker.SmokeTests.ShippingReferenceProofTests.RunAsync();
+await PicotooPet.MediaWorker.SmokeTests.DelegatedWanReferenceStagingTests.RunAsync();
 await PicotooPet.MediaWorker.SmokeTests.WorkerSignerTests.RunAsync();
 await PicotooPet.MediaWorker.SmokeTests.WorkerChallengePreflightTests.RunAsync();
 await PicotooPet.MediaWorker.SmokeTests.LegacyContractTests.RunAsync();

@@ -18,6 +18,7 @@ public partial class ShellWindow : Window
     private readonly SafeFileLogger _logger;
     private FloatingPetWindow? _floatingPetWindow;
     private bool _explicitExit;
+    private bool _legacyOperationUntracked;
 
     /// <summary>绑定 Shell 展示模型、统一连接 Session、桌宠 UI 和脱敏日志器。</summary>
     public ShellWindow(
@@ -49,6 +50,48 @@ public partial class ShellWindow : Window
     public event EventHandler? ExitRequested;
 
     public void RequestExplicitExit() => ExitRequested?.Invoke(this, EventArgs.Empty);
+
+    // Navigating or inspecting a page alone is not a blocker. Untracked legacy commands are;
+    // unlike maintenance-aware handlers they may continue after navigation or child Window close.
+    internal void ObserveMaintenanceBoundary(Window sourceWindow, System.Windows.Controls.Primitives.ButtonBase source)
+    {
+        if (_legacyOperationUntracked || source.Command is AsyncRelayCommand) return;
+        if (!ReferenceEquals(sourceWindow, this))
+        {
+            _legacyOperationUntracked = true;
+            return;
+        }
+        var node = (DependencyObject?)source;
+        while (node is Visual)
+        {
+            // Ignore the Home and Film Studio asset controls that track their own async lifetimes.
+            if (node is Pages.GoalCenterPanel or Pages.OperatorHomePage or FilmStudioAssetPanel) return;
+            if (ReferenceEquals(node, ContentHost)) { _legacyOperationUntracked = true; return; }
+            node = VisualTreeHelper.GetParent(node);
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", ExactSpelling = true)]
+    [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool IsWindowEnabled(IntPtr hwnd);
+
+    internal bool IsSafeForMaintenanceExit()
+    {
+        Dispatcher.VerifyAccess();
+        var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        if (_explicitExit || _legacyOperationUntracked || !IsEnabled || hwnd == IntPtr.Zero ||
+            !IsWindowEnabled(hwnd) || System.Windows.Interop.ComponentDispatcher.IsThreadModal ||
+            System.Windows.Application.Current.Windows.Count != 1 || OwnedWindows.Count != 0 ||
+            MaintenanceUiOperation.InProgress || _viewModel.CurrentRoute != Navigation.NavigationRoute.OperatorHome ||
+            _viewModel.CurrentPage is not OperatorHomePageViewModel home ||
+            home.IsGoalBusy || home.VideoContinuation.IsBusy || home.InProgressCount != 0) return false;
+        // Check the live edit surface too: bindings or IME can be ahead of the view model.
+        var input = FindNamedChild<System.Windows.Controls.TextBox>(ContentHost, "GoalObjectiveTextBox");
+        var templates = home.GoalTemplates;
+        return input != null && MaintenanceExitPolicy.IsPristineHome(home.GoalObjective, input.Text,
+            home.SelectedGoalType, templates.Count == 0 ? null : templates[0].GoalType, home.SelectedGoalDepth.Value);
+    }
 
     public void AllowExplicitClose() => _explicitExit = true;
 

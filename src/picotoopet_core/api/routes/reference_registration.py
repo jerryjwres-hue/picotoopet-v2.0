@@ -2,20 +2,26 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from picotoopet_core.api.errors import ApiError
 from picotoopet_core.api.routes.production import execute_production
-from picotoopet_core.production.delegated_references import (
-    DelegatedWanPreparationV1, prepare_delegated_wan, register_delegated_references,
-)
 from picotoopet_core.approvals.service import ApprovalError
+from picotoopet_core.production.delegated_references import (
+    DelegatedWanPreparationV1,
+    StagedWanRoundV1,
+    prepare_delegated_wan,
+    prepare_staged_wan,
+    prepare_single_wan,
+    register_delegated_references,
+)
 from picotoopet_core.production.reference_registration import (
-    ReferenceBatchRequestV1,
     DelegatedReferenceBatchRequestV1,
     ReferenceBatchReceiptV1,
+    ReferenceBatchRequestV1,
     ReferenceRegistrationService,
 )
 from picotoopet_core.security.auth import require_auth
@@ -49,6 +55,32 @@ def prepare_delegated_wan_plan(
     return execute_production(lambda: _run(lambda: prepare_delegated_wan(
         request.app.state.services, payload, principal)))
 
+
+@delegated_router.post(
+    "/production/references/batches/delegated/prepare-wan-staged",
+    response_model=DelegatedWanPreparationV1, response_model_exclude_none=True, status_code=201,
+)
+def prepare_staged_wan_plan(
+    payload: StagedWanRoundV1, request: Request,
+    principal: OwnerPrincipal = Depends(require_production_principal),
+) -> DelegatedWanPreparationV1:
+    """An enrolled delegate uses existing explicit reusable rights; never grants itself rights."""
+    return execute_production(lambda: _run(lambda: prepare_staged_wan(
+        request.app.state.services, payload, principal)))
+
+
+
+@delegated_router.post(
+    "/production/references/batches/delegated/prepare-wan-once",
+    response_model=DelegatedWanPreparationV1, response_model_exclude_none=True, status_code=201,
+)
+def prepare_single_wan_plan(
+    payload: StagedWanRoundV1, request: Request,
+    principal: Annotated[OwnerPrincipal, Depends(require_production_principal)],
+) -> DelegatedWanPreparationV1:
+    """Apply independently managed, expiring consent to one immutable production."""
+    return execute_production(lambda: _run(lambda: prepare_single_wan(
+        request.app.state.services, payload, principal)))
 
 def _run[T](action: Callable[[], T]) -> T:
     try:

@@ -8,6 +8,7 @@ namespace PicotooPet.Desktop.Services.ProductionReference;
 /// <summary>Frozen Core byte contract, not a trusted challenge decoder or admission token.</summary>
 internal static partial class WorkerWitnessEncoding
 {
+    internal const string ScopedWanSchema = "production.scoped_wan.worker_witness.v1";
     private const string Fields = "schema_version algorithm worker_key_id executor_id production_job_id plan_digest issued_at expires_at nonce worker_executable_sha256 journal_digest journal_generation journal_state references signature";
     private const string ReferenceFields = "production_task_id shot_id asset_id approval_id approval_request_digest source_sha256 source_bytes source_relative_path snapshot_sha256 snapshot_bytes snapshot_receipt_sha256 graph_digest snapshot_relative_path";
     // 01. Keep the Wan entry point closed to LTX. Only an explicit LTX caller
@@ -76,8 +77,12 @@ internal static partial class WorkerWitnessEncoding
     private static byte[] Encode(JsonElement witness, bool ltx, bool keyframe = false)
     {
         Shape(witness, keyframe ? Fields + " task_id task_digest package_sha256" : Fields);
-        Equal(witness, "schema_version", keyframe ? "research.keyframe.worker_witness.v1"
-            : ltx ? "production.ltx.worker_witness.v1" : "production.worker_witness.v1");
+        if (ltx || keyframe)
+            Equal(witness, "schema_version", keyframe ? "research.keyframe.worker_witness.v1"
+                : "production.ltx.worker_witness.v1");
+        else if (witness.GetProperty("schema_version").GetString() is not ("production.worker_witness.v1" or ScopedWanSchema))
+            throw Invalid();
+        // Keep the Core's shared Wan prefix; the scope marker is inside the signed canonical JSON.
         if (keyframe)
         {
             Identifier(Text(witness, "task_id", 120));

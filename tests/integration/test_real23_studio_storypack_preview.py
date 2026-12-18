@@ -1825,6 +1825,60 @@ def _verify_dynamic_creative_and_production_gate(
             idempotency_key="waiting-single-candidate-fixture-approve",
             resolved_by="synthetic-fixture", reason="CPU-only selected scope",
         )
+        # Authorized staged handoff after ordinary signed completion; no Owner
+        # UI click, no renderer claim and no rewritten historical receipt.
+        if monkeypatch is not None:
+            from picotoopet_core.production import delegated_references
+            from picotoopet_core.production.waiting_keyframe_draft import WaitingDraftScopeRequest
+            from picotoopet_core.security import owner_auth
+            from picotoopet_core.security.owner_principal import (
+                OwnerCredentialConfig, OwnerReviewRegistry, owner_token_fingerprint,
+            )
+
+            token = "s" * 43
+            staged_source = WaitingDraftScopeRequest.model_validate(round_request["waiting_draft"]["source"])
+            registry = OwnerReviewRegistry(credentials=(OwnerCredentialConfig(
+                credential_id="stage-fixture", actor_id="independent-fixture",
+                token_sha256=owner_token_fingerprint(token), subject_keys=("pet:maotai",),
+                permissions=("production.reference.batch",), registry_revision=1, enabled=True,
+                reference_source_grants=({
+                    "source_reference": "USER_SUPPLIED", "source_digest": "6" * 64,
+                    "rights_scope": "wan22.i2v.production.v1",
+                    "reusable_source_context": delegated_references._reusable_context(
+                        staged_source, services.production._dynamic_scope(package)["project_id"],
+                    ),
+                },),
+            ),))
+            body = {
+                "schema_version": "delegated_wan_staged.v1",
+                "research_job_id": grant["job_id"], "bundle_sha256": grant["package_sha256"],
+                "creative_package_id": staged_source.creative_package_id,
+                "creative_package_digest": staged_source.creative_package_sha256,
+                "snapshots": [{
+                    "shot_id": item["task_id"], "sha256": item["output_sha256"], "bytes": 4096,
+                    "input_relative_path": f'PicotooPet/references/{item["output_sha256"]}/{item["task_id"]}.png',
+                } for item in original_final["tasks"]],
+            }
+            assert db.scalar(
+                "SELECT COUNT(*) FROM production_tasks WHERE production_job_id=? AND output_bytes IS NULL",
+                (grant["job_id"],),
+            ) == 3
+            before_attempts = db.scalar("SELECT COUNT(*) FROM production_attempts")
+            with monkeypatch.context() as patch:
+                patch.setattr(delegated_references, "_registry", lambda: registry)
+                patch.setattr(owner_auth, "current_production_registry", lambda _: registry)
+                local = TestClient(studio.app, client=("127.0.0.1", 12345))
+                endpoint = "/api/v1/production/references/batches/delegated/prepare-wan-staged"
+                headers = {"Authorization": f"Bearer {token}"}
+                prepared = local.post(endpoint, json=body, headers=headers)
+                assert prepared.status_code == 201, prepared.text
+                result = prepared.json()
+                assert result["reference_batch"]["status"] == "Approved"
+                assert result["production_job"]["status"] == "Ready"
+                assert result["production_job"]["plan_digest"]
+                assert result["production_job"].get("lease_executor_id") is None
+                assert local.post(endpoint, json=body, headers=headers).json() == result
+            assert db.scalar("SELECT COUNT(*) FROM production_attempts") == before_attempts
         candidate_final = settle_signed_fixture(selected_request, candidate_grant)
         assert len(candidate_final["tasks"]) == 1
         assert candidate_final["tasks"][0]["task_id"] == selected_source["selection"]["shot_id"]

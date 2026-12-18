@@ -24,6 +24,7 @@ public sealed record VerifiedGoalDeliveryProjection(
 public sealed class VerifiedGoalDeliveryProjectionStore
 {
     private const int MaximumBytes = 2 * 1024 * 1024;
+    private const int MaximumReuseFlags = 4;
     private readonly string _root;
 
     public VerifiedGoalDeliveryProjectionStore(string root)
@@ -144,15 +145,108 @@ public sealed class VerifiedGoalDeliveryProjectionStore
 
     private static async Task AssertIdenticalAsync(string path, byte[] expected, CancellationToken ct)
     {
-        if (!ProductionLocalEnvironment.IsOrdinaryFile(path)
-            || new FileInfo(path).Length != expected.Length)
+        const string conflict = "GOAL_DELIVERY_STORE_IMMUTABLE_CONFLICT";
+        if (!ProductionLocalEnvironment.IsOrdinaryFile(path))
         {
-            throw new InvalidDataException("GOAL_DELIVERY_STORE_IMMUTABLE_CONFLICT");
+            throw new InvalidDataException(conflict);
         }
-        var current = await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false);
-        if (!current.AsSpan().SequenceEqual(expected))
+        await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+            16 * 1024, FileOptions.Asynchronous);
+        var length = file.Length;
+        // Compact JSON true/false tokens differ by one byte per allowed flag at most.
+        if (length is <= 0 or > MaximumBytes || Math.Abs(length - expected.Length) > MaximumReuseFlags)
         {
-            throw new InvalidDataException("GOAL_DELIVERY_STORE_IMMUTABLE_CONFLICT");
+            throw new InvalidDataException(conflict);
         }
+        var current = new byte[(int)length];
+        try
+        {
+            await file.ReadExactlyAsync(current, ct).ConfigureAwait(false);
+        }
+        catch (EndOfStreamException)
+        {
+            throw new InvalidDataException(conflict);
+        }
+        if (file.Length != length || (!current.AsSpan().SequenceEqual(expected) && !IsReuseOnlyReplay(current, expected)))
+        {
+            throw new InvalidDataException(conflict);
+        }
+    }
+
+    private static bool IsReuseOnlyReplay(ReadOnlySpan<byte> current, ReadOnlySpan<byte> expected)
+    {
+        // Compare the raw JSON apart from the four operational booleans, not parsed DTOs or digests.
+        // Whitespace, property order, unknown/duplicate properties and all authority still compare byte-for-byte.
+        Span<(int Start, int End)> currentFlags = stackalloc (int, int)[MaximumReuseFlags];
+        Span<(int Start, int End)> expectedFlags = stackalloc (int, int)[MaximumReuseFlags];
+        try
+        {
+            var count = ReadReuseFlags(current, currentFlags);
+            if (count != ReadReuseFlags(expected, expectedFlags)) return false;
+            int currentAt = 0, expectedAt = 0;
+            for (var i = 0; i < count; i++)
+            {
+                var a = currentFlags[i];
+                var b = expectedFlags[i];
+                if (!current[currentAt..a.Start].SequenceEqual(expected[expectedAt..b.Start])) return false;
+                currentAt = a.End;
+                expectedAt = b.End;
+            }
+            return current[currentAt..].SequenceEqual(expected[expectedAt..]);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private enum ReplayObject { Projection, QaInput, MasterInput, ReuseCarrier }
+
+    private static int ReadReuseFlags(ReadOnlySpan<byte> bytes, Span<(int Start, int End)> flags)
+    {
+        var reader = new Utf8JsonReader(bytes, new JsonReaderOptions { MaxDepth = FinalQaIdentity.Json.MaxDepth });
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) throw new JsonException();
+        var count = 0;
+        ReadReuseFlags(ref reader, ReplayObject.Projection, flags, ref count);
+        if (reader.Read()) throw new JsonException();
+        return count;
+    }
+
+    private static void ReadReuseFlags(ref Utf8JsonReader reader, ReplayObject at,
+        Span<(int Start, int End)> flags, ref int count)
+    {
+        var sawReuse = false;
+        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+        {
+            // All matched property names remain part of the raw comparison.
+            ReplayObject? child = at switch
+            {
+                ReplayObject.Projection when reader.ValueTextEquals("receipt"u8) => ReplayObject.ReuseCarrier,
+                ReplayObject.Projection when reader.ValueTextEquals("input"u8) => ReplayObject.QaInput,
+                ReplayObject.QaInput when reader.ValueTextEquals("master_input"u8) => ReplayObject.MasterInput,
+                ReplayObject.QaInput when reader.ValueTextEquals("master_artifact"u8) => ReplayObject.ReuseCarrier,
+                ReplayObject.MasterInput when reader.ValueTextEquals("c004"u8) || reader.ValueTextEquals("overlay_artifact"u8)
+                    => ReplayObject.ReuseCarrier,
+                _ => null
+            };
+            var reuse = at == ReplayObject.ReuseCarrier && reader.ValueTextEquals("reused"u8);
+            if (!reader.Read()) throw new JsonException();
+            if (reuse)
+            {
+                if (sawReuse || count == flags.Length || reader.TokenType is not (JsonTokenType.True or JsonTokenType.False))
+                    throw new JsonException();
+                sawReuse = true;
+                flags[count++] = ((int)reader.TokenStartIndex, (int)reader.BytesConsumed);
+            }
+            else if (child is { } location && reader.TokenType == JsonTokenType.StartObject)
+            {
+                ReadReuseFlags(ref reader, location, flags, ref count);
+            }
+            else
+            {
+                reader.Skip();
+            }
+        }
+        if (reader.TokenType != JsonTokenType.EndObject) throw new JsonException();
     }
 }

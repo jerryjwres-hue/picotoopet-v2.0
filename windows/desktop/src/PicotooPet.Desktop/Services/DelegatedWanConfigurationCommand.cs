@@ -24,8 +24,15 @@ internal static class DelegatedWanConfigurationCommand
                 Console.Out.WriteLine("DELEGATED_WAN_CONFIGURATION=HOLD");
                 return 0;
             }
+            if (args.Length == 3 && args[0] == "--p0-disable-scoped-wan")
+            {
+                P0ThreeShotAcceptanceGate.DisableScopedWanAtPath(args[1], args[2], P0ThreeShotAcceptanceGate.DefaultPath);
+                Console.Out.WriteLine("SCOPED_WAN_CONFIGURATION=HOLD");
+                return 0;
+            }
+            var scoped = args.Length == 3 && args[0] == "--p0-enable-scoped-wan";
             var recovering = args.Length == 4 && args[0] == "--p0-reconcile-rejected-wan";
-            if (!recovering && (args.Length != 3 || args[0] != "--p0-enable-delegated-wan"))
+            if (!scoped && !recovering && (args.Length != 3 || args[0] != "--p0-enable-delegated-wan"))
                 throw new ProductionWorkerException("DELEGATED_WAN_CONFIGURATION_INVALID");
 
             // 02. Only use the existing paired Core endpoint and device
@@ -51,6 +58,16 @@ internal static class DelegatedWanConfigurationCommand
                 return 0;
             }
 
+            if (scoped)
+            {
+                await P0ThreeShotAcceptanceGate.EnableScopedWanAtPathAsync(args[1], args[2],
+                    P0ThreeShotAcceptanceGate.DefaultPath,
+                    new ProductionSubmissionJournal(ProductionSubmissionJournal.DefaultRoot),
+                    cancellation => client.GetScopedWanAdmissionAsync(args[1], cancellation),
+                    ct).ConfigureAwait(false);
+                Console.Out.WriteLine("SCOPED_WAN_CONFIGURATION=EXACT_ONE_PRODUCTION; GPU_POST=0");
+                return 0;
+            }
             // 03. Core must independently confirm the actual standing grant
             //     for the exact already-frozen job. No claim/POST/approval.
             await P0ThreeShotAcceptanceGate.EnableDelegatedWanAtPathAsync(args[1], args[2],

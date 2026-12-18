@@ -19,6 +19,7 @@ public partial class FilmStudioAssetPanel
 
     private async void RegisterLora_Click(object sender, RoutedEventArgs e)
     {
+        using var maintenanceOperation = PicotooPet.Desktop.Services.MaintenanceUiOperation.Begin();
         // 01. 只接受手动选择的真实项目和独立 .safetensors 文件。
         if (DataContext is not FilmStudioPageViewModel model
             || AssetProjectSelector.SelectedItem is not ProjectRecord { Status: "Active" } project

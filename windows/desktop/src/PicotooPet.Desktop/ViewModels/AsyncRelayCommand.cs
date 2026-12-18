@@ -28,6 +28,7 @@ public sealed class AsyncRelayCommand : ICommand
 
     public async void Execute(object? parameter)
     {
+        using var maintenanceOperation = PicotooPet.Desktop.Services.MaintenanceUiOperation.Begin();
         if (!CanExecute(parameter))
         {
             return;

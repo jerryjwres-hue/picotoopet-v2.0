@@ -10,6 +10,9 @@ internal static class Program
     public static int Main(string[] args)
     {
         ArgumentNullException.ThrowIfNull(args);
+        if (args.Length > 0 && args[0] == Services.MaintenanceExitCommand.Mode)
+            return Services.MaintenanceExitCommand.RunAsync(args).GetAwaiter().GetResult();
+
         // Explicit local key lifecycle only. This never enrolls Core or releases GPU HOLD.
         if (args.Length == 1 && args[0] == "--p0-worker-key-init")
         {
@@ -23,10 +26,14 @@ internal static class Program
             return 0;
         }
         // Explicit operator configuration, never a worker startup side effect.
-        if (args.Length > 0 && args[0] is ("--p0-enable-delegated-wan" or "--p0-disable-delegated-wan" or "--p0-reconcile-rejected-wan"))
+        if (args.Length > 0 && args[0] is ("--p0-enable-delegated-wan" or "--p0-disable-delegated-wan" or "--p0-reconcile-rejected-wan"
+            or "--p0-enable-scoped-wan" or "--p0-disable-scoped-wan"))
         {
             return Services.DelegatedWanConfigurationCommand.RunAsync(args).GetAwaiter().GetResult();
         }
+        // Explicit CPU staging for settled B evidence; never launch WPF or a media worker.
+        if (args.Length > 0 && args[0] == Services.ProductionReference.DelegatedWanReferenceStaging.Mode)
+            return Services.ProductionReference.DelegatedWanReferenceStaging.RunAsync(args).GetAwaiter().GetResult();
         if (MockProviderChild.TryRun(
                 args,
                 Console.Out,

@@ -15,7 +15,16 @@ def test_diagnostics_probe_scope_ignores_history_without_dropping_target_event()
         "Historical task replay can block the diagnostic channel before its consumer starts"
     )
     assert 'DiagnosticTaskScope.BelongsToProbe(envelope.Payload, probeId)' in source
-    assert 'await responsive.Task.WaitAsync(options.ConnectTimeout, cancellationToken)' in source
+    assert "await WaitForWebSocketReadinessAsync(" in source
+    assert "connectionReady.Task, responsive.Task, failureContext, options.ConnectTimeout, cancellationToken" in source
+    helper = source.split("internal static async Task WaitForWebSocketReadinessAsync(", 1)[1].split(
+        "private static async Task<double> WaitForTaskEventAsync(", 1
+    )[0]
+    assert (
+        helper.index("await connectionReady.WaitAsync(timeout, cancellationToken)")
+        < helper.index('failureContext.EnterStage("websocket_first_pong")')
+        < helper.index("await firstPong.WaitAsync(timeout, cancellationToken)")
+    )
     if sys.platform != "win32":
         pytest.skip("The actual bounded-channel fixture requires native Windows pwsh")
     result = subprocess.run(

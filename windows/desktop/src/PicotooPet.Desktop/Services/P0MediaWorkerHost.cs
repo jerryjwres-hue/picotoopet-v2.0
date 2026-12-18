@@ -35,6 +35,11 @@ public static class P0MediaWorkerHost
     }
     private const string ExplicitStopEventName = @"Local\PicotooPetV2.P0MediaWorker.ExplicitExit";
 
+    // Pin the worker's already-created stop endpoint through GUI dispatch. Never create an
+    // early signal that is lost before the worker registers, and never signal a wrong PID.
+    internal static bool TryPinExplicitStop(out EventWaitHandle? handle) =>
+        EventWaitHandle.TryOpenExisting(ExplicitStopEventName, out handle);
+
     /// <summary>Only explicit Exit stops background work; ordinary WPF close never signals.</summary>
     public static void RequestExplicitStop()
     {
@@ -99,6 +104,7 @@ public static class P0MediaWorkerHost
                 var assembledLtxBatches = new HashSet<string>(StringComparer.Ordinal);
                 var connected = false;
                 var explicitStop = false;
+                string? deliveryCursor = null;
                 while (!cancellationToken.IsCancellationRequested && !explicitStop)
                 {
                     // ── A normal window close does not signal; explicit Exit does. ──
@@ -113,9 +119,18 @@ public static class P0MediaWorkerHost
                             await session.InitializeAsync(cancellationToken).ConfigureAwait(false);
                             connected = true;
                         }
-                        // ── Fail-closed: terminal/draining/unknown GPU journal always wins. ──
-                        var pending = await pendingRecovery.ReconcileAsync(cancellationToken)
-                            .ConfigureAwait(false);
+                        // Reconcile first, but only block GPU dispatch. Exact independently
+                        // completed packages retain their separate CPU-only delivery path.
+                        var poll = await CompletedGoalDeliveryPoll.RunAsync(
+                            pendingRecovery.ReconcileAsync, () => journal.Pending(pruneSettled: false),
+                            session.GetProductionJobsAsync, session.GetGoalsAsync,
+                            session.GetGoalVideoContinuationAsync, session.GetProductionJobAsync,
+                            session.GetProductionPackageAsync,
+                            (goalId, continuation) => _ = session.FinalVideoDelivery.Observe(goalId, continuation),
+                            () => stopSignal.WaitOne(0), cancellationToken, deliveryCursor).ConfigureAwait(false);
+                        if (poll is null) break;
+                        deliveryCursor = poll.Cursor;
+                        var pending = poll.Pending;
                         if (pending.HasPending)
                         {
                             // ── Recover exactly one known job, never enumerate fresh GPU work. ──
@@ -128,6 +143,7 @@ public static class P0MediaWorkerHost
                                 {
                                     try
                                     {
+                                        if (stopSignal.WaitOne(0)) break;
                                         await LtxProductionExecutor.RecoverAsync(session, resumeJobId, journal,
                                             cancellationToken).ConfigureAwait(false);
                                         backoff.Remove(resumeJobId);
@@ -149,6 +165,7 @@ public static class P0MediaWorkerHost
                             {
                                 try
                                 {
+                                    if (stopSignal.WaitOne(0)) break;
                                     _ = await executor.RunAsync(resumeJobId, cancellationToken)
                                         .ConfigureAwait(false);
                                     backoff.Remove(resumeJobId);
@@ -165,9 +182,8 @@ public static class P0MediaWorkerHost
                         {
                         // 01. Explicit LTX pilot takes the same exclusive scheduling
                         //     slot as Wan. Never route a v1.2 job to the Wan parser.
-                        var ltxJobs = await session.GetProductionJobsAsync(cancellationToken).ConfigureAwait(false);
                         var ltxSelection = await P0ThreeShotAcceptanceGate.SelectLtxAsync(
-                            session, ltxJobs, cancellationToken).ConfigureAwait(false);
+                            session, poll.Jobs, cancellationToken).ConfigureAwait(false);
                         if (ltxSelection is not null)
                         {
                             if (stopSignal.WaitOne(0)) break;
@@ -221,7 +237,7 @@ public static class P0MediaWorkerHost
                             await Task.Delay(PollInterval, cancellationToken).ConfigureAwait(false);
                             continue;
                         }
-                        var goals = await session.GetGoalsAsync(cancellationToken).ConfigureAwait(false);
+                        var goals = poll.Goals;
                         foreach (var goal in goals)
                         {
                             cancellationToken.ThrowIfCancellationRequested();
@@ -238,8 +254,16 @@ public static class P0MediaWorkerHost
                             PicotooPet.Desktop.Core.Contracts.GoalVideoContinuationRecord continuation;
                             try
                             {
-                                continuation = await session.GetGoalVideoContinuationAsync(
-                                    goal.GoalId, cancellationToken).ConfigureAwait(false);
+                                if (poll.Continuations.TryGetValue(goal.GoalId, out var observed))
+                                {
+                                    if (observed is null) continue;
+                                    continuation = observed;
+                                }
+                                else
+                                {
+                                    continuation = await session.GetGoalVideoContinuationAsync(
+                                        goal.GoalId, cancellationToken).ConfigureAwait(false);
+                                }
                             }
                             catch (PicotooPet.Desktop.Core.Networking.ApiException ex) when (ex.StatusCode == 404)
                             {
@@ -252,13 +276,8 @@ public static class P0MediaWorkerHost
                             {
                                 continue;
                             }
-                            if (continuation.ProductionStatus is "production_ready")
-                            {
-                                // ── HOLD denies NEW GPU POST, not immutable-package C004/C011 QA.
-                                // ── Journal recovery has already won above; this path never claims a lease.
-                                _ = session.FinalVideoDelivery.Observe(goal.GoalId, continuation);
-                                continue;
-                            }
+                            // Completed media is observed only through the exact PASS package above.
+                            if (continuation.ProductionStatus is "production_ready") continue;
                             // ── New GPU work still needs the exact frozen three-shot ALLOW.
                             // ── Never move the permit behind executor.RunAsync.
                             if (!await P0ThreeShotAcceptanceGate.AllowsJobAsync(
@@ -274,6 +293,12 @@ public static class P0MediaWorkerHost
                             {
                                 continue;
                             }
+                            // Discovery/admission awaits can outlive an Exit signal.
+                            if (stopSignal.WaitOne(0))
+                            {
+                                explicitStop = true;
+                                break;
+                            }
                             try
                             {
                                 _ = await executor.RunAsync(jobId, cancellationToken).ConfigureAwait(false);
@@ -287,16 +312,9 @@ public static class P0MediaWorkerHost
                             }
                         }
 
-                        // ── CPU-only recovery for a frozen, already-passed autonomous Goal package. ──
-                        // ── Historical autonomous video Goals may be hidden from the GUI's 200-Goal
-                        // ── list. Their Core continuation and Production Package still bind an exact
-                        // ── identity; never treat this recovery as permission to Claim or POST GPU.
-                        var readyJobs = await session.GetProductionJobsAsync(cancellationToken)
-                            .ConfigureAwait(false);
-                        // A new B pilot can share a Creative Package with an
-                        // older Goal continuation. Reuse this existing poll,
-                        // sole executor and exact ALLOW, never another queue.
-                        var pilotJob = await FindExplicitPilotJobAsync(session, readyJobs, cancellationToken)
+                        // A B pilot may share a package with an older continuation.
+                        // Reuse the same listing, executor and exact local permit.
+                        var pilotJob = await FindExplicitPilotJobAsync(session, poll.Jobs, cancellationToken)
                             .ConfigureAwait(false);
                         if (pilotJob is not null && (!backoff.TryGetValue(pilotJob, out var pilotAfter)
                             || pilotAfter <= DateTimeOffset.UtcNow))
@@ -317,56 +335,6 @@ public static class P0MediaWorkerHost
                                 logger.Error("P0 私有 I2V 样片暂停，保留原门禁与 Journal", error);
                                 backoff[pilotJob] = DateTimeOffset.UtcNow + FailureBackoff;
                             }
-                        }
-                        foreach (var completedJob in readyJobs)
-                        {
-                            if (completedJob.Status != "production_ready"
-                                || !completedJob.ProjectKey.StartsWith(
-                                    "autonomous-goal:", StringComparison.Ordinal))
-                            {
-                                continue;
-                            }
-                            var hiddenGoalId = completedJob.ProjectKey["autonomous-goal:".Length..];
-                            if (!Guid.TryParseExact(hiddenGoalId, "D", out var parsedGoal)
-                                || !string.Equals(hiddenGoalId, parsedGoal.ToString("D"),
-                                    StringComparison.Ordinal)
-                                || goals.Any(item => item.GoalId == hiddenGoalId))
-                            {
-                                continue;
-                            }
-                            PicotooPet.Desktop.Core.Contracts.GoalVideoContinuationRecord hiddenContinuation;
-                            try
-                            {
-                                hiddenContinuation = await session.GetGoalVideoContinuationAsync(
-                                    hiddenGoalId, cancellationToken).ConfigureAwait(false);
-                            }
-                            catch (PicotooPet.Desktop.Core.Networking.ApiException ex)
-                                when (ex.StatusCode == 404)
-                            {
-                                // ── No trusted Core continuation, no CPU recovery. ──
-                                continue;
-                            }
-                            if (hiddenContinuation.GoalId != hiddenGoalId
-                                || hiddenContinuation.ProductionJobId != completedJob.ProductionJobId
-                                || hiddenContinuation.ProductionStatus != "production_ready"
-                                || hiddenContinuation.CreativePackageId != completedJob.CreativePackageId
-                                || hiddenContinuation.CreativePackageDigest != completedJob.CreativePackageDigest
-                                || hiddenContinuation.ProductionStatus != completedJob.Status)
-                            {
-                                continue;
-                            }
-                            var completedPackage = await session.GetProductionPackageAsync(
-                                completedJob.ProductionJobId, cancellationToken).ConfigureAwait(false);
-                            if (completedPackage is null
-                                || completedPackage.QualityOutcome != "PASS"
-                                || completedPackage.ProductionJobId != completedJob.ProductionJobId
-                                || completedPackage.CreativePackageId != completedJob.CreativePackageId
-                                || completedPackage.PlanDigest != completedJob.PlanDigest)
-                            {
-                                continue;
-                            }
-                            // ── Reuse the sole existing C004/C009/C011 coordinator; not an executor.
-                            _ = session.FinalVideoDelivery.Observe(hiddenGoalId, hiddenContinuation);
                         }
                         } // ── End fresh Goal dispatch, only allowed with zero pending journal. ──
                     }

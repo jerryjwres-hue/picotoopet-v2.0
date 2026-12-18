@@ -112,6 +112,7 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
 
     private async void SubmitScopedStory_Click(object sender, RoutedEventArgs e)
     {
+        using var maintenanceOperation = PicotooPet.Desktop.Services.MaintenanceUiOperation.Begin();
         if (DataContext is not FilmStudioPageViewModel model
             || AssetProjectSelector.SelectedItem is not ProjectRecord { Status: "Active" } project
             || !AssetControls.IsEnabled)
@@ -323,6 +324,7 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
 
     private async void RefreshProjects_Click(object sender, RoutedEventArgs e)
     {
+        using var maintenanceOperation = PicotooPet.Desktop.Services.MaintenanceUiOperation.Begin();
         if (DataContext is not FilmStudioPageViewModel model || !AssetControls.IsEnabled)
         {
             return;
@@ -352,6 +354,7 @@ public partial class FilmStudioAssetPanel : System.Windows.Controls.UserControl
 
     private async void ImportAsset_Click(object sender, RoutedEventArgs e)
     {
+        using var maintenanceOperation = PicotooPet.Desktop.Services.MaintenanceUiOperation.Begin();
         if (DataContext is not FilmStudioPageViewModel model
             || AssetProjectSelector.SelectedItem is not ProjectRecord { Status: "Active" } project
             || sender is not WpfButton { Tag: string role }

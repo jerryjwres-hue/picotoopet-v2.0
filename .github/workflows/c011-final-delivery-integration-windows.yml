@@ -92,11 +92,12 @@ jobs:
           Write-Host 'C011_INTEGRATION_WINDOWS=PASS'
 
       - name: Run original C010A QA media and receipt smoke on real Windows
+        timeout-minutes: 10
         run: |
           $log = Join-Path $env:RUNNER_TEMP 'c010a-real-windows.log'
-          & dotnet run --project tests/PicotooPet.FinalVideoQa.SmokeTests/PicotooPet.FinalVideoQa.SmokeTests.csproj -c Release -- --real *> $log
+          & dotnet run --project tests/PicotooPet.FinalVideoQa.SmokeTests/PicotooPet.FinalVideoQa.SmokeTests.csproj -c Release -- --real 2>&1 |
+            Tee-Object -FilePath $log | ForEach-Object { Write-Host $_ }
           $exit = $LASTEXITCODE
-          Get-Content $log | Write-Host
           if ($exit -ne 0) { throw "C010A_REAL_WINDOWS_EXIT=$exit" }
           $output = Get-Content $log -Raw
           foreach ($marker in @('QA_MEDIA_POLICY=PASS','QA_REAL_CORRUPT_PACKET_DECODE_TIMEOUT_CANCEL=PASS')) {

@@ -33,7 +33,11 @@ public sealed partial class MacCoreProductionClient : IAsyncDisposable
     }
 
     /// <summary>从现有 Mac Core 配对信息创建客户端；不接受 ComfyUI endpoint。</summary>
-    public static MacCoreProductionClient Create(MacCoreClientOptions options)
+    public static MacCoreProductionClient Create(MacCoreClientOptions options) => Create(options, useProxy: true);
+
+    internal static MacCoreProductionClient CreateDirect(MacCoreClientOptions options) => Create(options, useProxy: false);
+
+    private static MacCoreProductionClient Create(MacCoreClientOptions options, bool useProxy)
     {
         ArgumentNullException.ThrowIfNull(options);
         var handler = new SocketsHttpHandler
@@ -43,6 +47,8 @@ public sealed partial class MacCoreProductionClient : IAsyncDisposable
             ConnectTimeout = options.ConnectTimeout,
             MaxConnectionsPerServer = 4,
             AllowAutoRedirect = false,
+            UseProxy = useProxy,
+            UseCookies = useProxy,
             AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
         };
         var client = new HttpClient(handler, disposeHandler: true)
@@ -52,6 +58,11 @@ public sealed partial class MacCoreProductionClient : IAsyncDisposable
         };
         return new MacCoreProductionClient(client, options.Token, ownsClient: true);
     }
+
+    // Staging only reads an existing authenticated, settled research receipt.
+    internal Task<JsonElement> GetKeyframeResearchReceiptAsync(string researchJobId, CancellationToken cancellationToken) =>
+        SendJsonAsync<JsonElement>(HttpMethod.Get, $"api/v1/production/keyframe-research/{Escape(researchJobId)}",
+            null, cancellationToken);
 
     public Task<ProductionEligibleCreativeRecord[]> GetEligibleAsync(
         CancellationToken cancellationToken = default) =>
@@ -110,6 +121,13 @@ public sealed partial class MacCoreProductionClient : IAsyncDisposable
         string productionJobId, CancellationToken cancellationToken = default) =>
         SendJsonAsync<ProductionDelegatedWanAdmissionRecord>(
             HttpMethod.Get, $"api/v1/production/jobs/{Escape(productionJobId)}/delegated-wan-admission",
+            null, cancellationToken);
+
+    // An older desktop must never see these on the standing admission endpoint.
+    public Task<ProductionDelegatedWanAdmissionRecord> GetScopedWanAdmissionAsync(
+        string productionJobId, CancellationToken cancellationToken = default) =>
+        SendJsonAsync<ProductionDelegatedWanAdmissionRecord>(
+            HttpMethod.Get, $"api/v1/production/jobs/{Escape(productionJobId)}/scoped-wan-admission",
             null, cancellationToken);
 
     public Task<ProductionPlanRecord> GetPlanAsync(

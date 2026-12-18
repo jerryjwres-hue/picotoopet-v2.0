@@ -73,7 +73,9 @@ public sealed record ProductionDelegatedWanAdmissionRecord(
     [property: JsonPropertyName("production_job_id")] string ProductionJobId,
     [property: JsonPropertyName("plan_digest")] string PlanDigest,
     [property: JsonPropertyName("approval_id")] string ApprovalId,
-    [property: JsonPropertyName("approval_request_digest")] string ApprovalRequestDigest);
+    [property: JsonPropertyName("approval_request_digest")] string ApprovalRequestDigest,
+    [property: JsonPropertyName("scope_kind")] string? ScopeKind = null,
+    [property: JsonPropertyName("expires_at")] DateTimeOffset? ExpiresAt = null);
 
 public sealed record ProductionReferenceDescriptorV11Record(
     [property: JsonPropertyName("approval_id")] string ApprovalId,

@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using PicotooPet.Desktop.Core.Contracts;
@@ -36,6 +37,8 @@ internal static class Program
         Console.WriteLine("C011_INVALID_DATA_NO_RETRY=PASS");
         await GuiOnlyReadsPersistedQaAsync();
         Console.WriteLine("P0_GUI_ONLY_READS_PERSISTED_QA=PASS");
+        await ProjectionReplayTests.RunAsync();
+        Console.WriteLine("C011_PROJECTION_REUSE_ONLY=PASS");
         await GuiRevokedProjectionCannotOpenAsync();
         Console.WriteLine("P0_GUI_REVOKED_QA_INDEX=PASS");
         await ConcurrentOpenAsync();
@@ -313,8 +316,25 @@ internal static class Program
         {
             await WaitAsync(background, original, GoalDeliveryPhase.DeliveryReady);
         }
-        var persisted = await store.ReadAsync(original.GoalId, original.ProductionJobId!, CancellationToken.None);
-        Check(persisted is not null, "WORKER_DID_NOT_PERSIST_QA");
+        var persisted = await store.ReadAsync(original.GoalId, original.ProductionJobId!, CancellationToken.None)
+            ?? throw new InvalidOperationException("C011_ASSERT_WORKER_DID_NOT_PERSIST_QA");
+        var projectionPath = Directory.GetFiles(Path.Combine(f.Root, "p0-durable-delivery"), "*.json").Single();
+        var projectionBytes = await File.ReadAllBytesAsync(projectionPath);
+        var receiptBytes = await File.ReadAllBytesAsync(persisted.Receipt.ReceiptPath);
+        var videoBytes = await File.ReadAllBytesAsync(persisted.Candidate.FilePath);
+
+        // A new worker sees reused media and an existing C010A PASS receipt for exactly the same Core facts.
+        f.Input = f.Input with { C004 = f.Input.C004 with { Reused = true } };
+        var reuseOnlyQa = LifecycleTests.Service(f, new NeverRunner());
+        await using (var replay = Coordinator(
+            f, launcher, false, false, authorityOverride: SameCore, qaOverride: reuseOnlyQa.VerifyAsync,
+            projection: store, backgroundProduction: true))
+        {
+            await WaitAsync(replay, original, GoalDeliveryPhase.DeliveryReady);
+        }
+        Check(Enumerable.SequenceEqual(projectionBytes, await File.ReadAllBytesAsync(projectionPath)), "C004_REPLAY_PROJECTION_UNCHANGED");
+        Check(Enumerable.SequenceEqual(receiptBytes, await File.ReadAllBytesAsync(persisted.Receipt.ReceiptPath)), "C004_REPLAY_RECEIPT_UNCHANGED");
+        Check(Enumerable.SequenceEqual(videoBytes, await File.ReadAllBytesAsync(persisted.Candidate.FilePath)), "C004_REPLAY_VIDEO_UNCHANGED");
 
         // ── WPF restore is read-only; a forbidden composer would throw immediately. ──
         await using (var gui = Coordinator(
@@ -327,7 +347,7 @@ internal static class Program
             Check(launcher.Opens == 1, "GUI_SINGLE_OPEN");
 
             // ── Open must rehash bytes, even when the GUI snapshot was previously Ready. ──
-            await File.AppendAllTextAsync(persisted!.Candidate.FilePath, "tampered");
+            await File.AppendAllTextAsync(persisted.Candidate.FilePath, "tampered");
             Check(!await gui.OpenCurrentAsync(), "GUI_TAMPERED_VIDEO_REFUSED");
             Check(launcher.Opens == 1, "GUI_TAMPER_DOES_NOT_LAUNCH");
         }

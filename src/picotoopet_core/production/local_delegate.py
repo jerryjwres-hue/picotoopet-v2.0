@@ -15,6 +15,28 @@ from picotoopet_core.config.owner_registry import load_owner_review_registry
 from picotoopet_core.security.owner_principal import resolve_owner_principal
 
 _MAX_REQUEST_BYTES = 64 * 1024
+_STAGED_DENIALS = frozenset({
+    "DELEGATED_WAN_STANDING_SOURCE_UNAVAILABLE",
+    "DELEGATED_WAN_SINGLE_SOURCE_UNAVAILABLE",
+    "DELEGATED_WAN_SINGLE_RESEARCH_SCOPE_CHANGED",
+    "DELEGATED_WAN_STAGED_ROUND_MISMATCH",
+    "DELEGATED_WAN_STAGED_OUTPUT_MISMATCH",
+    "DELEGATED_REFERENCE_FINISHED_ROUND_REQUIRED",
+    "DELEGATED_REFERENCE_OUTPUT_MISMATCH",
+    "DELEGATED_REFERENCE_GRANT_INACTIVE",
+    "DELEGATED_REFERENCE_SUBJECT_FORBIDDEN",
+    "REFERENCE_DELEGATED_BATCH_ALREADY_EXISTS",
+    "REFERENCE_IDEMPOTENCY_CONFLICT",
+    "REFERENCE_DELEGATION_CONFLICT",
+})
+
+
+class StagedWanDenied(ValueError):
+    """Fixed client guidance. Never forward a server message or request body."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
 
 
 def _uuid(value: object) -> str:
@@ -39,9 +61,10 @@ def invoke_local_delegate(settings, credential_id: str, action: str, payload: di
                           *, job_id: str | None = None) -> dict:
     """Use a pre-existing independent grant, never the generic device credential."""
     # 01. Closed operations and fixed local transport; caller cannot supply a URL.
-    if action == "prepare-wan" and job_id is None:
+    preparing = action in ("prepare-wan", "prepare-wan-staged", "prepare-wan-once")
+    if preparing and job_id is None:
         permission = "production.reference.batch"
-        path = "/api/v1/production/references/batches/delegated/prepare-wan"
+        path = "/api/v1/production/references/batches/delegated/" + action
     elif action == "approve-keyframes" and job_id is not None:
         permission = "production.keyframe.full_round"
         path = f"/api/v1/production/keyframe-research/{_uuid(job_id)}/delegated-approve"
@@ -73,6 +96,13 @@ def invoke_local_delegate(settings, credential_id: str, action: str, payload: di
                           follow_redirects=False, timeout=60.0) as client:
             response = client.post(path, json=payload, headers={"Authorization": f"Bearer {secret}"})
             if response.status_code not in (200, 201):
+                if action in ("prepare-wan-staged", "prepare-wan-once") and len(response.content) <= 4096:
+                    try:
+                        code = response.json()["error"]["code"]
+                    except (TypeError, KeyError, ValueError):
+                        code = None
+                    if isinstance(code, str) and code in _STAGED_DENIALS:
+                        raise StagedWanDenied(code)
                 raise ValueError(f"LOCAL_DELEGATE_HTTP_{response.status_code}")
             body = response.json()
     except httpx.HTTPError:
@@ -80,7 +110,7 @@ def invoke_local_delegate(settings, credential_id: str, action: str, payload: di
 
     # 04. Return only exact typed receipt identities, not arbitrary server text.
     try:
-        if action == "prepare-wan":
+        if preparing:
             batch, job = body["reference_batch"], body["production_job"]
             result = {"approval_id": _uuid(batch["approval_id"]),
                       "approval_status": _status(batch["status"], ("Approved",)),

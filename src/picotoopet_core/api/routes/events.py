@@ -11,6 +11,8 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 router = APIRouter()
 
+_EVENT_BURST_LIMIT = 32
+
 
 @router.websocket("/events")
 async def events(websocket: WebSocket) -> None:
@@ -47,12 +49,23 @@ async def events(websocket: WebSocket) -> None:
     async def send_events() -> None:
         """先重放持久事件，再消费实时事件并跳过重复序号。"""
 
+        events_until_yield = _EVENT_BURST_LIMIT
+
+        async def send_event(envelope: dict[str, Any]) -> None:
+            nonlocal events_until_yield
+            async with send_lock:
+                await websocket.send_json(envelope)
+            events_until_yield -= 1
+            if events_until_yield == 0:
+                # A ready queue and writable socket may not suspend; let control messages
+                # acquire the same send lock between bounded event bursts.
+                events_until_yield = _EVENT_BURST_LIMIT
+                await asyncio.sleep(0)
+
         last_sequence = after_sequence
         replay        = services.outbox.list_after(last_sequence, limit=2000)
         for event in replay:
-            envelope = event.to_envelope()
-            async with send_lock:
-                await websocket.send_json(envelope)
+            await send_event(event.to_envelope())
             last_sequence = event.sequence
 
         while True:
@@ -60,8 +73,7 @@ async def events(websocket: WebSocket) -> None:
             sequence = event.get("sequence")
             if isinstance(sequence, int) and sequence <= last_sequence:
                 continue
-            async with send_lock:
-                await websocket.send_json(event)
+            await send_event(event)
             if isinstance(sequence, int):
                 last_sequence = sequence
 

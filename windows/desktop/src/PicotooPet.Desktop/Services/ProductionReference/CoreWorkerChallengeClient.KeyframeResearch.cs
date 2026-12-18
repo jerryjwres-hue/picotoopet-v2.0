@@ -128,6 +128,9 @@ internal sealed partial class CoreWorkerChallengeClient
         Func<CancellationToken, Task>? beforePrepost = null)
     {
         gpu.RequireOwnedBy(journal);
+        // An exact Wan window is not authority to claim or POST this research task.
+        // Shared GPU exclusion also prevents arming Wan halfway through this task.
+        P0ThreeShotAcceptanceGate.RequireNoScopedWanReservation();
         files.RequireLive();
         var job = scope.GetProperty("job_id").GetString()!;
         var task = scope.GetProperty("task_id").GetString()!;
@@ -171,6 +174,7 @@ internal sealed partial class CoreWorkerChallengeClient
             // Finish potentially slow local readiness IO BEFORE the final live
             // authorization check. Nothing may await /queue after this receipt.
             if (beforePrepost is not null) await beforePrepost(token).ConfigureAwait(false);
+            P0ThreeShotAcceptanceGate.RequireNoScopedWanReservation();
             files.RequireLive();
             foreach (var snapshot in snapshots) await snapshot.RecheckForWitnessAsync(token).ConfigureAwait(false);
             using var result = await PostAsync(KeyframeRoute(job) + "/prepost",
