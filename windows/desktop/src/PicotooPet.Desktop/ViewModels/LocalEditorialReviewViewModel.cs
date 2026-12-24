@@ -50,6 +50,7 @@ public sealed class LocalEditorialReviewViewModel : ObservableObject
         internal Task Task { get; set; } = System.Threading.Tasks.Task.CompletedTask;
         internal bool Stopping { get; set; }
         internal long LastPts { get; set; } = -1;
+        internal LocalEditorialPlaybackProgress? LastProgress { get; set; }
         public void Dispose()
         {
             Cancellation.Dispose();
@@ -104,6 +105,8 @@ public sealed class LocalEditorialReviewViewModel : ObservableObject
     public void Clear()
     {
         RequestPlaybackStop();
+        if (IsOfflinePlaybackEnabled && _playback is null)
+            PlaybackStatus = "Select a verified local cut, then Play. Sound is muted by default.";
         _generation++;
         // The task disposing this token source still owns it; do not dispose while hashing.
         _active?.Cancel();
@@ -229,7 +232,7 @@ public sealed class LocalEditorialReviewViewModel : ObservableObject
         _playbackDispatcher!.VerifyAccess();
         _isPaused = !_isPaused;
         operation.Control.Paused = _isPaused;
-        PlaybackStatus = _isPaused ? "Pause requested." : "Resume requested.";
+        PlaybackStatus = _isPaused ? "Pause requested; awaiting native acknowledgement." : "Resume requested; awaiting native acknowledgement.";
         RefreshPlaybackActions();
     }
 
@@ -239,7 +242,7 @@ public sealed class LocalEditorialReviewViewModel : ObservableObject
         _playbackDispatcher!.VerifyAccess();
         _isMuted = !_isMuted;
         operation.Control.Muted = _isMuted;
-        PlaybackStatus = _isMuted ? "Session sound muted." : "Session sound enabled (system volume unchanged).";
+        PlaybackStatus = _isMuted ? "Mute requested; awaiting native acknowledgement." : "Sound requested; awaiting native acknowledgement (system volume unchanged).";
         RefreshPlaybackActions();
     }
 
@@ -277,7 +280,8 @@ public sealed class LocalEditorialReviewViewModel : ObservableObject
 
     private async Task PlayCoreAsync(PlaybackOperation operation, Dispatcher dispatcher)
     {
-        string finalStatus = "Local playback ended. No release or review approval was granted.";
+        string finalStatus = "Local playback stopped. Original files unchanged.";
+        bool failed = false, workerStarted = false;
         try
         {
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(operation.Cancellation.Token);
@@ -292,19 +296,39 @@ public sealed class LocalEditorialReviewViewModel : ObservableObject
             }).Task.ConfigureAwait(false);
             if (!proceed) return;
             budget.CancelAfter(Timeout.Infinite);
+            workerStarted = true;
             await RunNativeWorkerAsync(_playbackEngine!, snapshot, operation.Control,
-                frame => PresentFrame(dispatcher, operation, snapshot, frame), operation.Cancellation.Token)
+                frame => PresentFrame(dispatcher, operation, snapshot, frame),
+                progress => PresentProgress(dispatcher, operation, progress), operation.Cancellation.Token)
                 .ConfigureAwait(false);
+            if (!operation.Cancellation.IsCancellationRequested)
+            {
+                if (operation.LastProgress is { Ended: true } ended)
+                    finalStatus = ended.Describe() + " Session closed. No release or review approval was granted.";
+                else
+                {
+                    failed = true;
+                    finalStatus = new LocalEditorialPlaybackFailure(LocalEditorialPlaybackFailureStage.MissingEndAcknowledgement,
+                        unchecked((int)0x80004005), operation.LastProgress).Describe();
+                }
+            }
         }
         catch (OperationCanceledException)
         {
             finalStatus = "Local playback stopped, or verification timed out. Original files unchanged.";
         }
+        catch (LocalEditorialPlaybackDiagnosticException diagnostic)
+        {
+            failed = true;
+            finalStatus = diagnostic.Failure.Describe();
+        }
         catch (Exception e) when (e is not OutOfMemoryException and not StackOverflowException)
         {
             // A failed native/pinned-read operation must never fall through to another player.
-            // Do not expose exception bodies, paths, or private metadata in the UI.
-            finalStatus = "Local playback could not be verified or completed. No other file was opened.";
+            // Show only the fixed stage and numerical HRESULT, never exception bodies or paths.
+            failed = true;
+            finalStatus = new LocalEditorialPlaybackFailure(workerStarted ? LocalEditorialPlaybackFailureStage.Worker :
+                LocalEditorialPlaybackFailureStage.SnapshotVerification, e.HResult, operation.LastProgress).Describe();
         }
         finally
         {
@@ -320,7 +344,14 @@ public sealed class LocalEditorialReviewViewModel : ObservableObject
                         _isMuted = true; _isPaused = false; _frameShown = false;
                         // Stale or stopped sessions never display even a last queued frame.
                         PlaybackImage = null;
-                        PlaybackStatus = stopped ? "Local playback stopped. Original files unchanged." : finalStatus;
+                        // Stop arriving after a primary fault must not hide its HRESULT or Close result.
+                        // Clearing or reselecting another current cut still removes the old diagnostic.
+                        bool sameCandidate = ReferenceEquals(Current, operation.Candidate);
+                        if (stopped && !(failed && sameCandidate))
+                            PlaybackStatus = sameCandidate && operation.LastProgress is { } last
+                                ? "Local playback stopped. Last accepted: " + last.Describe()
+                                : "Local playback stopped. Original files unchanged.";
+                        else PlaybackStatus = finalStatus;
                         RefreshPlaybackActions();
                     }).Task.ConfigureAwait(false);
                 }
@@ -331,12 +362,12 @@ public sealed class LocalEditorialReviewViewModel : ObservableObject
     }
 
     private static Task RunNativeWorkerAsync(ILocalEditorialPlaybackEngine engine, LocalEditorialPlaybackSnapshot snapshot,
-        LocalEditorialPlaybackControl control, Action<LocalEditorialPlaybackFrame> present, CancellationToken ct)
+        LocalEditorialPlaybackControl control, Action<LocalEditorialPlaybackFrame> present, Action<LocalEditorialPlaybackProgress> report, CancellationToken ct)
     {
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var worker = new Thread(() =>
         {
-            try { engine.Run(snapshot, control, present, ct); completion.TrySetResult(); }
+            try { engine.Run(snapshot, control, present, report, ct); completion.TrySetResult(); }
             catch (Exception ex) { completion.TrySetException(ex); }
         }) { IsBackground = true, Name = "Local editorial playback MTA" };
         worker.SetApartmentState(ApartmentState.MTA);
@@ -372,10 +403,23 @@ public sealed class LocalEditorialReviewViewModel : ObservableObject
             }
             else bitmap.WritePixels(new Int32Rect(0, 0, facts.Width, facts.Height), frame.Pixels, stride, 0);
             _frameShown = true;
-            PlaybackStatus = _isPaused ? "Pause requested." : _isMuted
-                ? "Playing verified local cut (muted)." : "Playing verified local cut (session sound on).";
             RefreshPlaybackActions();
         }, DispatcherPriority.Render, operation.Cancellation.Token).Task.GetAwaiter().GetResult();
+    }
+
+    private void PresentProgress(Dispatcher dispatcher, PlaybackOperation operation, LocalEditorialPlaybackProgress progress)
+    {
+        if (operation.Cancellation.IsCancellationRequested || dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished) return;
+        dispatcher.InvokeAsync(() =>
+        {
+            if (!StillPlaying(operation)) return;
+            operation.LastProgress = progress;
+            // Report only values acknowledged by the validated native Tick, not the request or a
+            // synthetic timer. Native report is immutable numeric metadata; no media/path export.
+            string pending = progress.Paused != _isPaused || progress.Muted != _isMuted
+                ? " Control request pending." : "";
+            PlaybackStatus = progress.Describe() + pending;
+        }, DispatcherPriority.Background, operation.Cancellation.Token).Task.GetAwaiter().GetResult();
     }
     // Receipt values are not trusted text. Do not surface raw exception bodies or source paths.
     private static bool ExpectedFileError(Exception e) => e is IOException or InvalidDataException or UnauthorizedAccessException

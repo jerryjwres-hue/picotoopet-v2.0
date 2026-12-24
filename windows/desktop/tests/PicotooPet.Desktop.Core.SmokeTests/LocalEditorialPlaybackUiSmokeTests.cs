@@ -183,10 +183,12 @@ internal static class LocalEditorialPlaybackUiSmokeTests
         internal bool SawUnmuted => Volatile.Read(ref _unmuted) != 0;
         internal bool SawMta => Volatile.Read(ref _mta) != 0;
         internal bool BadFrame { get; set; }
+        internal bool FailAfterFrame { get; set; }
+        internal bool CompleteAfterFrame { get; set; }
         internal string? MeasuredSha { get; private set; }
 
         public void Run(LocalEditorialPlaybackSnapshot snapshot, LocalEditorialPlaybackControl control,
-            Action<LocalEditorialPlaybackFrame> present, CancellationToken ct)
+            Action<LocalEditorialPlaybackFrame> present, Action<LocalEditorialPlaybackProgress> report, CancellationToken ct)
         {
             Interlocked.Increment(ref _calls);
             if (Thread.CurrentThread.GetApartmentState() == ApartmentState.MTA) Volatile.Write(ref _mta, 1);
@@ -205,13 +207,32 @@ internal static class LocalEditorialPlaybackUiSmokeTests
             try
             {
                 present(frame);
+                var progress = new LocalEditorialPlaybackProgress(1_250_000, 1_250_000, snapshot.Facts.Duration.Ticks,
+                    0, 6000, 6000, 48000, false, true, false);
+                report(progress);
+                if (FailAfterFrame)
+                    throw new LocalEditorialPlaybackDiagnosticException(LocalEditorialPlaybackDiagnosticsSmokeTests.ExampleFailure());
+                if (CompleteAfterFrame)
+                {
+                    long end = snapshot.Facts.Duration.Ticks;
+                    report(progress with { ClockPts100ns = end, LastValidClock100ns = end,
+                        PcmSubmittedFrames = (ulong)(end * snapshot.Facts.AudioSampleRate / TimeSpan.TicksPerSecond), Ended = true });
+                    return;
+                }
                 while (!ct.WaitHandle.WaitOne(10))
                 {
-                    if (control.Paused) Volatile.Write(ref _paused, 1);
-                    if (!control.Muted) Volatile.Write(ref _unmuted, 1);
+                    bool paused = control.Paused, muted = control.Muted;
+                    if (paused) Volatile.Write(ref _paused, 1);
+                    if (!muted) Volatile.Write(ref _unmuted, 1);
+                    if (progress.Paused != paused || progress.Muted != muted)
+                    {
+                        progress = progress with { Paused = paused, Muted = muted };
+                        report(progress);
+                    }
                 }
-                // A completion after stop must not resurrect an old image.
+                // A completion after stop must not resurrect an old image or false acknowledged clock.
                 present(frame);
+                report(progress with { ClockPts100ns = 2_500_000, LastValidClock100ns = 2_500_000 });
             }
             finally { Interlocked.Increment(ref _stops); }
         }
@@ -241,7 +262,7 @@ internal static class LocalEditorialPlaybackUiSmokeTests
         Finish(model.LoadCutAsync(project, receipt));
         SmokeAssert.True(model.Current is not null && model.CanPlay && engine.Calls == 0, "No autoplay after actual verified receipt");
         var first = model.PlayAsync();
-        PumpUntil(() => model.PlaybackImage is WriteableBitmap);
+        PumpUntil(() => model.PlaybackImage is WriteableBitmap && model.PlaybackStatus.Contains("0.125s", StringComparison.Ordinal));
         var bitmap = (WriteableBitmap)model.PlaybackImage!;
         SmokeAssert.True(engine.Calls == 1 && engine.SawMta && engine.MeasuredSha == evidence.MediaSha256,
             "One dedicated MTA receives exact fresh re-pinned snapshot");
@@ -252,12 +273,13 @@ internal static class LocalEditorialPlaybackUiSmokeTests
         SmokeAssert.True(pixel.AsSpan().SequenceEqual(ExpectedPixel), "Actual WPF BGRA write");
         SmokeAssert.True(model.IsMuted && model.CanPause && model.CanStop && model.CanToggleSound && !model.CanPlay, "Actual active state");
         model.PauseOrResume();
-        PumpUntil(() => engine.SawPaused);
+        PumpUntil(() => engine.SawPaused && model.PlaybackStatus.Contains("Paused (acknowledged)", StringComparison.Ordinal));
         SmokeAssert.True(model.IsPaused, "Pause requests same worker session");
         model.ToggleSound();
-        PumpUntil(() => engine.SawUnmuted);
+        PumpUntil(() => engine.SawUnmuted && model.PlaybackStatus.Contains("sound on", StringComparison.Ordinal));
         SmokeAssert.True(!model.IsMuted, "Explicit Sound enables only this session");
         model.PauseOrResume();
+        PumpUntil(() => model.PlaybackStatus.Contains("Playing (acknowledged)", StringComparison.Ordinal));
         SmokeAssert.True(!model.IsPaused && engine.Calls == 1, "Resume keeps the same session");
         Finish(model.StopPlaybackAsync());
         Finish(first);
@@ -269,13 +291,31 @@ internal static class LocalEditorialPlaybackUiSmokeTests
         model.Clear();
         SmokeAssert.True(model.Current is null && model.PlaybackImage is null, "Reselect/unload clears old frame immediately");
         Finish(second);
-        SmokeAssert.True(engine.Stops == 2 && model.PlaybackImage is null && !model.CanPlay, "Late old generation cannot reappear");
+        SmokeAssert.True(engine.Stops == 2 && model.PlaybackImage is null && !model.CanPlay &&
+            !model.PlaybackStatus.Contains("2.500s", StringComparison.Ordinal), "Late old generation image or status cannot reappear");
 
         Finish(model.LoadCutAsync(project, receipt));
         engine.BadFrame = true;
         Finish(model.PlayAsync());
         SmokeAssert.True(model.PlaybackImage is null && engine.Stops == 3 && model.CanPlay, "Malformed frame fails closed");
         engine.BadFrame = false;
+
+        engine.FailAfterFrame = true;
+        Finish(model.PlayAsync());
+        SmokeAssert.True(model.PlaybackImage is null && engine.Stops == 4 && model.CanPlay &&
+            model.PlaybackStatus.Contains("0x80040702", StringComparison.Ordinal) &&
+            model.PlaybackStatus.Contains("stage 26", StringComparison.Ordinal) &&
+            model.PlaybackStatus.Contains("Close returned 0x80004005", StringComparison.Ordinal),
+            "Actual UI displays primary failure and separate Close failure, not generic error");
+        engine.FailAfterFrame = false;
+        engine.CompleteAfterFrame = true;
+        Finish(model.PlayAsync());
+        SmokeAssert.True(engine.Stops == 5 && model.PlaybackImage is null && model.CanPlay &&
+            model.PlaybackStatus.Contains("Ended (acknowledged)", StringComparison.Ordinal) &&
+            model.PlaybackStatus.Contains("1.000s", StringComparison.Ordinal) &&
+            model.PlaybackStatus.Contains("PCM submitted 48000", StringComparison.Ordinal),
+            "Actual acknowledged synthetic end and numeric summary remain visible after session closes");
+        engine.CompleteAfterFrame = false;
 
         // Real receipt evidence is stale even when substitute file bytes match. Playback must
         // freshly re-pin the selected root/leaf; the worker may not be entered for a replacement.
@@ -287,7 +327,7 @@ internal static class LocalEditorialPlaybackUiSmokeTests
         {
             File.Copy(backup, path);
             Finish(model.PlayAsync());
-            SmokeAssert.True(engine.Calls == 3 && model.PlaybackImage is null, "Stale same-byte leaf cannot reach native engine");
+            SmokeAssert.True(engine.Calls == 5 && model.PlaybackImage is null, "Stale same-byte leaf cannot reach native engine");
         }
         finally
         {
