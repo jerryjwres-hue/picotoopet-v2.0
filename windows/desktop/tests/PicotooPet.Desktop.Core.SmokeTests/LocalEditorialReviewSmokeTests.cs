@@ -68,6 +68,116 @@ internal static class LocalEditorialReviewSmokeTests
         throw new InvalidOperationException("LOCAL_EDITORIAL_UNEXPECTED_ACCEPTANCE:" + reason);
     }
 
+
+    // A second, unversioned historical producer pair has a distinct exact shape and filename.
+    // These are deliberately invented synthetic bytes; no genuine project receipts or paths.
+    private static string CheckRepairReceipt(Type reader, string project, string s1, string s2,
+        string native, string preview, string outside)
+    {
+        var dir = Path.Combine(project, "private-repair"); Directory.CreateDirectory(dir);
+        var repaired = Path.Combine(dir, "native-receipt.json");
+        var repairedPreview = Path.Combine(dir, "preview-receipt.json");
+        Write(repaired, new
+        {
+            native_file = native, native_sha256 = Hash(native), frames = 7, seconds = 7.0 / 24, fps = 24,
+            native_raster = new[] { 320, 640 }, old_master_sha256 = Hash(s2),
+            all_decoded_picture_matches_selected_sources = true, original_mix_pcm_all_identical = true,
+            decoded_picture_sha256 = Hash(native), pcm_sha256 = Hash(s1),
+            ledger = new[] {
+                new { id = "X1", path = s1, sha256 = Hash(s1), timeline = FirstShotTimeline, frames = 3,
+                    source = new { file = outside, sha256 = Hash(outside), source = "prior-unavailable", source_sha256 = Hash(s2) } },
+                new { id = "X2", path = s2, sha256 = Hash(s2), timeline = SecondShotTimeline, frames = 4,
+                    source = new { file = Path.Combine(dir, "unavailable-history.mp4"), sha256 = Hash(s2),
+                        source = "prior-unavailable", source_sha256 = Hash(outside) } }
+            },
+            changed_footage = "local repair", status = "private actual R2; final independent QA required"
+        });
+        Write(repairedPreview, new {
+            file = preview, sha256 = Hash(preview), bytes = 4, duration = 7.0 / 24, frames = 7, fps = 24,
+            native_raster = new[] { 320, 640 }, delivery_raster = new[] { 640, 1280 },
+            subtitle_ass_sha256 = Hash(s2), caption_cues = 2, native_sha256 = Hash(native),
+            source_audio = "same authenticated original prior native mix, re-encoded AAC only",
+            status = "private, final independent QA pending"
+        });
+        var original = File.ReadAllText(repaired);
+        var originalPeer = File.ReadAllText(repairedPreview);
+        object Read() => Invoke(reader, "ReadCutAsync", project, repaired, CancellationToken.None);
+        object evidence;
+        try { evidence = Read(); }
+        catch (InvalidDataException ex) when (ex.Message == "LOCAL_EDITORIAL_ASSEMBLY_RECEIPT_REQUIRED")
+        {
+            // The previous native GREEN reader refuses the new filename before reading the pair.
+            // Hosted test-only RED must fail at this specific regression, not an arbitrary failure.
+            throw new InvalidOperationException("LOCAL_EDITORIAL_REPAIR_READER_RED: native receipt family unsupported", ex);
+        }
+        SmokeAssert.Equal(Hash(preview), Get(evidence, "MediaSha256").ToString(), "Repair preview actual bytes");
+        SmokeAssert.Equal(Hash(repaired), Get(evidence, "ReceiptSha256").ToString(), "Original native receipt fingerprint");
+        SmokeAssert.Equal(Hash(repairedPreview), Get(evidence, "RelatedReceiptSha256").ToString(), "Original paired preview fingerprint");
+        SmokeAssert.Equal(7, (int)Get(evidence, "FrameCount"), "Repair timeline frame count");
+        SmokeAssert.Equal("320x640", Get(evidence, "NativeGeometry").ToString(), "Native raster");
+        SmokeAssert.Equal("640x1280", Get(evidence, "DeliveryGeometry").ToString(), "Delivery raster");
+        SmokeAssert.Equal("NONE", Get(evidence, "Authority").ToString(), "Repair receipt cannot convey authority");
+        SmokeAssert.Equal(false, (bool)Get(evidence, "CanQueue"), "Repair receipt never queues");
+        SmokeAssert.Equal(false, (bool)Get(evidence, "CanPublish"), "Repair receipt never publishes");
+        var rows = ((System.Collections.IEnumerable)Get(evidence, "Shots")).Cast<object>().ToArray();
+        SmokeAssert.Equal(2, rows.Length, "Only top-level selected source rows, not embedded historical sources");
+        SmokeAssert.Equal(3, (int)Get(rows[0], "EndFrame"), "First range");
+        SmokeAssert.Equal(7, (int)Get(rows[1], "EndFrame"), "Complete range");
+        SmokeAssert.Equal(Hash(s1), Get(rows[0], "SourceSha256").ToString(), "First actual selected bytes");
+        SmokeAssert.Equal(Hash(s2), Get(rows[1], "SourceSha256").ToString(), "Second actual selected bytes");
+        SmokeAssert.Equal(4L, (long)Get(rows[1], "SourceBytes"), "Measured selected bytes");
+        var detail = Get(evidence, "Detail").ToString()!;
+        SmokeAssert.True(detail.Contains("原生母带实测", StringComparison.Ordinal) &&
+            detail.Contains("未核验历史溯源", StringComparison.Ordinal), "State measured native length and unverified embedded provenance");
+
+        void RejectNative(string reason, Action<JsonNode> mutate)
+        {
+            var j = JsonNode.Parse(original)!; mutate(j); Write(repaired, j);
+            Reject(() => Read(), reason); File.WriteAllText(repaired, original);
+        }
+        void RejectPeer(string reason, Action<JsonNode> mutate)
+        {
+            var j = JsonNode.Parse(originalPeer)!; mutate(j); Write(repairedPreview, j);
+            Reject(() => Read(), reason); File.WriteAllText(repairedPreview, originalPeer);
+        }
+        RejectNative("unknown repair schema version", j => j["schema_version"] = "unknown");
+        RejectNative("hybrid old and new shape", j => j["shot_ledgers"] = new JsonArray());
+        RejectNative("missing required repair claim", j => j.AsObject().Remove("original_mix_pcm_all_identical"));
+        RejectNative("not private native state", j => j["status"] = "public");
+        RejectNative("false historical frame claim", j => j["all_decoded_picture_matches_selected_sources"] = false);
+        RejectNative("wrong native master hash", j => j["native_sha256"] = Hash(s1));
+        RejectNative("duplicate selected id", j => j["ledger"]![1]!["id"] = "X1");
+        RejectNative("incomplete timeline", j => j["ledger"]![1]!["timeline"]![0] = 4);
+        RejectNative("bad native duration", j => j["seconds"] = 7.0);
+        RejectNative("unknown row field", j => j["ledger"]![0]!["another_source"] = new JsonObject());
+        RejectNative("selected source escape", j => j["ledger"]![0]!["path"] = outside);
+        RejectNative("formal authority nested in opaque history",
+            j => j["ledger"]![0]!["source"]!["approval_id"] = "not-authority");
+        RejectPeer("wrong master peer", j => j["native_sha256"] = Hash(s2));
+        RejectPeer("mismatched peer native geometry", j => j["native_raster"]![0] = 321);
+        RejectPeer("mismatched peer FPS", j => j["fps"] = 25);
+        RejectPeer("mismatched peer frame count", j => j["frames"] = 6);
+        RejectPeer("bad delivery duration", j => j["duration"] = 10.0);
+        RejectPeer("mismatched preview length", j => j["bytes"] = 3);
+        RejectPeer("not private peer state", j => j["status"] = "public");
+        RejectPeer("mixed old preview shape", j => j["actual_frames"] = 7);
+        File.WriteAllText(repaired, original.Insert(original.LastIndexOf('}'), ",\"frames\":7"));
+        Reject(() => Read(), "duplicate native JSON key"); File.WriteAllText(repaired, original);
+        File.WriteAllText(repairedPreview, originalPeer.Insert(originalPeer.LastIndexOf('}'), ",\"fps\":24"));
+        Reject(() => Read(), "duplicate preview JSON key"); File.WriteAllText(repairedPreview, originalPeer);
+        var unrelated = Path.Combine(dir, "other.json"); File.WriteAllText(unrelated, original);
+        Reject(() => Invoke(reader, "ReadCutAsync", project, unrelated, CancellationToken.None), "unknown file name");
+        foreach (var media in new[] { s1, native, preview })
+        {
+            var bytes = File.ReadAllBytes(media);
+            try { File.WriteAllBytes(media, new byte[] { 99, 98, 97, 96 }); Reject(() => Read(), "tampered selected bytes"); }
+            finally { File.WriteAllBytes(media, bytes); }
+        }
+        SmokeAssert.True(File.ReadAllText(repaired) == original && File.ReadAllText(repairedPreview) == originalPeer,
+            "Native reader never rewrites producer receipts");
+        return repaired;
+    }
+
     private static ResourceDictionary LoadCheckedInAppResources(Assembly desktop)
     {
         // Only the exact checked-in Application.Resources children are read as dictionaries.
@@ -436,6 +546,13 @@ internal static class LocalEditorialReviewSmokeTests
             Task StartLoad() => (Task)(load.Invoke(local, [project, edl]) ?? throw new InvalidOperationException("Missing VM task"));
             void LoadVm() => WaitUi(StartLoad());
             object? Current() => local.GetType().GetProperty("Current")?.GetValue(local);
+            var nativeRepairReceipt = CheckRepairReceipt(reader, project, s1, s2, native, preview, outside);
+            WaitUi((Task)(load.Invoke(local, [project, nativeRepairReceipt])
+                ?? throw new InvalidOperationException("Missing native repair VM task")));
+            Layout();
+            SmokeAssert.True(Current() is not null && grid.Items.Count == 2 &&
+                Get(Current()!, "ReceiptSha256").ToString() == Hash(nativeRepairReceipt),
+                "Actual existing FilmStudio grid renders the repair receipt, not prior evidence");
             LoadVm(); Layout();
             SmokeAssert.True(Current() is not null && grid.Items.Count == 2 &&
                 grid.ItemsSource is System.Collections.IEnumerable, "Actual template row binding renders two ledger rows");

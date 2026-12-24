@@ -163,6 +163,28 @@ jobs:
           Write-Host "LOCAL_EDITORIAL_REVIEW_GREEN_CONFIRMED; EXIT=0; FORMAL_RELEASE=NO"
           exit 0
 
+
+      # Test-only native baseline: success requires the exact unsupported-family failure.
+      - name: Native repair receipt exact RED (hosted only)
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/validation/local-editorial-repair-r4-20261224' && inputs.runner_target == 'windows-2025'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $lines = @(dotnet run `
+            --project windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj `
+            --configuration Release `
+            --no-build `
+            -- `
+            --local-editorial-review-only 2>&1 | ForEach-Object { $_.ToString() })
+          $code = $LASTEXITCODE
+          $lines | Write-Host
+          $top = @($lines | Where-Object { $_ -match "PHASE2_CORE_SMOKE=FAIL \| System\.InvalidOperationException: LOCAL_EDITORIAL_REPAIR_READER_RED: native receipt family unsupported" })
+          $cause = @($lines | Where-Object { $_ -match "System\.IO\.InvalidDataException: LOCAL_EDITORIAL_ASSEMBLY_RECEIPT_REQUIRED" })
+          if ($code -ne 1 -or $top.Count -ne 1 -or $cause.Count -lt 1) { throw "Exact repair baseline RED failed: exit=$code" }
+          Write-Host "LOCAL_EDITORIAL_REPAIR_BASELINE_RED_CONFIRMED; EXIT=1; FORMAL_RELEASE=NO"
+          $global:LASTEXITCODE = 0
+          exit 0
+
       - name: Verify native diagnostics EXE never transmits Bearer over plaintext LAN
         shell: powershell
         run: |
