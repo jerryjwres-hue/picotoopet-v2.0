@@ -56,8 +56,8 @@ jobs:
         with:
           # Use the exact source HEAD, not the temporary pull-request merge commit.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          # Exact parent is needed only by these two tests-only proofs.
-          fetch-depth: ${{ (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r7-offline-ime-red-20261224' || github.ref == 'refs/heads/validation/r7-offline-diagnostic-red-20261224')) && '2' || '1' }}
+          # Exact parent is needed only by these tests-only proofs.
+          fetch-depth: ${{ (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r7-offline-ime-red-20261224' || github.ref == 'refs/heads/validation/r7-offline-diagnostic-red-20261224' || github.ref == 'refs/heads/validation/r7-aac-drain-suffix-red-20261224')) && '2' || '1' }}
 
 
       - name: Install exact .NET SDK on IME tests-only ref
@@ -87,6 +87,14 @@ jobs:
         run: |
           & ./scripts/ci/Invoke-R7DiagnosticRed.ps1
           throw 'R7_DIAGNOSTIC_RED_UNEXPECTED_RETURN_NEVER_PACKAGE'
+
+      - name: Actual tests-only bounded AAC drain suffix RED
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r7-aac-drain-suffix-red-20261224'
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          & ./scripts/ci/Invoke-R7AacDrainRed.ps1
+          throw 'R7_AAC_DRAIN_RED_UNEXPECTED_RETURN_NEVER_PACKAGE'
 
       - name: Pin reviewed R7 product, native adapter and unchanged lifecycle before official acceptance
         if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224'

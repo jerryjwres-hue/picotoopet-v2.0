@@ -56,6 +56,73 @@ int main() {
     check(!pcmDeclaredDurationOk(53333,1024,1024,false,48000),"partial midstream PCM forbidden");
     check(!pcmDeclaredDurationOk(53333,1024,128,true,48000),"partial duration must match retained PCM");
     check(validPcmQueue(48000,96000) && !validPcmQueue(48000,96001),"PCM queue bounded");
+    // R7_AAC_DRAIN_SUFFIX_REQUIRED. Numeric synthetic 100-ms example only:
+    // full selected 4800 PCM frames already submitted, 5 full decoded AAC
+    // packets (5120 frames), exact EOF/drain with one accepted packet pending.
+    AacDrainSuffixContext suffix{};
+    suffix.rate=48000;suffix.duration=1000000;suffix.pcmFirst=0;suffix.mediaOrigin=0;
+    suffix.decoded=5120;suffix.skipped=0;suffix.maximum=4800;suffix.submitted=4800;
+    suffix.pending=0;suffix.inputs=6;suffix.outputs=5;
+    suffix.originKnown=true;suffix.trimmedTail=true;suffix.sourceEof=true;suffix.draining=true;
+    const auto tailPts=1066667ll;
+    check(aacDrainSuffixPtsAllowed(suffix,tailPts),"one actual contiguous out-of-edit AAC drain packet");
+    check(aacDrainSuffixPacketAllowed(suffix,tailPts,1024,213333,-1),"whole actual drain packet duration");
+    check(aacDrainSuffixPacketAllowed(suffix,tailPts,1024,-1,-1),"decoder duration not supplied, actual count checked");
+    check(aacDrainSuffixPacketAllowed(suffix,tailPts,1024,106667,106667),
+          "short duration matches actually measured final compressed sample");
+    check(!aacDrainSuffixPacketAllowed(suffix,tailPts,1024,106667,-1),
+          "unverified short duration forbidden");
+    check(!aacDrainSuffixPacketAllowed(suffix,tailPts,1024,106667,100000),
+          "different actual compressed duration forbidden");
+    check(!aacDrainSuffixPacketAllowed(suffix,tailPts,1024,0,0),
+          "zero duration is not absent or a compressed short duration");
+    check(!aacDrainSuffixPacketAllowed(suffix,tailPts,1023,213333,-1) &&
+          !aacDrainSuffixPacketAllowed(suffix,tailPts,1025,213333,-1),
+          "drain suffix exactly one AAC frame only");
+    check(!aacDrainSuffixPtsAllowed(suffix,999999) &&
+          !aacDrainSuffixPtsAllowed(suffix,1000000) &&
+          !aacDrainSuffixPtsAllowed(suffix,tailPts+1000) &&
+          !aacDrainSuffixPtsAllowed(suffix,tailPts-1000),
+          "strictly out of edit and actual contiguous PCM timestamp");
+    auto invalidSuffix=suffix;invalidSuffix.submitted=4799;
+    check(!aacDrainSuffixPtsAllowed(invalidSuffix,tailPts),"never conceal missing edited PCM");
+    invalidSuffix=suffix;invalidSuffix.pending=1;
+    check(!aacDrainSuffixPtsAllowed(invalidSuffix,tailPts),"never bypass outstanding edited PCM");
+    invalidSuffix=suffix;invalidSuffix.originKnown=false;
+    check(!aacDrainSuffixPtsAllowed(invalidSuffix,tailPts),"PCM origin not proven");
+    invalidSuffix=suffix;invalidSuffix.trimmedTail=false;
+    check(!aacDrainSuffixPtsAllowed(invalidSuffix,tailPts),"no actual preceding partial trim");
+    invalidSuffix=suffix;invalidSuffix.sourceEof=false;
+    check(!aacDrainSuffixPtsAllowed(invalidSuffix,tailPts),"real source EOF required");
+    invalidSuffix=suffix;invalidSuffix.draining=false;
+    check(!aacDrainSuffixPtsAllowed(invalidSuffix,tailPts),"real MFT drain required");
+    invalidSuffix=suffix;invalidSuffix.alreadyDiscarded=true;
+    check(!aacDrainSuffixPtsAllowed(invalidSuffix,tailPts),"a second discarded packet forbidden");
+    invalidSuffix=suffix;invalidSuffix.inputs=7;
+    check(!aacDrainSuffixPtsAllowed(invalidSuffix,tailPts),"exactly one accepted AAC input outstanding");
+    invalidSuffix=suffix;invalidSuffix.decoded=5121;
+    check(!aacDrainSuffixPtsAllowed(invalidSuffix,tailPts),"actual prior whole AAC decoding count");
+    invalidSuffix=suffix;invalidSuffix.duration=853333;invalidSuffix.maximum=4095;invalidSuffix.submitted=4095;
+    check(!aacDrainSuffixPtsAllowed(invalidSuffix,tailPts),"previous overflow cannot be a whole second tail");
+    invalidSuffix=suffix;invalidSuffix.maximum=4799;invalidSuffix.submitted=4799;
+    check(!aacDrainSuffixPtsAllowed(invalidSuffix,tailPts),"target must match admitted edit duration");
+    invalidSuffix=suffix;invalidSuffix.rate=0;
+    check(!aacDrainSuffixPtsAllowed(invalidSuffix,tailPts),"invalid media rate rejected");
+    invalidSuffix=suffix;invalidSuffix.duration=0;
+    check(!aacDrainSuffixPtsAllowed(invalidSuffix,tailPts),"zero duration rejected");
+    invalidSuffix=suffix;invalidSuffix.duration=std::numeric_limits<std::int64_t>::max();
+    check(!aacDrainSuffixPtsAllowed(invalidSuffix,tailPts),"duration arithmetic prebound");
+    invalidSuffix=suffix;invalidSuffix.decoded=std::numeric_limits<std::uint64_t>::max();
+    check(!aacDrainSuffixPtsAllowed(invalidSuffix,tailPts),"decoded arithmetic prebound");
+    invalidSuffix=suffix;invalidSuffix.skipped=std::numeric_limits<std::uint64_t>::max();
+    check(!aacDrainSuffixPtsAllowed(invalidSuffix,tailPts),"skip arithmetic prebound");
+    invalidSuffix=suffix;invalidSuffix.outputs=UINT32_MAX;invalidSuffix.inputs=0;
+    check(!aacDrainSuffixPtsAllowed(invalidSuffix,tailPts),"input/output arithmetic prebound");
+    invalidSuffix=suffix;invalidSuffix.pcmFirst=std::numeric_limits<std::int64_t>::min();
+    check(!aacDrainSuffixPtsAllowed(invalidSuffix,tailPts),"origin arithmetic prebound");
+    invalidSuffix=suffix;invalidSuffix.mediaOrigin=1;
+    check(!aacDrainSuffixPtsAllowed(invalidSuffix,tailPts),"proven PCM origin consistency required");
+    std::puts("R7_AAC_DRAIN_SUFFIX_TESTS=PASS; BOUNDED_ONE_FRAME_DISCARD; NO_MEDIA_DEVICE");
     // 4x2 coded surface, 2x2 active crop. Padding (Y=255 and UV 255)
     // must never be rendered. Numerical pixel data, not generated audio.
     const std::array<std::uint8_t,12> coded{16,235,255,255,16,235,255,255,128,128,255,255};
