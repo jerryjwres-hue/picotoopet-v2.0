@@ -18,11 +18,10 @@ internal static class Program
         }
         if (launch == LaunchMode.ReviewOnly)
         {
-            // Exact same executable, but no access to any existing production command.
-            System.Windows.Forms.Application.SetHighDpiMode(System.Windows.Forms.HighDpiMode.PerMonitorV2);
-            var reviewApplication = new App(localEditorialReviewOnly: true);
-            reviewApplication.InitializeComponent();
-            return reviewApplication.Run();
+            // The separate offline UI thread must not activate a third-party text service.
+            // This gate is before WPF, any top-level window, file selection, or media.
+            return TryRunLocalEditorialReviewStartup(args, Services.OfflineReviewInputIsolation.TryDisableCurrentUiThread,
+                RunLocalEditorialReview, out var reviewExitCode) ? reviewExitCode : 2;
         }
         if (args.Length > 0 && args[0] == Services.MaintenanceExitCommand.Mode)
             return Services.MaintenanceExitCommand.RunAsync(args).GetAwaiter().GetResult();
@@ -68,6 +67,33 @@ internal static class Program
         var application = new App();
         application.InitializeComponent();
         return application.Run();
+    }
+
+    // Pure route/ordering seam exercised by the pre-WPF classifier smoke test.
+    // Only the canonical, exact offline mode can invoke application-local IME
+    // isolation. The production branch and all historical command routes are untouched.
+    private static bool TryRunLocalEditorialReviewStartup(string[] args,
+        Func<bool> isolateCurrentUiThread, Func<int> startReviewApp, out int exitCode)
+    {
+        exitCode = 0;
+        if (ClassifyLaunch(args) != LaunchMode.ReviewOnly) return false;
+        if (!isolateCurrentUiThread())
+        {
+            exitCode = 3;
+            return true;
+        }
+        exitCode = startReviewApp();
+        return true;
+    }
+
+    private static int RunLocalEditorialReview()
+    {
+        // Same executable and existing native panel. The thread-local isolation
+        // above has already succeeded; no normal production services are created.
+        System.Windows.Forms.Application.SetHighDpiMode(System.Windows.Forms.HighDpiMode.PerMonitorV2);
+        var reviewApplication = new App(localEditorialReviewOnly: true);
+        reviewApplication.InitializeComponent();
+        return reviewApplication.Run();
     }
 
     private const string ReviewMode = "--local-editorial-review";
