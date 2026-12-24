@@ -15,6 +15,13 @@ internal static class Program
     {
         try
         {
+            if (args.Contains("--local-editorial-startup-only", StringComparer.Ordinal))
+            {
+                LocalEditorialStartupSmokeTests.Run();
+                Console.WriteLine("LOCAL_EDITORIAL_STARTUP_ROUTE=PASS");
+                return 0;
+            }
+
             if (args.Contains("--local-editorial-review-only", StringComparer.Ordinal))
             {
                 LocalEditorialReviewSmokeTests.Run();
