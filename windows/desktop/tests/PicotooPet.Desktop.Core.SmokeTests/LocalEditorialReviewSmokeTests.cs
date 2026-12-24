@@ -17,6 +17,8 @@ namespace PicotooPet.Desktop.Core.SmokeTests;
 /// <summary>Explicit hosted native CI only. Synthetic bytes/metadata, not media decoding or real-film acceptance.</summary>
 internal static class LocalEditorialReviewSmokeTests
 {
+    private static readonly int[] FirstShotTimeline = [0, 3];
+    private static readonly int[] SecondShotTimeline = [3, 7];
     private static string Hash(string path) => Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
     private static JsonNode J(string path) => JsonNode.Parse(File.ReadAllText(path))!;
     private static void Write(string path, object value) => File.WriteAllText(path, JsonSerializer.Serialize(value));
@@ -161,8 +163,8 @@ internal static class LocalEditorialReviewSmokeTests
                 actual_audio_pcm_matches_original_segments = true, decoded_frame_sequence_sha256 = Hash(native),
                 original_audio_sha256 = Hash(s1), decoded_pcm_sha256 = Hash(s2),
                 shot_ledgers = new[] {
-                    new { id = "S1", path = s1, sha256 = Hash(s1), timeline = new[] { 0, 3 }, frames = 3 },
-                    new { id = "S2", path = s2, sha256 = Hash(s2), timeline = new[] { 3, 7 }, frames = 4 } }
+                    new { id = "S1", path = s1, sha256 = Hash(s1), timeline = FirstShotTimeline, frames = 3 },
+                    new { id = "S2", path = s2, sha256 = Hash(s2), timeline = SecondShotTimeline, frames = 4 } }
             });
             Write(pr, new { file = preview, sha256 = Hash(preview), bytes = 4, actual_frames = 7, fps = 24,
                 preview_size = "640x1280", true_native_source = "320x640", English_caption_cues = 2,
