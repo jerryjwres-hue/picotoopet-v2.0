@@ -42,6 +42,14 @@ int main() {
     check(clockTicks(std::numeric_limits<std::uint64_t>::max(),1u)==-1,"clock overflow bounded");
     check(dueFrame(1250000,1250000) && !dueFrame(1250001,1250000),"frame never rendered early");
     check(!dueFrame(-1,0) && !dueFrame(1,-1),"invalid timeline");
+    check(expectedCfrFrames(10000000,24,1)==24 && cfrFrameTicks(1,24,1)==416667,"ordinary CFR complete coverage");
+    check(expectedCfrFrames(9950000,30000,1001)==0,"non-matching duration rejects incomplete CFR count");
+    check(cfrFrameTicks(2,24,1)==833333 && cfrFrameTicks(24,24,1)==10000000,"rational cadence rounded each actual frame");
+    check(expectedCfrFrames(10000000,0,1)==0 && cfrFrameTicks(1,UINT32_MAX,1)==-1,"invalid CFR rate");
+    check(pcmDeclaredDurationOk(213333,1024,1024,false,48000),"ordinary actual PCM duration");
+    check(pcmDeclaredDurationOk(53333,1024,256,true,48000),"real trimmed PCM edge duration");
+    check(!pcmDeclaredDurationOk(53333,1024,1024,false,48000),"partial midstream PCM forbidden");
+    check(!pcmDeclaredDurationOk(53333,1024,128,true,48000),"partial duration must match retained PCM");
     check(validPcmQueue(48000,96000) && !validPcmQueue(48000,96001),"PCM queue bounded");
     // 4x2 coded surface, 2x2 active crop. Padding (Y=255 and UV 255)
     // must never be rendered. Numerical pixel data, not generated audio.
