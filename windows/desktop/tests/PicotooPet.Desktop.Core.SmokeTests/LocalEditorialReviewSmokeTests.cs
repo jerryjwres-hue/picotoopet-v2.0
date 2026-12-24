@@ -1,5 +1,6 @@
 using System.IO;
 using System.Reflection;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -100,6 +101,23 @@ internal static class LocalEditorialReviewSmokeTests
         var panelType = assembly.GetType("PicotooPet.Desktop.Views.LocalEditorialReviewPanel")
             ?? throw new InvalidOperationException("LOCAL_EDITORIAL_REVIEW_RED: native panel absent");
 
+        // The async Main wrapper is not guaranteed to enter STA. Follow the existing WPF smoke
+        // pattern and keep the actual inert Application and every dispatcher operation on one STA.
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try { RunOnStaThread(assembly, reader, panelType); }
+            catch (Exception ex) { failure = ex; }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        if (failure is not null) ExceptionDispatchInfo.Capture(failure).Throw();
+    }
+
+    private static void RunOnStaThread(Assembly assembly, Type reader, Type panelType)
+    {
+        SmokeAssert.True(Thread.CurrentThread.GetApartmentState() == ApartmentState.STA, "Dedicated native STA");
         // A standalone plain WPF Application cannot dispatch PicotooPet.Desktop.App.OnStartup.
         // Load source resources only, with production type namespaces explicitly assembly-qualified.
         SmokeAssert.True(Application.Current is null, "Run solely in a fresh hosted smoke process");
