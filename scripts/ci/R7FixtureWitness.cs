@@ -24,8 +24,10 @@ public sealed class R7FixtureWitness : IDisposable {
     public string LeafPath { get; private set; }
     R7FixtureWitness() { }
     string Pin(string input,bool directory,string expected) {
-        // Access=0: allow the actual verifier and writer. Do not share delete: the checked object cannot be renamed/replaced.
-        var h=OpenFile(input,0,3,IntPtr.Zero,3,0x02000000u|0x00200000u,IntPtr.Zero);
+        // Real read/list participates in Windows sharing; metadata-only opens do not pin renames.
+        // Share read/write for the existing verifier/WriteAllBytes but never delete or rename.
+        uint access=directory ? 0x00000081u : 0x80000000u;
+        var h=OpenFile(input,access,3,IntPtr.Zero,3,0x02000000u|0x00200000u,IntPtr.Zero);
         if(h.IsInvalid) { h.Dispose(); throw new IOException("R7_FIXTURE_HANDLE_FAILED: "+Path.GetFileName(input)); }
         held.Add(h);
         Info i; if(!GetFileInformationByHandle(h,out i) || (i.Attributes&0x400)!=0 || (((i.Attributes&0x10)!=0)!=directory) ||
