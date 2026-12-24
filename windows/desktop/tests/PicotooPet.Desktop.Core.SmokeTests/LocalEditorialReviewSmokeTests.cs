@@ -20,6 +20,8 @@ internal static class LocalEditorialReviewSmokeTests
 {
     private static readonly int[] FirstShotTimeline = [0, 3];
     private static readonly int[] SecondShotTimeline = [3, 7];
+    private static readonly int[] RepairNativeRaster = [320, 640];
+    private static readonly int[] RepairDeliveryRaster = [640, 1280];
     private static string Hash(string path) => Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
     private static JsonNode J(string path) => JsonNode.Parse(File.ReadAllText(path))!;
     private static void Write(string path, object value) => File.WriteAllText(path, JsonSerializer.Serialize(value));
@@ -80,7 +82,7 @@ internal static class LocalEditorialReviewSmokeTests
         Write(repaired, new
         {
             native_file = native, native_sha256 = Hash(native), frames = 7, seconds = 7.0 / 24, fps = 24,
-            native_raster = new[] { 320, 640 }, old_master_sha256 = Hash(s2),
+            native_raster = RepairNativeRaster, old_master_sha256 = Hash(s2),
             all_decoded_picture_matches_selected_sources = true, original_mix_pcm_all_identical = true,
             decoded_picture_sha256 = Hash(native), pcm_sha256 = Hash(s1),
             ledger = new[] {
@@ -94,7 +96,7 @@ internal static class LocalEditorialReviewSmokeTests
         });
         Write(repairedPreview, new {
             file = preview, sha256 = Hash(preview), bytes = 4, duration = 7.0 / 24, frames = 7, fps = 24,
-            native_raster = new[] { 320, 640 }, delivery_raster = new[] { 640, 1280 },
+            native_raster = RepairNativeRaster, delivery_raster = RepairDeliveryRaster,
             subtitle_ass_sha256 = Hash(s2), caption_cues = 2, native_sha256 = Hash(native),
             source_audio = "same authenticated original prior native mix, re-encoded AAC only",
             status = "private, final independent QA pending"
@@ -149,6 +151,13 @@ internal static class LocalEditorialReviewSmokeTests
         RejectNative("duplicate selected id", j => j["ledger"]![1]!["id"] = "X1");
         RejectNative("incomplete timeline", j => j["ledger"]![1]!["timeline"]![0] = 4);
         RejectNative("bad native duration", j => j["seconds"] = 7.0);
+        RejectNative("wrong integer kind", j => j["frames"] = "7");
+        RejectNative("non-integer frame count", j => j["frames"] = 7.5);
+        RejectNative("wrong raster type", j => j["native_raster"] = "320x640");
+        RejectNative("wrong raster length", j => j["native_raster"]!.AsArray().Add(320));
+        RejectNative("bad historical lexical digest", j => j["old_master_sha256"] = "invalid");
+        RejectNative("wrong row range shape", j => j["ledger"]![0]!["timeline"] = new JsonArray(0));
+        RejectNative("wrong type of ignored provenance object", j => j["ledger"]![0]!["source"] = "history");
         RejectNative("unknown row field", j => j["ledger"]![0]!["another_source"] = new JsonObject());
         RejectNative("selected source escape", j => j["ledger"]![0]!["path"] = outside);
         RejectNative("formal authority nested in opaque history",
@@ -553,6 +562,20 @@ internal static class LocalEditorialReviewSmokeTests
             SmokeAssert.True(Current() is not null && grid.Items.Count == 2 &&
                 Get(Current()!, "ReceiptSha256").ToString() == Hash(nativeRepairReceipt),
                 "Actual existing FilmStudio grid renders the repair receipt, not prior evidence");
+            var repairOriginal = File.ReadAllText(nativeRepairReceipt);
+            var repairBad = JsonNode.Parse(repairOriginal)!;
+            repairBad["ledger"]![0]!["sha256"] = Hash(s2);
+            Write(nativeRepairReceipt, repairBad);
+            try
+            {
+                WaitUi((Task)(load.Invoke(local, [project, nativeRepairReceipt])
+                    ?? throw new InvalidOperationException("Missing native repair VM task")));
+                Layout();
+                SmokeAssert.True(Current() is null && grid.Items.Count == 0 &&
+                    Get(local, "Status").ToString()!.Contains("未通过核对", StringComparison.Ordinal),
+                    "Damaged repair source clears prior visible evidence");
+            }
+            finally { File.WriteAllText(nativeRepairReceipt, repairOriginal); }
             LoadVm(); Layout();
             SmokeAssert.True(Current() is not null && grid.Items.Count == 2 &&
                 grid.ItemsSource is System.Collections.IEnumerable, "Actual template row binding renders two ledger rows");
