@@ -37,7 +37,7 @@ public partial class LocalEditorialReviewPanel : System.Windows.Controls.UserCon
             using var project = LocalEditorialReviewReader.PinSelectedProject(folder.FolderName);
             var receipt = new Microsoft.Win32.OpenFileDialog
             {
-                Title = "选择同一工程的 assembly-receipt.json", InitialDirectory = folder.FolderName,
+                Title = "选择同一工程的 assembly-receipt.json 或 native-receipt.json", InitialDirectory = folder.FolderName,
                 Filter = "剪辑回执|*.json", CheckFileExists = true, Multiselect = false,
             };
             if (receipt.ShowDialog(Window.GetWindow(this)) == true && StillBound(model))

@@ -96,7 +96,7 @@ public static partial class LocalEditorialReviewReader
     }
 
     // Receipt envelope is a legacy local evidence family, not an extensible authority envelope.
-    private enum ReceiptKind { Assembly, Preview, Compatibility, Feedback }
+    private enum ReceiptKind { Assembly, Preview, NativeRepair, RepairPreview, Compatibility, Feedback }
 
     private static readonly HashSet<string> FormalFields = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -147,6 +147,14 @@ public static partial class LocalEditorialReviewReader
                 "shot_ledgers", "status"],
             ReceiptKind.Preview => ["file", "sha256", "bytes", "actual_frames", "true_native_source", "preview_size",
                 "fps", "English_caption_cues", "source_native_master_sha256", "no_generated_audio", "source_audio", "release"],
+
+            ReceiptKind.NativeRepair => ["native_file", "native_sha256", "frames", "seconds", "fps",
+                "native_raster", "old_master_sha256", "all_decoded_picture_matches_selected_sources",
+                "original_mix_pcm_all_identical", "decoded_picture_sha256", "pcm_sha256", "ledger",
+                "changed_footage", "status"],
+            ReceiptKind.RepairPreview => ["file", "sha256", "bytes", "duration", "frames", "fps",
+                "native_raster", "delivery_raster", "subtitle_ass_sha256", "caption_cues", "native_sha256",
+                "source_audio", "status"],
             ReceiptKind.Compatibility => ["diagnostic_version", "source", "sha256", "size", "status", "stream",
                 "time_base", "frame_count", "format_transitions", "pts_interval_counts", "frame_duration_counts",
                 "packet_duration_counts", "packet_dts_delta_counts", "reasons", "sample_methods", "publish_approved",
@@ -162,6 +170,8 @@ public static partial class LocalEditorialReviewReader
         };
         Require(obj.EnumerateObject().All(p => allowed.Contains(p.Name, StringComparer.Ordinal)),
             "LOCAL_EDITORIAL_RECEIPT_SHAPE_UNSUPPORTED");
+        if (kind is ReceiptKind.NativeRepair or ReceiptKind.RepairPreview)
+            Require(obj.EnumerateObject().Count() == allowed.Length, "LOCAL_EDITORIAL_RECEIPT_SHAPE_UNSUPPORTED");
         RejectFormalFields(obj, kind, true);
         if (kind == ReceiptKind.Assembly && obj.TryGetProperty("status", out var status))
             Require(status.GetString() == "Private rough cut awaiting final QA; no publication or auto approval",
@@ -320,17 +330,20 @@ public static partial class LocalEditorialReviewReader
         var root = project.SelectedDirectory;
         var path = SafePath(assemblyReceipt);
         InsidePrefilter(root, path);
-        Require(Path.GetFileName(path) == "assembly-receipt.json", "LOCAL_EDITORIAL_ASSEMBLY_RECEIPT_REQUIRED");
+        var repair = Path.GetFileName(path) == "native-receipt.json";
+        Require(repair || Path.GetFileName(path) == "assembly-receipt.json", "LOCAL_EDITORIAL_ASSEMBLY_RECEIPT_REQUIRED");
         var peer = Path.Combine(Path.GetDirectoryName(path)!, "preview-receipt.json");
 
         using var scope = new ReadScope(project);
-        var (sourceDoc, receiptSha) = await scope.JsonAsync(path, ReceiptKind.Assembly, ct).ConfigureAwait(false);
+        var (sourceDoc, receiptSha) = await scope.JsonAsync(path, repair ? ReceiptKind.NativeRepair : ReceiptKind.Assembly, ct).ConfigureAwait(false);
         using var assembly = sourceDoc;
-        var (previewDoc, relatedSha) = await scope.JsonAsync(peer, ReceiptKind.Preview, ct).ConfigureAwait(false);
+        var (previewDoc, relatedSha) = await scope.JsonAsync(peer, repair ? ReceiptKind.RepairPreview : ReceiptKind.Preview, ct).ConfigureAwait(false);
         using var preview = previewDoc;
 
         var a = assembly.RootElement;
         var p = preview.RootElement;
+        if (repair)
+            return await ReadRepairCutAsync(scope, a, p, receiptSha, relatedSha, ct).ConfigureAwait(false);
         var count = FrameCount(a, "frames");
         var native = Geometry(a, "picture_native");
         var delivery = Geometry(p, "preview_size");
@@ -356,7 +369,130 @@ public static partial class LocalEditorialReviewReader
         var selected = await scope.VerifyAsync(Text(p, "file"), [".mp4"], mediaSha,
             p.GetProperty("bytes").GetInt64(), ct).ConfigureAwait(false);
 
-        var raw = a.GetProperty("shot_ledgers");
+        var cuts = await ReadSelectedShotsAsync(scope, a.GetProperty("shot_ledgers"), count, false, ct).ConfigureAwait(false);
+        scope.Recheck(ct);
+        return new LocalEditorialEvidence(mediaSha, selected.FileIdentity.Length, count, fps.Num, fps.Den, delivery, native,
+            cuts.AsReadOnly(), receiptSha, relatedSha, null,
+            $"候选、原生母带和 {cuts.Count} 个选段实际字节 SHA 均匹配所选本地回执；范围为回执声明，未重新解码，不证明视频可播放或来源权利。历史音轨/字幕回执：{captions} 条字幕（未复听、未复核字幕画面）。")
+            { Selection = selected, ObservedAtUtc = DateTimeOffset.UtcNow };
+    }
+
+    // Repair receipts are an exact second historical profile, not field aliases for the old pair.
+    // No schema-version inference, paths, digests or approval semantics are taken from opaque history.
+    private static string RepairText(JsonElement obj, string name, int limit = 512)
+    {
+        var value = obj.GetProperty(name);
+        Require(value.ValueKind == JsonValueKind.String, "LOCAL_EDITORIAL_REPAIR_FIELD_INVALID");
+        var text = Text(obj, name);
+        Require(text.Length > 0 && text.Length <= limit, "LOCAL_EDITORIAL_REPAIR_FIELD_INVALID");
+        return text;
+    }
+
+    private static string RepairSha(JsonElement obj, string name)
+    {
+        var text = RepairText(obj, name, 64);
+        Require(VisualReviewObservation.IsSha(text), "LOCAL_EDITORIAL_DIGEST_INVALID");
+        return text;
+    }
+
+    private static int RepairInt(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var n))
+            throw new InvalidDataException("LOCAL_EDITORIAL_REPAIR_FIELD_INVALID");
+        return n;
+    }
+
+    private static string RepairRaster(JsonElement obj, string name)
+    {
+        var raster = obj.GetProperty(name);
+        Require(raster.ValueKind == JsonValueKind.Array && raster.GetArrayLength() == 2,
+            "LOCAL_EDITORIAL_GEOMETRY_INVALID");
+        return Geometry(RepairInt(raster[0]), RepairInt(raster[1]));
+    }
+
+    private static void RepairDuration(JsonElement obj, string name, int frames, int fps)
+    {
+        var value = obj.GetProperty(name);
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out var duration) ||
+            !double.IsFinite(duration) || duration <= 0 || Math.Abs(duration - (double)frames / fps) > 0.001)
+            throw new InvalidDataException("LOCAL_EDITORIAL_REPAIR_DURATION_MISMATCH");
+    }
+
+    private static readonly string[] RepairShotFields = ["id", "path", "sha256", "timeline", "frames", "source"];
+
+    private static void RequireRepairShot(JsonElement shot)
+    {
+        Require(shot.ValueKind == JsonValueKind.Object &&
+            shot.EnumerateObject().Count() == RepairShotFields.Length &&
+            shot.EnumerateObject().All(p => RepairShotFields.Contains(p.Name, StringComparer.Ordinal)),
+            "LOCAL_EDITORIAL_REPAIR_ROW_UNSUPPORTED");
+        _ = RepairText(shot, "id", 80);
+        _ = RepairText(shot, "path", 32767);
+        _ = RepairSha(shot, "sha256");
+        _ = RepairInt(shot.GetProperty("frames"));
+        var range = shot.GetProperty("timeline");
+        Require(range.ValueKind == JsonValueKind.Array && range.GetArrayLength() == 2,
+            "LOCAL_EDITORIAL_TIMELINE_INVALID");
+        _ = RepairInt(range[0]);
+        _ = RepairInt(range[1]);
+        // Historical producer details are intentionally opaque, including unavailable or out-of-root paths.
+        // The earlier envelope pass rejects duplicate keys and nested reserved authority anywhere.
+        // Never open a file named in this nested object or use it to override the selected row.
+        Require(shot.GetProperty("source").ValueKind == JsonValueKind.Object,
+            "LOCAL_EDITORIAL_REPAIR_ROW_UNSUPPORTED");
+    }
+
+    private static async Task<LocalEditorialEvidence> ReadRepairCutAsync(ReadScope scope,
+        JsonElement a, JsonElement p, string receiptSha, string relatedSha, CancellationToken ct)
+    {
+        var count = RepairInt(a.GetProperty("frames"));
+        Require(count is > 0 and <= MaxFrames, "LOCAL_EDITORIAL_FRAME_COUNT_INVALID");
+        var fps = Rate(RepairInt(a.GetProperty("fps")), 1);
+        var native = RepairRaster(a, "native_raster");
+        var delivery = RepairRaster(p, "delivery_raster");
+        var nativeSha = RepairSha(a, "native_sha256");
+        var mediaSha = RepairSha(p, "sha256");
+        Require(RepairText(a, "status") == "private actual R2; final independent QA required" &&
+            RepairText(p, "status") == "private, final independent QA pending" &&
+            a.GetProperty("all_decoded_picture_matches_selected_sources").ValueKind == JsonValueKind.True &&
+            a.GetProperty("original_mix_pcm_all_identical").ValueKind == JsonValueKind.True &&
+            count == RepairInt(p.GetProperty("frames")) && fps.Num == RepairInt(p.GetProperty("fps")) &&
+            RepairRaster(p, "native_raster") == native && RepairSha(p, "native_sha256") == nativeSha,
+            "LOCAL_EDITORIAL_REPAIR_RECEIPT_BINDING_MISMATCH");
+        RepairDuration(a, "seconds", count, fps.Num);
+        RepairDuration(p, "duration", count, fps.Num);
+        // These are declarations from historical receipts only; no decoding, audio playback,
+        // original master/PCM/subtitle reconstruction or inspection of embedded source paths.
+        _ = RepairSha(a, "old_master_sha256");
+        _ = RepairSha(a, "decoded_picture_sha256");
+        _ = RepairSha(a, "pcm_sha256");
+        _ = RepairSha(p, "subtitle_ass_sha256");
+        _ = RepairText(a, "changed_footage", 4096);
+        _ = RepairText(p, "source_audio");
+        var captions = RepairInt(p.GetProperty("caption_cues"));
+        Require(captions is >= 0 and <= 512, "LOCAL_EDITORIAL_CAPTION_COUNT_INVALID");
+        var size = p.GetProperty("bytes");
+        if (size.ValueKind != JsonValueKind.Number || !size.TryGetInt64(out var expectedBytes))
+            throw new InvalidDataException("LOCAL_EDITORIAL_REPAIR_FIELD_INVALID");
+        // This producer declares no native byte length. Measure it using the same pinned regular-file
+        // witness, exact SHA and size limits as the other selected files; do not invent a declared size.
+        var nativeFile = await scope.VerifyAsync(RepairText(a, "native_file", 32767), [".mkv", ".mp4"],
+            nativeSha, expectedBytes: null, ct: ct).ConfigureAwait(false);
+        var selected = await scope.VerifyAsync(RepairText(p, "file", 32767), [".mp4"], mediaSha,
+            expectedBytes, ct).ConfigureAwait(false);
+        var cuts = await ReadSelectedShotsAsync(scope, a.GetProperty("ledger"), count, true, ct).ConfigureAwait(false);
+        scope.Recheck(ct);
+        return new LocalEditorialEvidence(mediaSha, selected.FileIdentity.Length, count, fps.Num, fps.Den, delivery, native,
+            cuts.AsReadOnly(), receiptSha, relatedSha, null,
+            $"候选、原生母带与 {cuts.Count} 个顶层选段实际字节 SHA 均匹配所选修订回执；" +
+            $"原生母带实测 {nativeFile.FileIdentity.Length} 字节（回执未声明字节数）。" +
+            $"范围与 {captions} 条字幕为历史回执声明，未核验历史溯源，未重新解码、复听或复核字幕画面，不证明视频可播放或来源权利。")
+            { Selection = selected, ObservedAtUtc = DateTimeOffset.UtcNow };
+    }
+
+    private static async Task<List<LocalEditorialShot>> ReadSelectedShotsAsync(ReadScope scope,
+        JsonElement raw, int count, bool repair, CancellationToken ct)
+    {
         Require(raw.ValueKind == JsonValueKind.Array && raw.GetArrayLength() is > 0 and <= MaxShots,
             "LOCAL_EDITORIAL_TIMELINE_INVALID");
         var cuts = new List<LocalEditorialShot>();
@@ -364,6 +500,7 @@ public static partial class LocalEditorialReviewReader
         var last = 0;
         foreach (var shot in raw.EnumerateArray())
         {
+            if (repair) RequireRepairShot(shot);
             var id = Text(shot, "id");
             var range = shot.GetProperty("timeline");
             Require(ShotIdPattern().IsMatch(id) && seen.Add(id) && range.GetArrayLength() == 2,
@@ -381,11 +518,7 @@ public static partial class LocalEditorialReviewReader
         }
 
         Require(last == count, "LOCAL_EDITORIAL_TIMELINE_LENGTH_INVALID");
-        scope.Recheck(ct);
-        return new LocalEditorialEvidence(mediaSha, selected.FileIdentity.Length, count, fps.Num, fps.Den, delivery, native,
-            cuts.AsReadOnly(), receiptSha, relatedSha, null,
-            $"候选、原生母带和 {cuts.Count} 个选段实际字节 SHA 均匹配所选本地回执；范围为回执声明，未重新解码，不证明视频可播放或来源权利。历史音轨/字幕回执：{captions} 条字幕（未复听、未复核字幕画面）。")
-            { Selection = selected, ObservedAtUtc = DateTimeOffset.UtcNow };
+        return cuts;
     }
 
     /// <summary>Existing v1-compatible diagnostic receipt for a separately, explicitly selected local file.</summary>
