@@ -115,7 +115,12 @@ internal static class LocalEditorialReviewSmokeTests
         return (ResourceDictionary)XamlReader.Parse(dictionary.ToString(SaveOptions.DisableFormatting));
     }
 
-    public static void Run()
+    public static void Run() => RunCore(restrictedEvaluation: false, interactive: false);
+
+    internal static void RunEvaluation(bool interactive) =>
+        RunCore(restrictedEvaluation: true, interactive: interactive);
+
+    private static void RunCore(bool restrictedEvaluation, bool interactive)
     {
         // The test-only patch must compile on the unchanged baseline. Hosted RED command
         // must fail at this exact missing-reader marker, not simply any nonzero status.
@@ -130,18 +135,19 @@ internal static class LocalEditorialReviewSmokeTests
         Exception? failure = null;
         var thread = new Thread(() =>
         {
-            try { RunOnStaThread(assembly, reader, panelType); }
+            try { RunOnStaThread(assembly, reader, panelType, restrictedEvaluation, interactive); }
             catch (Exception ex) { failure = ex; }
         });
         thread.IsBackground = true;
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
-        if (!thread.Join(TimeSpan.FromMinutes(3)))
+        if (!thread.Join(TimeSpan.FromMinutes(interactive ? 16 : 3)))
             throw new TimeoutException("Local editorial synthetic STA test failed to complete");
         if (failure is not null) ExceptionDispatchInfo.Capture(failure).Throw();
     }
 
-    private static void RunOnStaThread(Assembly assembly, Type reader, Type panelType)
+    private static void RunOnStaThread(Assembly assembly, Type reader, Type panelType,
+        bool restrictedEvaluation, bool interactive)
     {
         SmokeAssert.True(Thread.CurrentThread.GetApartmentState() == ApartmentState.STA, "Dedicated native STA");
         // A standalone plain WPF Application cannot dispatch PicotooPet.Desktop.App.OnStartup.
@@ -168,7 +174,9 @@ internal static class LocalEditorialReviewSmokeTests
         var window = new Window
         {
             Content = layoutRoot, Width = 960, Height = 680, ShowActivated = false,
-            ShowInTaskbar = false,
+            ShowInTaskbar = interactive,
+            // Prevent input before the evaluation-specific surface restriction is verified.
+            IsEnabled = !restrictedEvaluation,
         };
         void Layout()
         {
@@ -205,6 +213,50 @@ internal static class LocalEditorialReviewSmokeTests
         var grid = (DataGrid)(panel.FindName("EditorialRows")
             ?? throw new InvalidOperationException("Missing EDL grid"));
         SmokeAssert.Equal("NONE", Get(local, "Authority").ToString(), "Local VM never Core authority");
+
+        if (restrictedEvaluation)
+        {
+            // Keep the exact native FilmStudio template and LocalEditorial panel instance.
+            // In private engineering evaluation mode no neighbouring production/creative/asset UI
+            // may receive input. Fail closed if the established sibling structure cannot be found.
+            var stack = VisualTreeHelper.GetParent(panel) as StackPanel
+                ?? throw new InvalidOperationException("Unrecognized FilmStudio sibling structure");
+            var foreign = stack.Children.Cast<UIElement>().Where(x => !ReferenceEquals(x, panel)).ToArray();
+            SmokeAssert.True(foreign.Any(x => x is FilmStudioAssetPanel) &&
+                foreign.Any(x => x is CreativeIntelligencePanel) && foreign.Any(x => x is ProductionPanel),
+                "Exact existing native non-editorial siblings located for isolation");
+            foreach (var foreignElement in foreign)
+            {
+                foreignElement.IsEnabled = false;
+                foreignElement.Visibility = Visibility.Collapsed;
+                foreignElement.IsHitTestVisible = false;
+            }
+            SmokeAssert.True(foreign.All(x => !x.IsEnabled && !x.IsHitTestVisible &&
+                x.Visibility == Visibility.Collapsed), "All non-editorial siblings disabled, hidden and noninteractive");
+            window.Title = "PicotooPet 本地剪辑工程验收 · 只读 · 非正式软件";
+            window.IsEnabled = true;
+            Layout();
+            SmokeAssert.True(Application.Current?.GetType() == typeof(Application) && panel.IsEnabled &&
+                panel.IsLoaded && ReferenceEquals(panel.DataContext, local), "Inert native editorial-only input surface");
+            if (interactive)
+            {
+                // Explicit local file selectors in the existing panel are the only input surface;
+                // no private paths are accepted from process arguments. No production App.Run.
+                // This is an engineering acceptance session, never a user installation.
+                var frame = new DispatcherFrame();
+                window.Closed += (_, _) => frame.Continue = false;
+                var timer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(15) };
+                timer.Tick += (_, _) => window.Close();
+                timer.Start();
+                try { window.Activate(); Dispatcher.PushFrame(frame); }
+                finally
+                {
+                    timer.Stop();
+                    SynchronizationContext.SetSynchronizationContext(priorContext);
+                }
+                return;
+            }
+        }
 
         var root = Path.Combine(Path.GetTempPath(), "picotoo-editorial-synthetic-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);

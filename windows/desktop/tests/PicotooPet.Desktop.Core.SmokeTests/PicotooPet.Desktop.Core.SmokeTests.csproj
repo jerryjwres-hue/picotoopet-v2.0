@@ -5,6 +5,14 @@
     <UseWPF>true</UseWPF>
     <RootNamespace>PicotooPet.Desktop.Core.SmokeTests</RootNamespace>
   </PropertyGroup>
+  <!-- Hosted engineering acceptance only. Do not even compile the broad smoke entry/modes into it. -->
+  <ItemGroup Condition="'$(LocalEditorialEvaluationOnly)' == 'true'">
+    <Compile Remove="**/*.cs" />
+    <Compile Include="LocalEditorialReviewSmokeTests.cs;SmokeAssert.cs;LocalEditorialEvaluationEntry.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(LocalEditorialEvaluationOnly)' != 'true'">
+    <Compile Remove="LocalEditorialEvaluationEntry.cs" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\PicotooPet.Desktop.Core\PicotooPet.Desktop.Core.csproj" />
     <ProjectReference Include="..\..\src\PicotooPet.Desktop\PicotooPet.Desktop.csproj" />

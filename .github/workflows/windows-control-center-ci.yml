@@ -83,6 +83,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v6
@@ -215,3 +217,145 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           path: windows/desktop/artifacts/control-center-self-test.json
+
+      # Non-release, branch-only engineering evaluation. Publish no production launcher or install files.
+      - name: Build and verify restricted prebuilt local editorial evaluation
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/validation/local-editorial-review-r3-20261224' && inputs.runner_target == 'windows-2025'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $verifiedSource = '64850b91a10e04cfb269637477da49bd8431e8dc'
+          $buildCommit = (git rev-parse HEAD).Trim()
+          if ($buildCommit -cne $env:GITHUB_SHA) { throw 'EVALUATION_BUILD_HEAD_MISMATCH' }
+          $allowedChanges = @(
+            '.github/workflows/windows-control-center-ci.yml',
+            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj',
+            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/LocalEditorialReviewSmokeTests.cs',
+            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/LocalEditorialEvaluationEntry.cs'
+          )
+          $changes = @(git diff --name-only "$verifiedSource..HEAD")
+          if ($LASTEXITCODE -ne 0 -or @(Compare-Object $allowedChanges $changes).Count -ne 0) { throw 'EVALUATION_PRODUCT_SOURCE_CHANGED' }
+          $sourceTree = (git rev-parse ($verifiedSource + ':windows/desktop/src')).Trim()
+          $actualTree = (git rev-parse 'HEAD:windows/desktop/src').Trim()
+          if ($sourceTree -cne $actualTree) { throw 'EVALUATION_PRODUCT_TREE_MISMATCH' }
+          Write-Host "EVALUATION_FROZEN_PRODUCT_SOURCE=PASS; SOURCE=$verifiedSource; PRODUCT_TREE=$sourceTree; BUILD=$buildCommit"
+
+          $root = Join-Path $env:RUNNER_TEMP 'local-editorial-evaluation'
+          $published = Join-Path $root 'published'
+          $bundle = Join-Path $root 'bundle'
+          New-Item -ItemType Directory -Path $published,$bundle | Out-Null
+          dotnet publish windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --runtime win-x64 --self-contained false --nologo -warnaserror -p:LocalEditorialEvaluationOnly=true -p:UseAppHost=true -p:DebugType=None -p:DebugSymbols=false --output $published
+          if ($LASTEXITCODE -ne 0) { throw 'EVALUATION_PUBLISH_FAILED' }
+
+          $hostName = 'PicotooPet.Desktop.Core.SmokeTests.exe'
+          $allowedRoot = @(
+            $hostName,
+            'PicotooPet.Desktop.Core.SmokeTests.deps.json',
+            'PicotooPet.Desktop.Core.SmokeTests.runtimeconfig.json',
+            'Picotoo Pet AI.deps.json',
+            'Picotoo Pet AI.runtimeconfig.json',
+            'local-editorial-smoke.App.xaml',
+            'product-version.txt'
+          )
+          # The evaluation launcher and its assemblies only. No production EXE, generated media,
+          # scripts, model payload, installer, system settings, or credentials are copied.
+          foreach ($file in Get-ChildItem -LiteralPath $published -Recurse -File) {
+            $relative = $file.FullName.Substring($published.Length + 1)
+            if ($file.Extension -ieq '.dll' -or $allowedRoot -ccontains $relative) {
+              if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'EVALUATION_UNEXPECTED_REPARSE' }
+              $target = Join-Path $bundle $relative
+              New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
+              Copy-Item -LiteralPath $file.FullName -Destination $target
+            }
+          }
+          foreach ($essential in @($hostName,'PicotooPet.Desktop.Core.SmokeTests.dll','PicotooPet.Desktop.Core.SmokeTests.deps.json','PicotooPet.Desktop.Core.SmokeTests.runtimeconfig.json','Picotoo Pet AI.dll','local-editorial-smoke.App.xaml','product-version.txt')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $bundle $essential) -PathType Leaf)) { throw "EVALUATION_MISSING: $essential" }
+          }
+          $exes = @(Get-ChildItem -LiteralPath $bundle -Recurse -Filter '*.exe' -File)
+          if ($exes.Count -ne 1 -or $exes[0].Name -cne $hostName) { throw 'EVALUATION_NONREVIEW_LAUNCHER' }
+
+          Push-Location $bundle
+          try {
+            # Prove exactly the restricted package, after removing all other launchers and scripts.
+            $exe = Join-Path $bundle $hostName
+            $lines = @(& $exe '--verify-evaluation-only' 2>&1 | ForEach-Object { $_.ToString() })
+            $code = $LASTEXITCODE
+            $lines | Write-Host
+            if ($code -ne 0 -or @($lines | Where-Object { $_ -ceq 'LOCAL_EDITORIAL_EVALUATION_SAFE=PASS; FORMAL_RELEASE=NO; PRODUCTION_STARTUP=NO' }).Count -ne 1) { throw 'EVALUATION_RESTRICTED_NATIVE_TEST_FAILED' }
+            $reject = @(& $exe '--local-editorial-review-only' 2>&1 | ForEach-Object { $_.ToString() })
+            $rejectedCode = $LASTEXITCODE
+            $reject | Write-Host
+            if ($rejectedCode -ne 2 -or $reject -cnotcontains 'LOCAL_EDITORIAL_EVALUATION_ARGUMENT_REJECTED') { throw 'EVALUATION_OTHER_SMOKE_ENTRY_NOT_EXCLUDED' }
+            $global:LASTEXITCODE = 0
+          } finally { Pop-Location }
+
+          @(
+            'PicotooPet local editorial ENGINEERING EVALUATION ONLY, unsigned and not an installer.'
+            'Exact hosted-green production source; the distinct restricted smoke host opens only the existing native local-review surface.'
+            'Never use as the production app; there is no production app launcher, pairing, Core session, Worker, GPU, model, or publication action.'
+            'Use the existing .NET 10 Windows Desktop Runtime. No installation or system configuration is performed.'
+            'Launch the engineering evaluation host only for explicit local file choice and temporary read-only review. Exit closes the session.'
+            'No path is accepted as a command-line argument, no video is decoded, and no authority is granted.'
+            'The sole permitted noninteractive argument is --verify-evaluation-only, which runs the synthetic hosted checks.'
+          ) | Set-Content -LiteralPath (Join-Path $bundle 'README_ENGINEERING_EVALUATION.txt') -Encoding utf8
+          $files = @(Get-ChildItem -LiteralPath $bundle -Recurse -File | Sort-Object FullName | ForEach-Object {
+            [ordered]@{
+              path = $_.FullName.Substring($bundle.Length + 1).Replace('\','/')
+              size_bytes = $_.Length
+              sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            }
+          })
+          $manifest = [ordered]@{
+            schema_version = 'picotoo.local-editorial.engineering-evaluation.v1'
+            source_head = $verifiedSource
+            product_source_tree = $sourceTree
+            build_commit = $buildCommit
+            github_run_id = $env:GITHUB_RUN_ID
+            github_run_attempt = $env:GITHUB_RUN_ATTEMPT
+            github_workflow_ref = $env:GITHUB_WORKFLOW_REF
+            build_target = 'win-x64-framework-dependent-dotnet10'
+            artifact_kind = 'unsigned-local-editorial-engineering-evaluation'
+            formal_release_pass = $false
+            user_install_allowed = $false
+            production_entry_shipped = $false
+            native_synthetic_evaluation_pass = $true
+            entry_executable = $hostName
+            files = $files
+          }
+          $manifest | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $bundle 'evaluation-manifest.json') -Encoding utf8
+          $archive = Join-Path $root ('Local-Editorial-Engineering-Evaluation-' + $verifiedSource.Substring(0,12) + '.zip')
+          Compress-Archive -Path (Join-Path $bundle '*') -DestinationPath $archive -CompressionLevel Optimal
+          $archiveSha = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$archiveSha  $([IO.Path]::GetFileName($archive))" | Set-Content -LiteralPath (Join-Path $root 'evaluation-sha256.txt') -Encoding ascii
+
+          # Recheck actual ZIP bytes and exact manifest coverage, not only the staging directory.
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead($archive)
+          try {
+            $entries = @($zip.Entries | Where-Object { $_.Name -ne '' })
+            $expectedPaths = @($files | ForEach-Object { $_.path }) + 'evaluation-manifest.json'
+            if ($entries.Count -ne $expectedPaths.Count -or
+                @($entries.FullName | Sort-Object -Unique).Count -ne $entries.Count -or
+                @(Compare-Object $expectedPaths @($entries.FullName)).Count -ne 0) { throw 'EVALUATION_ARCHIVE_MEMBER_MISMATCH' }
+            foreach ($row in $files) {
+              $entry = $zip.GetEntry($row.path)
+              if ($row.path -match '(^/|(^|/)\.\.(/|$)|:|\\)' -or $entry.Length -ne $row.size_bytes) { throw 'EVALUATION_ARCHIVE_PATH_OR_SIZE' }
+              $stream = $entry.Open()
+              try { $actual = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)).ToLowerInvariant() }
+              finally { $stream.Dispose() }
+              if ($actual -cne $row.sha256) { throw 'EVALUATION_ARCHIVE_HASH_MISMATCH' }
+            }
+          } finally { $zip.Dispose() }
+          Write-Host "EVALUATION_ARCHIVE_VERIFIED=PASS; SOURCE=$verifiedSource; BUILD=$buildCommit; SHA256=$archiveSha; FORMAL_RELEASE=NO; USER_INSTALL_ALLOWED=FALSE"
+          exit 0
+
+      - name: Upload unsigned local editorial engineering evaluation
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/validation/local-editorial-review-r3-20261224' && inputs.runner_target == 'windows-2025'
+        uses: actions/upload-artifact@v7
+        with:
+          name: PicotooPet-Local-Editorial-Engineering-Evaluation
+          path: |
+            ${{ runner.temp }}/local-editorial-evaluation/Local-Editorial-Engineering-Evaluation-*.zip
+            ${{ runner.temp }}/local-editorial-evaluation/evaluation-sha256.txt
+          if-no-files-found: error
+          retention-days: 7
