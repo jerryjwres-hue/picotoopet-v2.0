@@ -97,6 +97,24 @@ class TestMaintenanceExitCandidateGuard(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "ISOLATED_CANDIDATE_ONLY"):
                 check("win32", bad_env, bad_event, SHA)
 
+    def test_exact_player_candidate_does_not_impersonate_r5_or_pr(self) -> None:
+        player = "validation/r7-offline-editorial-player-20261224"
+        ref = "refs/heads/" + player
+        env = current() | {
+            "GITHUB_REF": ref, "GITHUB_REF_NAME": player, "PICOTOO_SOURCE_REF": player,
+            "GITHUB_WORKFLOW_REF": REPO + "/.github/workflows/windows-ui-preview-release.yml@" + ref,
+        }
+        check("win32", env, ref_event(player), SHA)
+        for key, wrong in (
+            ("GITHUB_HEAD_REF", PR_BRANCH), ("PICOTOO_SOURCE_REF", CANDIDATE),
+            ("GITHUB_WORKFLOW_REF", WORKFLOW_REF), ("RUNNER_ENVIRONMENT", "self-hosted"),
+        ):
+            with self.assertRaises(RuntimeError):
+                check("win32", env | {key: wrong}, ref_event(player), SHA)
+        for event, head in ((pr_event(), SHA), (ref_event(CANDIDATE), SHA), (ref_event(player), OTHER_SHA)):
+            with self.assertRaises(RuntimeError):
+                check("win32", env, event, head)
+
     def test_wrong_runner_event_and_branch(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "DISPOSABLE_ACTIONS_ONLY"):
             check("linux", current(), ref_event(), SHA)

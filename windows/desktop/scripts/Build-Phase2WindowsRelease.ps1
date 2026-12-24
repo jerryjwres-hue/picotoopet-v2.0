@@ -228,6 +228,16 @@ if ($Version -notmatch '^[A-Za-z0-9._-]+$') {
     throw "版本号只允许字母、数字、点、下划线和连字符。"
 }
 
+# R7 present in this source tree must never silently ship without its bound native library.
+$r7 = $null
+$r7PublishProperties = @()
+if ($env:GITHUB_REF -ceq 'refs/heads/validation/r7-offline-editorial-player-20261224' -or
+    (Test-Path -LiteralPath (Join-Path $desktopRoot 'native\local-editorial-media'))) {
+    if ($ValidationScope -cne 'UiPreview') { throw 'R7_REVIEWED_UI_PREVIEW_ONLY' }
+    $r7 = & (Join-Path $PSScriptRoot 'Build-R7LocalEditorialNative.ps1')
+    if ($null -eq $r7 -or @($r7).Count -ne 1) { throw 'R7_COMPILER_BINDING_REQUIRED' }
+    $r7PublishProperties = @("-p:CustomAfterMicrosoftCommonTargets=$($r7.Targets)")
+}
 $dotnet     = (Get-Command "dotnet.exe" -ErrorAction Stop).Source
 $sdkVersion = (Invoke-NativeCommand -FilePath $dotnet -Arguments @("--version") -WorkingDirectory $desktopRoot -CaptureOutput).StdOut.Trim()
 if ($sdkVersion -ne "10.0.302") {
@@ -270,14 +280,24 @@ Invoke-NativeCommand -FilePath $dotnet -Arguments @(
     "restore", $diagProject, "--runtime", "win-x64", "--nologo",
     "-p:PublishReadyToRun=true"
 ) -WorkingDirectory $desktopRoot | Out-Null
-Invoke-NativeCommand -FilePath $dotnet -Arguments @(
+Invoke-NativeCommand -FilePath $dotnet -Arguments (@(
     "publish", $appProject, "--configuration", "Release", "--runtime", "win-x64",
     "--self-contained", "true", "--output", $appOutput, "--no-restore",
     "-p:PublishSingleFile=true", "-p:PublishReadyToRun=true",
     "-p:PublishReadyToRunShowWarnings=true",
     "-p:IncludeNativeLibrariesForSelfExtract=true", "-p:PublishTrimmed=false",
     "-p:DebugType=None", "-p:DebugSymbols=false", "-p:ContinuousIntegrationBuild=true"
-) -WorkingDirectory $desktopRoot | Out-Null
+) + $r7PublishProperties) -WorkingDirectory $desktopRoot | Out-Null
+if ($null -ne $r7) {
+    $nativeFolder = Join-Path $payloadRoot 'media-native'
+    if (Test-Path -LiteralPath $nativeFolder) { throw 'R7_UNEXPECTED_NATIVE_OUTPUT' }
+    New-Item -ItemType Directory -Path $nativeFolder | Out-Null
+    $pinnedLeaf = Join-Path $nativeFolder 'PicotooPet.LocalEditorialMedia.v1.dll'
+    Copy-Item -LiteralPath $r7.Dll -Destination $pinnedLeaf
+    if ((Get-FileHash -LiteralPath $pinnedLeaf -Algorithm SHA256).Hash.ToLowerInvariant() -cne $r7.Sha -or
+        (Get-Item -LiteralPath $pinnedLeaf).Length -ne $r7.Bytes) { throw 'R7_NATIVE_STAGE_BINDING_INVALID' }
+    Copy-Item -LiteralPath $r7.Receipt -Destination (Join-Path $OutputRoot 'r7-native-build-receipt.json')
+}
 Invoke-NativeCommand -FilePath $dotnet -Arguments @(
     "publish", $diagProject, "--configuration", "Release", "--runtime", "win-x64",
     "--self-contained", "true", "--output", $diagOutput, "--no-restore",

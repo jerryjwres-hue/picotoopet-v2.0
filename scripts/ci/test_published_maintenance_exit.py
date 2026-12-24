@@ -30,7 +30,8 @@ CANDIDATE_BRANCH = "validation/r4-ui-preview-candidate-20261224"
 CANDIDATE_REF = "refs/heads/" + CANDIDATE_BRANCH
 CANDIDATE_WORKFLOW_REF = REPO + "/.github/workflows/windows-ui-preview-release.yml@" + CANDIDATE_REF
 OFFLINE_CANDIDATE_BRANCH = "validation/r5-offline-editorial-ui-preview-20261224"
-MANUAL_CANDIDATE_BRANCHES = (CANDIDATE_BRANCH, OFFLINE_CANDIDATE_BRANCH)
+PLAYER_CANDIDATE_BRANCH = "validation/r7-offline-editorial-player-20261224"
+MANUAL_CANDIDATE_BRANCHES = (CANDIDATE_BRANCH, OFFLINE_CANDIDATE_BRANCH, PLAYER_CANDIDATE_BRANCH)
 
 
 def require(ok: bool, reason: str) -> None:

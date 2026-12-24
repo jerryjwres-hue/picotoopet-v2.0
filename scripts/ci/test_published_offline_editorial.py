@@ -193,7 +193,8 @@ def snapshot(root: Path, *, settings: Path) -> dict:
 
 
 def run() -> None:
-    require(os.environ.get("GITHUB_REF") == REF, "EXACT_R5_CANDIDATE_ONLY")
+    require(os.environ.get("GITHUB_REF") in (REF, "refs/heads/validation/r7-offline-editorial-player-20261224"),
+            "EXACT_OFFLINE_CANDIDATE_ONLY")
     hosted()  # Genuine workflow, repo, ref, SHA and hosted OS before any OS operations.
     require(not processes(), "RUNNER_NOT_EMPTY")
     packages = [p for p in (Path(os.environ["RUNNER_TEMP"]) / "p0-packed-bootstrap-check").iterdir() if p.is_dir()]

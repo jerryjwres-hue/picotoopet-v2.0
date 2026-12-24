@@ -434,6 +434,52 @@ function Set-CorruptDesktopShortcut {
     }
 }
 
+function Test-R7NativeFixture {
+    param($DataRoot, $DesktopDirectory, $EvidenceRoot, $Name, $VersionA, $VersionB, $Manifest, $Verify, $Rollback)
+    if ($env:GITHUB_REF -cne 'refs/heads/validation/r7-offline-editorial-player-20261224') { return }
+    & (Join-Path $PSScriptRoot '..\..\..\scripts\ci\Assert-R7HostedCheckout.ps1')
+    # Only these two disposable subdirectories created by this test, never the installed user's data.
+    $base = [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\') + '\'
+    $resolved = (Resolve-Path -LiteralPath $DataRoot).Path
+    if (!$resolved.StartsWith($base,[StringComparison]::OrdinalIgnoreCase) -or
+        $resolved.Substring($base.Length) -cnotmatch '^picotoo-release-test-[0-9a-f]{32}\\fixtures\\(normal|redirected-OneDrive)\\data$' -or
+        $Name -cnotin @('normal','redirected-OneDrive') -or $VersionA -cne "fixture-$Name-a" -or $VersionB -cne "fixture-$Name-b") {
+        throw 'R7_DISPOSABLE_LIFECYCLE_FIXTURE_ONLY'
+    }
+    $leaf='media-native/PicotooPet.LocalEditorialMedia.v1.dll'
+    $entry=@($Manifest.files | Where-Object path -ceq $leaf)
+    if($entry.Count -ne 1 -or [long]$entry[0].size_bytes -le 0 -or [long]$entry[0].size_bytes -gt 8MB) {
+        throw 'R7_NATIVE_FIXTURE_MANIFEST_ABSENT'
+    }
+    foreach($v in @($VersionB,$VersionA)) {
+        $p=Join-Path $DataRoot ("versions\"+$v+"\"+$leaf)
+        $orig=[IO.File]::ReadAllBytes($p)
+        if ($orig.Length -ne [long]$entry[0].size_bytes -or (Get-FileHash -LiteralPath $p).Hash -ne $entry[0].sha256) {
+            throw 'R7_INSTALLED_NATIVE_NOT_IDENTICAL'
+        }
+        $change=[byte[]]$orig.Clone(); $change[-1]=$change[-1] -bxor 1
+        try {
+            [IO.File]::WriteAllBytes($p,$change)
+            if ($v -ceq $VersionB) {
+                [void](Invoke-ReleaseScript -ScriptPath $Verify -Arguments @('-DataRoot',$DataRoot,
+                    '-DesktopDirectory',$DesktopDirectory,'-OfflinePackageOnly','-SuppressReportOpen') -ExpectedExitCodes @(2))
+                $refusal=Copy-ValidatedReport -DataRoot $DataRoot -Filter 'phase2-windows-verification.json' `
+                    -Destination (Join-Path $EvidenceRoot "$Name-r7-native-verify-refusal.json") -ExpectedStatus 'fail'
+                if (@($refusal.errors).Count -ne 1 -or -not ([string]$refusal.errors[0]).EndsWith("当前版本 SHA-256 不一致：$leaf",[StringComparison]::Ordinal)) {
+                    throw 'R7_BAD_NATIVE_VERIFY_NOT_REFUSED_FOR_EXACT_REASON'
+                }
+            } else {
+                Invoke-ExpectedRollbackRefusal -ScriptPath $Rollback -DataRoot $DataRoot -DesktopDirectory $DesktopDirectory `
+                    -ExpectedReason "回滚版本 SHA-256 不一致：$leaf" -EvidencePath (Join-Path $EvidenceRoot "$Name-r7-native-rollback-refusal.json")
+            }
+        } finally {
+            [IO.File]::WriteAllBytes($p,$orig)
+            if ((Get-FileHash -LiteralPath $p).Hash -ne $entry[0].sha256) { throw 'R7_DISPOSABLE_LEAF_RESTORE_FAILED' }
+        }
+    }
+    Write-Host "R7_ACTUAL_INSTALL_VERIFY_ROLLBACK_NATIVE_TAMPER_REJECTED=PASS; FIXTURE=$Name"
+}
+
 function Invoke-LifecycleFixture {
     param(
         [Parameter(Mandatory)][string]$Name,
@@ -637,6 +683,8 @@ function Invoke-LifecycleFixture {
                 Set-PicotooTunnelShortcut -VersionRoot (Join-Path (Join-Path $dataRoot "versions") $versionB)
             }
             Write-Host 'P0_VERSIONED_SSH_SHORTCUT_TAMPER_REFUSED=PASS'
+            Test-R7NativeFixture -DataRoot $dataRoot -DesktopDirectory $DesktopDirectory -EvidenceRoot $EvidenceRoot `
+                -Name $Name -VersionA $versionA -VersionB $versionB -Manifest $fixtureManifest -Verify $verifierB -Rollback $rollbackB
         }
 
         if ([string]$fixtureManifest.validation_scope -eq 'windows-ui-preview') {
