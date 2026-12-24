@@ -14,7 +14,7 @@ public sealed class LocalEditorialReviewViewModel : ObservableObject
     private string _feedback = "";
     private bool _busy;
 
-    public string Authority => "NONE";
+    public string Authority { get; } = "NONE";
     public bool CanSelect => !_busy;
     public bool CanReadFeedback => !_busy && Current is not null;
     public LocalEditorialEvidence? Current

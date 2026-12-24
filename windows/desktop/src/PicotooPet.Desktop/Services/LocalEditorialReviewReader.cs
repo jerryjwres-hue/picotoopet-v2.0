@@ -15,10 +15,10 @@ public sealed record LocalEditorialEvidence(
     string DeliveryGeometry, string? NativeGeometry, IReadOnlyList<LocalEditorialShot> Shots,
     string ReceiptSha256, string? RelatedReceiptSha256, string? CompatibilityStatus, string Detail)
 {
-    public string Authority => "NONE";
-    public bool CanQueue => false;
-    public bool CanPublish => false;
-    public string ReviewStatus => "本地私审快照 · 尚需人工复审 · 不属于正式交付";
+    public string Authority { get; } = "NONE";
+    public bool CanQueue { get; }
+    public bool CanPublish { get; }
+    public string ReviewStatus { get; } = "本地私审快照 · 尚需人工复审 · 不属于正式交付";
     public DateTimeOffset ObservedAtUtc { get; init; }
     public string SnapshotTime => $"快照核验时刻：{ObservedAtUtc:yyyy-MM-dd HH:mm:ss zzz}";
     internal LocalEditorialSelection? Selection { get; init; }
