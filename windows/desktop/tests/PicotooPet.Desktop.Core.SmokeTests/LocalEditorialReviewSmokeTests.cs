@@ -109,9 +109,11 @@ internal static class LocalEditorialReviewSmokeTests
             try { RunOnStaThread(assembly, reader, panelType); }
             catch (Exception ex) { failure = ex; }
         });
+        thread.IsBackground = true;
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
-        thread.Join();
+        if (!thread.Join(TimeSpan.FromMinutes(3)))
+            throw new TimeoutException("Local editorial synthetic STA test failed to complete");
         if (failure is not null) ExceptionDispatchInfo.Capture(failure).Throw();
     }
 
@@ -130,24 +132,44 @@ internal static class LocalEditorialReviewSmokeTests
         SmokeAssert.True(Application.Current?.GetType() == typeof(Application), "Inert WPF host, no production App");
         var vm = FilmStudioPageViewModel.CreateForSmokeTest();
         var local = Get(vm, "LocalEditorial");
-        var host = new NavigationContentHost { Content = vm };
+        var key = new DataTemplateKey(typeof(FilmStudioPageViewModel));
+        var template = app.TryFindResource(key) as DataTemplate
+            ?? throw new InvalidOperationException("Exact FilmStudio implicit DataTemplate key absent from source resources");
+        var host = new NavigationContentHost();
+        // Match the existing NavigationContentRendering smoke: explicit layout of the real host,
+        // then assign the page as delayed navigation content. Keep implicit template selection.
+        var layoutRoot = new Border { Width = 960, Height = 680, Child = host };
+        Exception? navigationFault = null;
+        host.NavigationFaulted += (_, e) => navigationFault = e.Exception;
         var window = new Window
         {
-            Content = host, Width = 960, Height = 680, ShowActivated = false,
-            ShowInTaskbar = false, Opacity = 0,
+            Content = layoutRoot, Width = 960, Height = 680, ShowActivated = false,
+            ShowInTaskbar = false,
         };
-        window.Show();
         void Layout()
         {
+            layoutRoot.Measure(new Size(960, 680));
+            layoutRoot.Arrange(new Rect(0, 0, 960, 680));
+            layoutRoot.UpdateLayout();
             window.UpdateLayout();
+            window.Dispatcher.Invoke(static () => { }, DispatcherPriority.DataBind);
             window.Dispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle);
-            window.UpdateLayout();
+            layoutRoot.UpdateLayout();
+            if (navigationFault is not null)
+                throw new InvalidOperationException("Actual FilmStudio navigation layout failed", navigationFault);
         }
+        Layout();
+        window.Show();
+        Layout();
+        SmokeAssert.True(ReferenceEquals(template, host.TryFindResource(key)),
+            "Existing NavigationContentHost resolves the source implicit DataTemplate");
+        host.Content = vm;
         Layout();
         SmokeAssert.True(Application.Current?.GetType() == typeof(Application),
             "Dispatcher processing cannot invoke production App.OnStartup");
         var panel = FindVisual<UserControl>(host, x => x.GetType() == panelType)
-            ?? throw new InvalidOperationException("Production FilmStudio DataTemplate missing native editorial panel");
+            ?? throw new InvalidOperationException("Production FilmStudio DataTemplate missing native editorial panel; "
+                + "host visual children=" + VisualTreeHelper.GetChildrenCount(host));
         SmokeAssert.True(ReferenceEquals(panel.DataContext, local), "Actual FilmStudio binding uses its local viewmodel");
         SmokeAssert.True(panel.FindName("OpenTimelineButton") is Button
             && panel.FindName("OpenCompatibilityButton") is Button
