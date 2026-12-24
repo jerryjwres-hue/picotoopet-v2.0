@@ -1,10 +1,19 @@
 using System.Reflection;
+using System.Runtime.ExceptionServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using PicotooPet.Desktop.Views;
 using PicotooPet.Desktop.ViewModels;
 
 namespace PicotooPet.Desktop.Core.SmokeTests;
 
 internal static class LocalEditorialStartupSmokeTests
 {
+    private static readonly string[] ReviewArgs = ["--local-editorial-review"];
+    private static readonly string[] ProductionLifetimeFields =
+        ["_session", "_logger", "_shellViewModel", "_shellWindow", "_trayService", "_singleInstanceMutex",
+         "_initialization", "_maintenanceDelivery"];
     public static void Run()
     {
         var program = typeof(FilmStudioPageViewModel).Assembly.GetType("PicotooPet.Desktop.Program")
@@ -37,6 +46,7 @@ internal static class LocalEditorialStartupSmokeTests
         Check("Invalid", "--p0-media-worker", "--unrecognized");
         Check("Invalid", "--self-test", "--unrecognized");
         Check("ExistingCommand", "--maintenance-exit");
+        Check("ExistingCommand", "--maintenance-exit", "unexpected"); // Legacy protocol produces its exact INVALID reply.
         Check("ExistingCommand", "--self-test");
         Check("ExistingCommand", "--self-test", "--self-test-output", "C:/synthetic/self-test.json");
         // Preserve the frozen published process identity gate and its historical lookalike negative case.
@@ -54,5 +64,80 @@ internal static class LocalEditorialStartupSmokeTests
         Check("ExistingCommand", "--p0-reconcile-rejected-wan", "00000000-0000-4000-8000-000000000001", new string('a', 64), "C:/synthetic/render.log");
         Check("ExistingCommand", "--p0-stage-delegated-wan-references", "00000000-0000-4000-8000-000000000001", new string('a', 64), new string('b', 64));
         Check("ExistingCommand", "--dev-broker-mock-child", "--session-id", "00000000-0000-4000-8000-000000000001");
+        RunActualEntryOnSta(program);
+    }
+
+    private static void RunActualEntryOnSta(Type program)
+    {
+        // Native, disposable hosted validation only. The route test above does not
+        // touch the machine; this positive test starts the actual Program.Main.
+        SmokeAssert.True(Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true"
+            && Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") == "github-hosted"
+            && Environment.GetEnvironmentVariable("RUNNER_OS") == "Windows"
+            && Environment.GetEnvironmentVariable("GITHUB_REPOSITORY") == "jerryjwres-hue/picotoopet-v2.0"
+            && Environment.GetEnvironmentVariable("GITHUB_REF") == "refs/heads/validation/r5-offline-editorial-ui-preview-20261224",
+            "Hosted R5 actual-entry test only");
+        var main = program.GetMethod("Main", BindingFlags.Static | BindingFlags.Public)
+            ?? throw new InvalidOperationException("Native Program.Main missing");
+        Exception? failure = null;
+        bool observed = false;
+        var thread = new Thread(() =>
+        {
+            var timer = new DispatcherTimer(DispatcherPriority.ApplicationIdle)
+                { Interval = TimeSpan.FromMilliseconds(100) };
+            try
+            {
+                // An existing ordinary-production mutex object must not block the
+                // separately chosen offline review mode. The worker stop event is
+                // a synthetic canary, not an actual Worker process.
+                using var production = new Mutex(false, @"Local\PicotooPetV2.Desktop.SingleInstance", out var ownMutex);
+                using var stop = new EventWaitHandle(false, EventResetMode.AutoReset,
+                    @"Local\PicotooPetV2.P0MediaWorker.ExplicitExit", out var ownEvent);
+                SmokeAssert.True(ownMutex && ownEvent, "Fresh hosted session required; no existing host");
+                timer.Tick += (_, _) =>
+                {
+                    var app = Application.Current;
+                    if (app?.MainWindow is not Window window || !window.IsLoaded) return;
+                    timer.Stop();
+                    try
+                    {
+                        SmokeAssert.Equal("Picotoo Pet AI - Local Editorial Review (Offline / Read-only)",
+                            window.Title, "Same native EXE dedicated read-only window");
+                        foreach (var field in ProductionLifetimeFields)
+                        {
+                            var member = app.GetType().GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)
+                                ?? throw new InvalidOperationException("Production lifetime field absent: " + field);
+                            SmokeAssert.True(member.GetValue(app) is null, "No production lifetime created: " + field);
+                        }
+                        var panel = (window.Content as ScrollViewer)?.Content as LocalEditorialReviewPanel
+                            ?? throw new InvalidOperationException("Formal offline window did not reuse exact native FilmStudio panel");
+                        var model = panel.DataContext as LocalEditorialReviewViewModel
+                            ?? throw new InvalidOperationException("Formal offline window did not bind the real local review VM");
+                        SmokeAssert.Equal("NONE", model.Authority, "Offline review cannot claim production authority");
+                        SmokeAssert.True(panel.Content is Expander { IsExpanded: true }
+                            && panel.FindName("OpenTimelineButton") is Button { IsEnabled: true }
+                            && panel.FindName("OpenCompatibilityButton") is Button { IsEnabled: true }
+                            && panel.FindName("OpenFeedbackButton") is Button { IsEnabled: false },
+                            "Only the existing initial read-only controls are available");
+                        SmokeAssert.True(model.Current is null && !model.IsBusy, "Explicit selection only; no project opened by startup");
+                        observed = true;
+                    }
+                    catch (Exception error) { failure = error; }
+                    finally { window.Close(); }
+                };
+                timer.Start();
+                SmokeAssert.Equal(0, (int)(main.Invoke(null, [ReviewArgs]) ?? -1),
+                    "Actual native review window closed cleanly");
+                SmokeAssert.True(!stop.WaitOne(0), "Review closure must never signal real production stop endpoint");
+            }
+            catch (Exception error) { failure = error; }
+            finally { timer.Stop(); }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        if (!thread.Join(TimeSpan.FromSeconds(30)))
+            throw new TimeoutException("Actual native review entry did not complete; no forced process exit");
+        if (failure is not null) ExceptionDispatchInfo.Capture(failure).Throw();
+        SmokeAssert.True(observed, "Actual Program.Main review startup and native UI were observed");
     }
 }

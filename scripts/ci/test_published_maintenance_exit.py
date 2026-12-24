@@ -29,6 +29,8 @@ BRANCH = "fix/p0-delivery-replay-verify-readiness-20261217"
 CANDIDATE_BRANCH = "validation/r4-ui-preview-candidate-20261224"
 CANDIDATE_REF = "refs/heads/" + CANDIDATE_BRANCH
 CANDIDATE_WORKFLOW_REF = REPO + "/.github/workflows/windows-ui-preview-release.yml@" + CANDIDATE_REF
+OFFLINE_CANDIDATE_BRANCH = "validation/r5-offline-editorial-ui-preview-20261224"
+MANUAL_CANDIDATE_BRANCHES = (CANDIDATE_BRANCH, OFFLINE_CANDIDATE_BRANCH)
 
 
 def require(ok: bool, reason: str) -> None:
@@ -101,10 +103,13 @@ def require_hosted_context(platform: str, env: Mapping[str, str]) -> None:
     new_dispatch = (
         env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
         and not env.get("GITHUB_HEAD_REF")
-        and env.get("GITHUB_REF") == CANDIDATE_REF
-        and env.get("GITHUB_REF_NAME") == CANDIDATE_BRANCH
-        and env.get("GITHUB_WORKFLOW_REF") == CANDIDATE_WORKFLOW_REF
-        and env.get("PICOTOO_SOURCE_REF") == CANDIDATE_BRANCH
+        and any(
+            env.get("GITHUB_REF") == "refs/heads/" + branch
+            and env.get("GITHUB_REF_NAME") == branch
+            and env.get("GITHUB_WORKFLOW_REF") == REPO + "/.github/workflows/windows-ui-preview-release.yml@refs/heads/" + branch
+            and env.get("PICOTOO_SOURCE_REF") == branch
+            for branch in MANUAL_CANDIDATE_BRANCHES
+        )
     )
     require(
         platform == "win32"
@@ -131,11 +136,13 @@ def require_hosted_event(
         return
     sha = env.get("GITHUB_SHA", "")
     repository = event.get("repository")
+    branch = env.get("GITHUB_REF_NAME", "")
     require(
         env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
         and isinstance(repository, dict)
         and repository.get("full_name") == REPO
-        and event.get("ref") in (CANDIDATE_BRANCH, CANDIDATE_REF)
+        and branch in MANUAL_CANDIDATE_BRANCHES
+        and event.get("ref") in (branch, "refs/heads/" + branch)
         and "pull_request" not in event
         and re.fullmatch(r"[0-9a-f]{40}", sha) is not None
         and env.get("PICOTOO_SOURCE_HEAD_SHA") == sha

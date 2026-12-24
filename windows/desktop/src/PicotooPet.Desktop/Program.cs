@@ -10,6 +10,20 @@ internal static class Program
     public static int Main(string[] args)
     {
         ArgumentNullException.ThrowIfNull(args);
+        var launch = ClassifyLaunch(args);
+        if (launch == LaunchMode.Invalid)
+        {
+            Console.Out.WriteLine("PICOTOOPET_STARTUP=INVALID_ARGUMENTS");
+            return 2;
+        }
+        if (launch == LaunchMode.ReviewOnly)
+        {
+            // Exact same executable, but no access to any existing production command.
+            System.Windows.Forms.Application.SetHighDpiMode(System.Windows.Forms.HighDpiMode.PerMonitorV2);
+            var reviewApplication = new App(localEditorialReviewOnly: true);
+            reviewApplication.InitializeComponent();
+            return reviewApplication.Run();
+        }
         if (args.Length > 0 && args[0] == Services.MaintenanceExitCommand.Mode)
             return Services.MaintenanceExitCommand.RunAsync(args).GetAwaiter().GetResult();
 
@@ -54,6 +68,65 @@ internal static class Program
         var application = new App();
         application.InitializeComponent();
         return application.Run();
+    }
+
+    private const string ReviewMode = "--local-editorial-review";
+    private enum LaunchMode { Production, ReviewOnly, ExistingCommand, Invalid }
+
+    // The no-argument production entry and explicitly recognized prior commands remain
+    // intact. No unknown switch or file can accidentally start the production GUI/Worker.
+    private static LaunchMode ClassifyLaunch(string[] args)
+    {
+        if (args.Length == 0) return LaunchMode.Production;
+        if (args.Any(argument => string.Equals(argument, ReviewMode, StringComparison.OrdinalIgnoreCase)))
+            return args.Length == 1 && args[0] == ReviewMode ? LaunchMode.ReviewOnly : LaunchMode.Invalid;
+
+        // Preserve the original maintenance protocol (including its INVALID reply
+        // on extra arguments). The exact review flag is rejected above before any dispatch.
+        if (args[0] == Services.MaintenanceExitCommand.Mode) return LaunchMode.ExistingCommand;
+
+        static bool Positional(string argument) =>
+            !string.IsNullOrWhiteSpace(argument) && !argument.StartsWith("--", StringComparison.Ordinal);
+
+        var existing = args[0] switch
+        {
+            "--p0-media-worker" or "--p0-worker-key-init" or "--p0-disable-delegated-wan" =>
+                args.Length == 1,
+            "--p0-worker-key-bind" =>
+                args.Length == 2 && Positional(args[1]),
+            "--p0-enable-delegated-wan" or "--p0-enable-scoped-wan" or "--p0-disable-scoped-wan" =>
+                args.Length == 3 && args.Skip(1).All(Positional),
+            "--p0-reconcile-rejected-wan" or "--p0-stage-delegated-wan-references" =>
+                args.Length == 4 && args.Skip(1).All(Positional),
+            "--dev-broker-mock-child" =>
+                args.Length == 3 && args[1] == "--session-id" && Positional(args[2]),
+            _ => false,
+        };
+        if (existing) return LaunchMode.ExistingCommand;
+
+        // The release's frozen EXE-identity test includes a specific historical
+        // lookalike flag whose only meaning is an ordinary self-test, never identity.
+        // Preserve that named compatibility case, not arbitrary unknown flags.
+        var selfTest = false;
+        var output = false;
+        var identityFlag = false;
+        for (var index = 0; index < args.Length; index++)
+        {
+            var argument = args[index];
+            if (!selfTest && string.Equals(argument, "--self-test", StringComparison.OrdinalIgnoreCase))
+                selfTest = true;
+            else if (!output && string.Equals(argument, "--self-test-output", StringComparison.OrdinalIgnoreCase)
+                && index + 1 < args.Length && Positional(args[index + 1]))
+            {
+                output = true;
+                index++;
+            }
+            else if (!identityFlag && argument is "--self-test-exe-identity" or "--self-test-exe-identity-unknown")
+                identityFlag = true;
+            else
+                return LaunchMode.Invalid;
+        }
+        return selfTest ? LaunchMode.ExistingCommand : LaunchMode.Invalid;
     }
 
     private static string WorkerExecutorId() => Services.ProductionExecutionService.NormalizeExecutorId($"windows-production-{Environment.MachineName}");

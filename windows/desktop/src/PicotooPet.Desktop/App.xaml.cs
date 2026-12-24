@@ -21,6 +21,11 @@ namespace PicotooPet.Desktop;
 public partial class App : WpfApplication, IDisposable
 {
     private const double MinimumOperatorFontSize = 12.0;
+    private readonly bool _localEditorialReviewOnly;
+
+    public App() { }
+
+    internal App(bool localEditorialReviewOnly) => _localEditorialReviewOnly = localEditorialReviewOnly;
 
     private Mutex? _singleInstanceMutex;
     private ControlCenterSession? _session;
@@ -40,6 +45,15 @@ public partial class App : WpfApplication, IDisposable
     protected override void OnStartup(StartupEventArgs e)
     {
         RegisterReadabilityFloor();
+        if (_localEditorialReviewOnly)
+        {
+            // Intentional startup boundary: do not create the ordinary mutex, logger,
+            // credential/settings stores, ControlCenterSession, Shell, tray, Worker
+            // or maintenance listener. No selection is accepted from argv.
+            base.OnStartup(e);
+            OpenLocalEditorialReview();
+            return;
+        }
         if (e.Args.Any(argument =>
                 string.Equals(argument, "--self-test", StringComparison.OrdinalIgnoreCase)))
         {
@@ -107,6 +121,36 @@ public partial class App : WpfApplication, IDisposable
         StartP0MediaWorker(logger);
         _initialization = InitializeViewModelAsync(_session, _shellWindow, logger);
         _ = RunMaintenanceListenerAsync(logger, _maintenanceListener.Token);
+    }
+
+    private void OpenLocalEditorialReview()
+    {
+        // Use the compiled application resources and the exact existing FilmStudio
+        // panel/model, without constructing even disabled production siblings.
+        var model = new LocalEditorialReviewViewModel();
+        var panel = new LocalEditorialReviewPanel { DataContext = model, Margin = new Thickness(16) };
+        if (panel.Content is not Expander details)
+            throw new InvalidOperationException("LOCAL_EDITORIAL_PANEL_STRUCTURE_UNAVAILABLE");
+        details.IsExpanded = true;
+        var window = new Window
+        {
+            Title = "Picotoo Pet AI - Local Editorial Review (Offline / Read-only)",
+            Width = 1040,
+            Height = 720,
+            MinWidth = 680,
+            MinHeight = 470,
+            WindowStartupLocation = WindowStartupLocation.CenterScreen,
+            Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
+        };
+        MainWindow = window;
+        window.Closed += (_, _) =>
+        {
+            // The local model cancels its pending pinned read. No normal Shell
+            // exit/worker stop signal or production disposal can be reached.
+            model.Clear();
+            Shutdown();
+        };
+        window.Show();
     }
 
     private static void ObserveMaintenanceBoundary(object sender, RoutedEventArgs e)

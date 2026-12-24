@@ -72,6 +72,31 @@ class TestMaintenanceExitCandidateGuard(unittest.TestCase):
         check("win32", current(), ref_event(), SHA)
         check("win32", current(), ref_event(REF), SHA)
 
+    def test_exact_new_offline_editorial_candidate(self) -> None:
+        branch = "validation/r5-offline-editorial-ui-preview-20261224"
+        ref = "refs/heads/" + branch
+        workflow = REPO + "/.github/workflows/windows-ui-preview-release.yml@" + ref
+        env = current() | {
+            "GITHUB_REF": ref, "GITHUB_REF_NAME": branch,
+            "GITHUB_WORKFLOW_REF": workflow, "PICOTOO_SOURCE_REF": branch,
+        }
+        check("win32", env, ref_event(branch), SHA)
+        check("win32", env, ref_event(ref), SHA)
+        for key, value in (
+            ("GITHUB_REF", REF), ("GITHUB_REF_NAME", CANDIDATE),
+            ("GITHUB_WORKFLOW_REF", WORKFLOW_REF), ("PICOTOO_SOURCE_REF", CANDIDATE),
+            ("RUNNER_ENVIRONMENT", "self-hosted"),
+        ):
+            with self.subTest(key=key), self.assertRaisesRegex(RuntimeError, "DISPOSABLE_ACTIONS_ONLY"):
+                check("win32", env | {key: value}, ref_event(branch), SHA)
+        for bad_event, bad_env in (
+            (ref_event(), env),
+            (ref_event(branch), env | {"GITHUB_WORKFLOW_SHA": OTHER_SHA}),
+            (ref_event(branch), env | {"PICOTOO_SOURCE_HEAD_SHA": OTHER_SHA}),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "ISOLATED_CANDIDATE_ONLY"):
+                check("win32", bad_env, bad_event, SHA)
+
     def test_wrong_runner_event_and_branch(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "DISPOSABLE_ACTIONS_ONLY"):
             check("linux", current(), ref_event(), SHA)

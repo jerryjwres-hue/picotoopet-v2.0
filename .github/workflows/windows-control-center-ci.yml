@@ -116,30 +116,6 @@ jobs:
         with:
           global-json-file: windows/desktop/global.json
 
-      # Test-only RED evidence; no GUI, private media, credentials, Core or Worker launch.
-      - name: Offline editorial startup baseline precise native RED
-        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/local-editorial-offline-red-20261224' && inputs.runner_target == 'windows-2025'
-        shell: pwsh
-        run: |
-          if ($env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
-              $env:GITHUB_REPOSITORY -cne 'jerryjwres-hue/picotoopet-v2.0' -or
-              $env:GITHUB_REF -cne 'refs/heads/validation/local-editorial-offline-red-20261224' -or
-              $env:GITHUB_WORKFLOW_REF -cne 'jerryjwres-hue/picotoopet-v2.0/.github/workflows/windows-control-center-ci.yml@refs/heads/validation/local-editorial-offline-red-20261224' -or
-              $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
-              $env:RUNNER_OS -cne 'Windows' -or
-              (git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or
-              $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or
-              (git rev-parse 'HEAD:windows/desktop/src').Trim() -cne '841c21a6ce6b52f66c5abdc7c722e4cdf3590104') {
-            throw 'OFFLINE_EDITORIAL_RED_EXACT_BASE_HOSTED_ONLY'
-          }
-          $PSNativeCommandUseErrorActionPreference = $false
-          $lines = @(dotnet run --project windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release -- --local-editorial-startup-only 2>&1 | ForEach-Object { $_.ToString() })
-          $code = $LASTEXITCODE
-          $lines | Write-Host
-          $expected = @($lines | Where-Object { $_ -ceq 'PHASE2_CORE_SMOKE=FAIL | System.InvalidOperationException: LOCAL_EDITORIAL_STARTUP_RED: formal launch selector absent' })
-          if ($code -ne 1 -or $expected.Count -ne 1) { throw 'OFFLINE_EDITORIAL_EXPECTED_NATIVE_RED_MISSING' }
-          Write-Host 'LOCAL_EDITORIAL_STARTUP_BASELINE_RED_CONFIRMED; EXIT=1; PRODUCT_TREE_UNCHANGED=TRUE'
-          exit 0
       - name: Show native Windows environment
         shell: powershell
         run: |
