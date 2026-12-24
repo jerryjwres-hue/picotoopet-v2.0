@@ -14,6 +14,11 @@ using namespace r7;
 static_assert(sizeof(R7Facts)==40 && offsetof(R7Facts,duration100ns)==16);
 static_assert(sizeof(R7TickResult)==80 && offsetof(R7TickResult,framePts100ns)==32
     && offsetof(R7TickResult,audioSubmittedFrames)==56);
+// R7_NATIVE_FAILURE_SNAPSHOT_REQUIRED: existing native facts/tick ABI unchanged.
+// A read-only owner-bound failure snapshot preserves the actual first failure.
+static_assert(sizeof(R7FailureSnapshot)==224 && offsetof(R7FailureSnapshot,pcmFirstPts)==96
+    && offsetof(R7FailureSnapshot,decodedPcm)==176);
+static_assert(R7_FAILURE_PCM_DURATION==8u && R7_FAILURE_TERMINAL_COVERAGE==26u);
 static_assert(R7_FRAME_READY==1u && R7_ENDED==2u && R7_PAUSED==4u &&
     R7_MUTED==8u && R7_AUDIO_CLOCK_VALID==16u);
 static_assert(kMaxSnapshotBytes==128ull*1024*1024 && kMaxBgraBytes==32ull*1024*1024);
@@ -76,6 +81,48 @@ int main() {
     check(FAILED(R7Tick(nullptr,bgra.data(),16,&result)),"tick without session");
     check(FAILED(R7SetPaused(nullptr,1))&&FAILED(R7SetMuted(nullptr,0)),"commands without session");
     check(FAILED(R7Close(nullptr)),"close without session");
+    // Exact production snapshot store: no devices, paths, media or fabricated
+    // successful decode. Unavailable or stale failure data is never exposed.
+    auto empty=emptyFailureSnapshot();
+    check(empty.size==224 && empty.version==1 && empty.stage==0 && empty.status==0
+          && empty.paddingFrames==UINT32_MAX && empty.pcmFirstPts==-1 &&
+          empty.lastVideoPts==-1 && empty.rawClockTicks==-1 && empty.duration==-1,
+          "unknown snapshot starts with explicit sentinels");
+    FailureSnapshotStore failures;
+    auto captured=empty;captured.stage=99;captured.decodedPcm=9;
+    check(FAILED(failures.copyTo(&captured)) && captured.stage==0 && captured.decodedPcm==0
+          && captured.paddingFrames==UINT32_MAX,"no stale snapshot without a first failure");
+    auto first=empty; first.stage=R7_FAILURE_PCM_DURATION; first.flags=64u|512u;
+    first.audioReads=17;first.audioInputs=16;first.audioOutputs=15;
+    first.decodedPcm=1024;first.submittedPcm=640;first.maxPcm=768;
+    first.lastPcmPts=98765;first.lastPcmDuration=213333;first.paddingFrames=32;
+    failures.remember(first,E_INVALIDARG);
+    auto second=empty;second.stage=R7_FAILURE_TERMINAL_COVERAGE;second.decodedPcm=999;
+    failures.remember(second,E_ABORT);
+    captured=empty;
+    check(failures.copyTo(&captured)==S_OK && captured.stage==R7_FAILURE_PCM_DURATION
+          && captured.status==static_cast<std::uint32_t>(E_INVALIDARG) &&
+          captured.audioReads==17 && captured.audioInputs==16 && captured.audioOutputs==15 &&
+          captured.decodedPcm==1024 && captured.submittedPcm==640 && captured.maxPcm==768 &&
+          captured.lastPcmPts==98765 && captured.lastPcmDuration==213333 &&
+          captured.paddingFrames==32 && captured.flags==(64u|512u),
+          "first actual numeric failure survives later errors and cleanup");
+    captured=empty;captured.version=UINT32_MAX;captured.stage=42;
+    check(FAILED(failures.copyTo(&captured)) && captured.stage==42 &&
+          captured.version==UINT32_MAX,"malformed output ABI untouched");
+    check(FAILED(failures.copyTo(nullptr)),"null snapshot destination rejected");
+    // Actual export must never synthesize success or disclose another session.
+    captured=empty;captured.stage=42;captured.decodedPcm=99;
+    check(FAILED(R7GetFailureSnapshot(nullptr,&captured)) && captured.stage==0 &&
+          captured.decodedPcm==0,"no snapshot for null session and no stale data");
+    captured=empty;captured.stage=42;captured.decodedPcm=99;
+    check(FAILED(R7GetFailureSnapshot(reinterpret_cast<void*>(static_cast<std::uintptr_t>(1)),&captured))
+          && captured.stage==0 && captured.decodedPcm==0,"stale token no snapshot");
+    captured=empty;captured.size=223;captured.stage=42;
+    check(FAILED(R7GetFailureSnapshot(nullptr,&captured)) && captured.size==223 && captured.stage==42,
+          "wrong snapshot size rejected before write");
+    check(FAILED(R7GetFailureSnapshot(nullptr,nullptr)),"null snapshot destination rejected");
+    std::puts("R7_NATIVE_FAILURE_SNAPSHOT_TESTS=PASS; FIRST_FAILURE_PRESERVED; NO_MEDIA_DEVICE");
     std::puts("R7_NATIVE_CONTRACT_TESTS=PASS; NO_MEDIA_DEVICE; NO_PRODUCT_INSTALL");
     return 0;
 }

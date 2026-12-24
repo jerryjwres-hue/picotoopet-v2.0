@@ -15,6 +15,12 @@ internal static class Program
     {
         try
         {
+            if (args.Contains("--local-editorial-playback-diagnostics-only", StringComparer.Ordinal))
+            {
+                LocalEditorialPlaybackDiagnosticsSmokeTests.Run();
+                Console.WriteLine("LOCAL_EDITORIAL_PLAYBACK_DIAGNOSTICS_SYNTHETIC=PASS; ACTUAL_MEDIA=NO");
+                return 0;
+            }
             if (args.Contains("--local-editorial-playback-ui-only", StringComparer.Ordinal))
             {
                 LocalEditorialPlaybackUiSmokeTests.Run();
