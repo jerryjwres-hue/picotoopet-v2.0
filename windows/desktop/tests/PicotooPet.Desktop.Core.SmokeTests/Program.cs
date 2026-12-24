@@ -15,6 +15,12 @@ internal static class Program
     {
         try
         {
+            if (args.Contains("--local-editorial-playback-ui-only", StringComparer.Ordinal))
+            {
+                LocalEditorialPlaybackUiSmokeTests.Run();
+                Console.WriteLine("LOCAL_EDITORIAL_PLAYBACK_UI_SYNTHETIC=PASS; ACTUAL_MEDIA=NO");
+                return 0;
+            }
             if (args.Contains("--local-editorial-playback-admission-only", StringComparer.Ordinal))
             {
                 LocalEditorialPlaybackAdmissionSmokeTests.Run();

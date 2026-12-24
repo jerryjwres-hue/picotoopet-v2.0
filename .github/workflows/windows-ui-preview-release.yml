@@ -58,6 +58,19 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
 
+      - name: Install pinned managed test SDK for R7 tests-only RED
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224'
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: windows/desktop/global.json
+
+      - name: Observe targeted R7 playback product and package tests RED on unchanged R6
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224'
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          & ./scripts/ci/Invoke-R7PlaybackRed.ps1
+
       - name: Pin exact reviewed R4 desktop and unchanged Core on manual candidate only
         if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r4-ui-preview-candidate-20261224'
         shell: pwsh

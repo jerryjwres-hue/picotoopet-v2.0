@@ -1,0 +1,73 @@
+// Native product contract tests. Public synthetic numeric pixel data only:
+// no MP4/audio fixture, source resolver, media device, user data, or production app.
+#include "local_editorial_media.h"
+#include "local_editorial_media_policy.h"
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <limits>
+#include <type_traits>
+
+using namespace r7;
+static_assert(sizeof(R7Facts)==40 && offsetof(R7Facts,duration100ns)==16);
+static_assert(sizeof(R7TickResult)==80 && offsetof(R7TickResult,framePts100ns)==32
+    && offsetof(R7TickResult,audioSubmittedFrames)==56);
+static_assert(R7_FRAME_READY==1u && R7_ENDED==2u && R7_PAUSED==4u &&
+    R7_MUTED==8u && R7_AUDIO_CLOCK_VALID==16u);
+static_assert(kMaxSnapshotBytes==128ull*1024*1024 && kMaxBgraBytes==32ull*1024*1024);
+static_assert(kMaxBufferedVideoFrames==2u && kMaxPcmSeconds==2u);
+
+static void check(bool condition,const char* label) {
+    if(!condition){std::fprintf(stderr,"R7_NATIVE_CONTRACT_RED: %s\n",label);std::exit(1);}
+}
+int main() {
+    // Pure policy functions are the exact production routines, not test mirrors.
+    R7Facts good{sizeof(R7Facts),R7_ABI_VERSION,33000000,450000000,1080,1920,48000,1};
+    check(validFacts(good),"valid admitted facts");
+    auto bad=good;bad.bytes=kMaxSnapshotBytes+1;check(!validFacts(bad),"oversize snapshot");
+    bad=good;bad.width=UINT32_MAX;check(!validFacts(bad),"overflowing frame dimension");
+    bad=good;bad.rate=0;check(!validFacts(bad),"two-track admission cannot become silent-only");
+    bad=good;bad.channels=3;check(!validFacts(bad),"unsupported PCM channels");
+    bad=good;bad.duration100ns=6000000001ll;check(!validFacts(bad),"duration bounded");
+    check(frameBytes(good.width,good.height)==8294400u,"exact active BGRA bytes");
+    check(frameBytes(4096,4096)==0u,"frame cap");
+    check(allowedGeometry(1088,1920,1080,1920,true,true),"exact aligned right crop");
+    check(!allowedGeometry(1088,1920,1080,1920,false,false),"padding without aperture");
+    check(!allowedGeometry(1088,1920,1080,1920,true,false),"wrong aperture");
+    check(!allowedGeometry(1104,1920,1080,1920,true,true),"arbitrary coded size");
+    check(clockTicks(6000u,48000u)==1250000,"exact device clock time");
+    check(clockTicks(0u,48000u)==0 && clockTicks(1u,0u)==-1,"invalid frequency rejected");
+    check(clockTicks(std::numeric_limits<std::uint64_t>::max(),1u)==-1,"clock overflow bounded");
+    check(dueFrame(1250000,1250000) && !dueFrame(1250001,1250000),"frame never rendered early");
+    check(!dueFrame(-1,0) && !dueFrame(1,-1),"invalid timeline");
+    check(validPcmQueue(48000,96000) && !validPcmQueue(48000,96001),"PCM queue bounded");
+    // 4x2 coded surface, 2x2 active crop. Padding (Y=255 and UV 255)
+    // must never be rendered. Numerical pixel data, not generated audio.
+    const std::array<std::uint8_t,12> coded{16,235,255,255,16,235,255,255,128,128,255,255};
+    std::array<std::uint8_t,20> bgra{};bgra.fill(0x5a);
+    check(convertNv12(coded.data(),coded.size(),4,2,4,2,2,ColorMatrix::Bt709,
+        ColorRange::Limited,bgra.data(),16),"crop conversion");
+    for(std::size_t row=0;row<2;++row){
+        auto i=row*8u;check(bgra[i]==0&&bgra[i+1]==0&&bgra[i+2]==0&&bgra[i+3]==255,"limited black");
+        check(bgra[i+4]>=253&&bgra[i+5]>=253&&bgra[i+6]>=253&&bgra[i+7]==255,"limited white");
+    }
+    for(std::size_t i=16;i<bgra.size();++i)check(bgra[i]==0x5a,"caller canary no padded pixel");
+    bgra.fill(0x5a);
+    check(!convertNv12(coded.data(),coded.size()-1,4,2,4,2,2,ColorMatrix::Bt709,
+        ColorRange::Limited,bgra.data(),16),"truncated surface");
+    check(!convertNv12(coded.data(),coded.size(),4,2,4,2,2,ColorMatrix::Bt709,
+        ColorRange::Limited,bgra.data(),15),"short caller buffer");
+    for(auto b:bgra)check(b==0x5a,"reject before pixel write");
+    // Actual exported DLL functions: fail at boundary before creating any
+    // MF/WASAPI/source/session on invalid input. No mock media or clock.
+    void* session=reinterpret_cast<void*>(static_cast<std::uintptr_t>(1));
+    check(FAILED(R7Open(nullptr,&good,&session))&&session==nullptr,"open failure nulls handle");
+    R7TickResult result{};result.size=sizeof(result);result.version=R7_ABI_VERSION;
+    check(FAILED(R7Tick(nullptr,bgra.data(),16,&result)),"tick without session");
+    check(FAILED(R7SetPaused(nullptr,1))&&FAILED(R7SetMuted(nullptr,0)),"commands without session");
+    check(FAILED(R7Close(nullptr)),"close without session");
+    std::puts("R7_NATIVE_CONTRACT_TESTS=PASS; NO_MEDIA_DEVICE; NO_PRODUCT_INSTALL");
+    return 0;
+}
