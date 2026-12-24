@@ -70,7 +70,7 @@ jobs:
 
   control-center:
     needs: impact
-    if: needs.impact.outputs.windows == 'true' && !(github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/local-editorial-playback-r6-diagnostic-build-20261224')
+    if: needs.impact.outputs.windows == 'true' && !(github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/local-editorial-playback-r6-diagnostic-build-20261224') && !(github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/local-editorial-mf-display-proof-20261224')
     name: Native Windows WPF behavior gate
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner_target || 'windows-2025' }}
     timeout-minutes: 30
@@ -521,5 +521,111 @@ jobs:
             ${{ runner.temp }}/r6-diagnostic-artifact/fixed_mf_byte_stream_probe.exe
             ${{ runner.temp }}/r6-diagnostic-artifact/r6-synthetic-silent-h264.mp4
             ${{ runner.temp }}/r6-diagnostic-artifact/diagnostic-manifest.json
+          if-no-files-found: error
+          retention-days: 3
+
+  r6-display-diagnostic-build:
+    name: Hosted test-only fixed Media Foundation silent display compilation
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/local-editorial-mf-display-proof-20261224' && inputs.runner_target == 'windows-2025'
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - name: Check out exact proof source
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      # Windows Server runner lacks mfmp4srcsnk.dll (real proof 51665992987).
+      # Build a scoped, hash-bound diagnostic only; do NOT execute it on hosted,
+      # install a media feature, build the product, or create a product package.
+      - name: R6 compile verified test-only direct session and EVR diagnostic
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/local-editorial-mf-display-proof-20261224' && inputs.runner_target == 'windows-2025'
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          if ($env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
+              $env:GITHUB_REPOSITORY -cne 'jerryjwres-hue/picotoopet-v2.0' -or
+              $env:GITHUB_REF -cne 'refs/heads/validation/local-editorial-mf-display-proof-20261224' -or
+              $env:GITHUB_REF_NAME -cne 'validation/local-editorial-mf-display-proof-20261224' -or
+              $env:GITHUB_WORKFLOW_REF -cne 'jerryjwres-hue/picotoopet-v2.0/.github/workflows/windows-control-center-ci.yml@refs/heads/validation/local-editorial-mf-display-proof-20261224' -or
+              $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or (git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or
+              $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or
+              (git rev-parse 'HEAD:windows/desktop/src').Trim() -cne '66cc21772dd0a5f51bdb4e1e2d3e5c53b3d2a8a7' -or
+              (git rev-parse 'HEAD:src').Trim() -cne '7f43e929dad43db2842694ae9547d8bd3e96b95c' -or
+              (git rev-parse 'HEAD:windows/desktop/tests/fixtures/local-editorial-playback/fixed_mf_byte_stream_probe.cpp').Trim() -cne '1fe9c2a8e9afcbe8b0401bdc83e68c0c2c4f401c' -or
+              (git rev-parse 'HEAD:windows/desktop/tests/fixtures/local-editorial-playback/fixed_mf_video_display_probe.cpp').Trim() -cne '06e3de9882f1b18d41488af72be768e169ea7224') {
+            throw 'R6_DISPLAY_DIAGNOSTIC_BUILD_EXACT_HOSTED_PROOF_ONLY'
+          }
+          $fixtureRoot = (Resolve-Path 'windows/desktop/tests/fixtures/local-editorial-playback').Path
+          $fixture = Join-Path $fixtureRoot 'r6-synthetic-silent-h264.mp4'
+          $cpp = Join-Path $fixtureRoot 'fixed_mf_video_display_probe.cpp'
+          if ((Get-Item -LiteralPath $fixture).Length -ne 12996 -or
+              (Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash -cne '2707C00D4C477AAC3D8A3F8A9D9C165292F564B33124F97FCD6878ECE3312DE2') {
+            throw 'R6_FIXED_SYNTHETIC_SILENT_FIXTURE_MISMATCH'
+          }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($vs)) { throw 'R6_EXISTING_HOSTED_VC_TOOLCHAIN_UNAVAILABLE' }
+          $dev = Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1'
+          & $dev -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $cl = (Get-Command cl.exe -ErrorAction Stop).Source
+          if (-not $cl.StartsWith($vs + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'R6_WRONG_HOSTED_COMPILER' }
+          $work = Join-Path $env:RUNNER_TEMP 'r6-display-diagnostic-compile'
+          $out = Join-Path $env:RUNNER_TEMP 'r6-display-diagnostic-artifact'
+          New-Item -ItemType Directory -Path $work,$out -ErrorAction Stop | Out-Null
+          $exe = Join-Path $out 'fixed_mf_video_display_probe.exe'
+          $obj = Join-Path $work 'fixed_mf_video_display_probe.obj'
+          # Embed the exact public silent chart at compile time. The resulting
+          # diagnostic accepts no input path or argument; no private media is readable.
+          $shared=[IO.File]::ReadAllText((Join-Path $fixtureRoot 'fixed_mf_byte_stream_probe.cpp'))
+          $boundary='struct Decoded {'
+          $offset=$shared.IndexOf($boundary,[StringComparison]::Ordinal)
+          if ($offset -le 0 -or $offset -ne $shared.LastIndexOf($boundary,[StringComparison]::Ordinal)) {
+            throw 'R6_PINNED_FIXED_HELPER_BOUNDARY_CHANGED'
+          }
+          $helpers=$shared.Substring(0,$offset) + "}`n"
+          [IO.File]::WriteAllText((Join-Path $work 'r6_fixed_readonly_helpers.inc'),$helpers,[Text.Encoding]::UTF8)
+          $fixtureBytes = [IO.File]::ReadAllBytes($fixture)
+          $lines = [Collections.Generic.List[string]]::new()
+          for ($offset=0; $offset -lt $fixtureBytes.Length; $offset+=24) {
+            $end = [Math]::Min($offset+23,$fixtureBytes.Length-1)
+            $hex = $fixtureBytes[$offset..$end] | ForEach-Object { '0x{0:X2}' -f $_ }
+            $lines.Add(($hex -join ',') + ',')
+          }
+          [IO.File]::WriteAllLines((Join-Path $work 'r6_embedded_silent_fixture.inc'),$lines,[Text.Encoding]::ASCII)
+          & $cl /nologo /std:c++17 /EHsc /W4 /WX /MT /DUNICODE /D_UNICODE "/I$work" "/Fe:$exe" "/Fo:$obj" $cpp /link mfplat.lib mfreadwrite.lib mf.lib mfuuid.lib ole32.lib uuid.lib evr.lib strmiids.lib user32.lib
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'R6_TEST_ONLY_NATIVE_DISPLAY_BUILD_FAILED' }
+          Copy-Item -LiteralPath $fixture -Destination $out
+          $manifest = [ordered]@{
+            classification = 'TEST_ONLY_DIAGNOSTIC_NOT_PRODUCT'
+            source_head = $env:GITHUB_SHA
+            workflow_run = $env:GITHUB_RUN_ID
+            workflow_ref = $env:GITHUB_WORKFLOW_REF
+            git_cpp_blob = '06e3de9882f1b18d41488af72be768e169ea7224'
+            shared_decoder_blob = '1fe9c2a8e9afcbe8b0401bdc83e68c0c2c4f401c'
+            fixture_embedded = $true
+            cpp_sha256 = (Get-FileHash -LiteralPath $cpp -Algorithm SHA256).Hash.ToLowerInvariant()
+            exe_sha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+            exe_bytes = (Get-Item -LiteralPath $exe).Length
+            fixture_sha256 = (Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash.ToLowerInvariant()
+            fixture_bytes = (Get-Item -LiteralPath $fixture).Length
+            fixed_runtime = 'MICROSOFT_SYSTEM32_ONLY; MF_LITE; NULL_URL; DIRECT_EXPLICIT_SESSION'
+            hosted_runtime = 'NOT_RUN_MFMP4SRCSNK_ABSENT'
+            audio = 'NONE_SYNTHETIC_FIXTURE'; playback = 'UNVERIFIED'
+            production = $false; user_install_allowed = $false
+          }
+          $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $out 'diagnostic-manifest.json') -Encoding utf8
+          Write-Host "R6_TEST_ONLY_NATIVE_DISPLAY_DIAGNOSTIC_COMPILED=PASS; EXE_SHA256=$($manifest.exe_sha256); HOSTED_RUNTIME=NOT_RUN; NO_PRODUCT_PACKAGE"
+      - name: Upload R6 test-only hash-bound silent display diagnostic
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/local-editorial-mf-display-proof-20261224' && inputs.runner_target == 'windows-2025'
+        uses: actions/upload-artifact@v7
+        with:
+          name: R6-Fixed-MF-Silent-Display-Test-Only-Diagnostic
+          path: |
+            ${{ runner.temp }}/r6-display-diagnostic-artifact/fixed_mf_video_display_probe.exe
+            ${{ runner.temp }}/r6-display-diagnostic-artifact/r6-synthetic-silent-h264.mp4
+            ${{ runner.temp }}/r6-display-diagnostic-artifact/diagnostic-manifest.json
           if-no-files-found: error
           retention-days: 3
