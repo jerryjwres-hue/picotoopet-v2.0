@@ -70,7 +70,7 @@ jobs:
 
   control-center:
     needs: impact
-    if: needs.impact.outputs.windows == 'true' && !(github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/local-editorial-playback-r6-diagnostic-build-20261224') && !(github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/local-editorial-fixed-av-decode-proof-20261224') && !(github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/local-editorial-fixed-av-decode-proof-r2-20261224')
+    if: needs.impact.outputs.windows == 'true' && !(github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/local-editorial-playback-r6-diagnostic-build-20261224') && !(github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/local-editorial-fixed-av-decode-proof-20261224') && !(github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/local-editorial-fixed-av-decode-proof-r2-20261224') && !(github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/local-editorial-fixed-av-decode-proof-r3-20261224')
     name: Native Windows WPF behavior gate
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner_target || 'windows-2025' }}
     timeout-minutes: 30
@@ -526,7 +526,7 @@ jobs:
 
   r6-av-timeline-diagnostic-build:
     name: Hosted test-only fixed A/V decode and PCM timeline DLL compilation
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/local-editorial-fixed-av-decode-proof-r2-20261224' && inputs.runner_target == 'windows-2025'
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/local-editorial-fixed-av-decode-proof-r3-20261224' && inputs.runner_target == 'windows-2025'
     runs-on: windows-2025
     timeout-minutes: 8
     steps:
@@ -540,24 +540,24 @@ jobs:
       # Compile-only: hosted Server lacks MP4 handler. No private media, audio
       # output, executable, player, product package, install, or feature change.
       - name: R6 compile verified test-only fixed A/V timeline ABI
-        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/local-editorial-fixed-av-decode-proof-r2-20261224' && inputs.runner_target == 'windows-2025'
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/local-editorial-fixed-av-decode-proof-r3-20261224' && inputs.runner_target == 'windows-2025'
         shell: pwsh
         timeout-minutes: 4
         run: |
           if ($env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
               $env:GITHUB_REPOSITORY -cne 'jerryjwres-hue/picotoopet-v2.0' -or
-              $env:GITHUB_REF -cne 'refs/heads/validation/local-editorial-fixed-av-decode-proof-r2-20261224' -or
-              $env:GITHUB_REF_NAME -cne 'validation/local-editorial-fixed-av-decode-proof-r2-20261224' -or
-              $env:GITHUB_WORKFLOW_REF -cne 'jerryjwres-hue/picotoopet-v2.0/.github/workflows/windows-control-center-ci.yml@refs/heads/validation/local-editorial-fixed-av-decode-proof-r2-20261224' -or
+              $env:GITHUB_REF -cne 'refs/heads/validation/local-editorial-fixed-av-decode-proof-r3-20261224' -or
+              $env:GITHUB_REF_NAME -cne 'validation/local-editorial-fixed-av-decode-proof-r3-20261224' -or
+              $env:GITHUB_WORKFLOW_REF -cne 'jerryjwres-hue/picotoopet-v2.0/.github/workflows/windows-control-center-ci.yml@refs/heads/validation/local-editorial-fixed-av-decode-proof-r3-20261224' -or
               $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
               $env:RUNNER_OS -cne 'Windows' -or (git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or
               $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or
-              (git rev-parse 'HEAD^').Trim() -cne '0e65603689293e692b2f66e51f4b72e38d2b7ba7' -or
+              (git rev-parse 'HEAD^').Trim() -cne '0a9c5dadbc31d67094e5842708cce750e3479dc2' -or
               (git rev-parse 'HEAD:windows/desktop/src').Trim() -cne '66cc21772dd0a5f51bdb4e1e2d3e5c53b3d2a8a7' -or
               (git rev-parse 'HEAD:src').Trim() -cne '7f43e929dad43db2842694ae9547d8bd3e96b95c' -or
               (git rev-parse 'HEAD:contracts').Trim() -cne 'b13814015a3367d4c5aa30b7917aeeac275a9dfe' -or
               (git rev-parse 'HEAD:windows/desktop/tests/fixtures/local-editorial-playback/fixed_mf_byte_stream_probe.cpp').Trim() -cne '1fe9c2a8e9afcbe8b0401bdc83e68c0c2c4f401c' -or
-              (git rev-parse 'HEAD:windows/desktop/tests/fixtures/local-editorial-playback/fixed_av_timeline_probe.cpp').Trim() -cne 'd7bc68ec771dbd928ac816e03401d9d0c43aa1d4') {
+              (git rev-parse 'HEAD:windows/desktop/tests/fixtures/local-editorial-playback/fixed_av_timeline_probe.cpp').Trim() -cne '1bf1081bcc1ee81f94652bca29bfee74828c6bfe') {
             throw 'R6_AV_TIMELINE_EXACT_HOSTED_PROOF_ONLY'
           }
           $fixtureRoot = (Resolve-Path 'windows/desktop/tests/fixtures/local-editorial-playback').Path
@@ -592,7 +592,7 @@ jobs:
             source_head = $env:GITHUB_SHA
             workflow_run = $env:GITHUB_RUN_ID
             workflow_ref = $env:GITHUB_WORKFLOW_REF
-            git_cpp_blob = 'd7bc68ec771dbd928ac816e03401d9d0c43aa1d4'
+            git_cpp_blob = '1bf1081bcc1ee81f94652bca29bfee74828c6bfe'
             shared_decoder_blob = '1fe9c2a8e9afcbe8b0401bdc83e68c0c2c4f401c'
             cpp_sha256 = (Get-FileHash -LiteralPath $cpp -Algorithm SHA256).Hash.ToLowerInvariant()
             dll_sha256 = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -602,13 +602,14 @@ jobs:
             hosted_runtime = 'NOT_RUN_MFMP4SRCSNK_ABSENT'
             timeline_arithmetic_compile_assertions = 'PASS'
             explicit_stream_scheduler = '128_INPUT_10S_64_PACKET_2S_PCM_BOUNDED; COMPILE_ASSERTIONS_PASS'
+            video_geometry = 'EXACT_ACTIVE_OR_16_ALIGNED_CODED_EXACT_MINIMUM_APERTURE; BOUNDED_PHYSICAL_STRIDE; COMPILE_ASSERTIONS_PASS'
             audio = 'NO_FIXTURE_OR_OUTPUT'; private_media = $false
             production = $false; user_install_allowed = $false
           }
           $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $out 'diagnostic-manifest.json') -Encoding utf8
-          Write-Host "R6_TEST_ONLY_AV_TIMELINE_DLL_COMPILED=PASS; DLL_SHA256=$($manifest.dll_sha256); ABI_AND_PURE_CLOCK_ASSERTIONS=PASS; EXPLICIT_STREAM_SCHEDULER_ASSERTIONS=PASS; HOSTED_RUNTIME=NOT_RUN; NO_AUDIO_OUTPUT; NO_PRODUCT_PACKAGE"
+          Write-Host "R6_TEST_ONLY_AV_TIMELINE_DLL_COMPILED=PASS; DLL_SHA256=$($manifest.dll_sha256); ABI_AND_PURE_CLOCK_ASSERTIONS=PASS; EXPLICIT_STREAM_SCHEDULER_ASSERTIONS=PASS; H264_APERTURE_ASSERTIONS=PASS; HOSTED_RUNTIME=NOT_RUN; NO_AUDIO_OUTPUT; NO_PRODUCT_PACKAGE"
       - name: Upload R6 test-only fixed A/V timeline DLL
-        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/local-editorial-fixed-av-decode-proof-r2-20261224' && inputs.runner_target == 'windows-2025'
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/local-editorial-fixed-av-decode-proof-r3-20261224' && inputs.runner_target == 'windows-2025'
         uses: actions/upload-artifact@v7
         with:
           name: R6-Fixed-AV-Timeline-Test-Only-DLL

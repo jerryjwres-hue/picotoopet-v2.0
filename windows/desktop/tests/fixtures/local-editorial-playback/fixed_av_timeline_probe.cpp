@@ -118,7 +118,75 @@ void verifyNativeType(IMFMediaType* type,bool audio,const Facts& f) {
         require(w==f.width&&h==f.height,"NATIVE_H264_ADMISSION_MISMATCH");
     }
 }
-void setOutput(IMFTransform* mft,bool audio,const Facts& f) {
+constexpr DWORD align16(DWORD n){return (n+15u)&~15u;}
+constexpr DWORD align256(DWORD n){return (n+255u)&~255u;}
+constexpr bool allowedGeometry(DWORD w,DWORD h,DWORD visibleW,DWORD visibleH,bool minimumPresent,bool minimumExact) {
+    if(w==visibleW&&h==visibleH)return !minimumPresent||minimumExact;
+    return w==align16(visibleW)&&h==align16(visibleH)&&
+           (w>visibleW||h>visibleH)&&minimumPresent&&minimumExact;
+}
+static_assert(allowedGeometry(1080,1920,1080,1920,false,false));
+static_assert(allowedGeometry(1088,1920,1080,1920,true,true));
+static_assert(!allowedGeometry(1088,1920,1080,1920,false,false));
+static_assert(!allowedGeometry(1088,1920,1080,1920,true,false));
+static_assert(!allowedGeometry(1104,1920,1080,1920,true,true));
+static_assert(!allowedGeometry(1080,1920,1080,1920,true,false));
+
+struct Aperture {bool present=false,valid=true;MFVideoArea value{};};
+Aperture readAperture(IMFMediaType* t,REFGUID key) {
+    Aperture a{};UINT32 size{};
+    const auto result=t->GetBlobSize(key,&size);
+    if(result==MF_E_ATTRIBUTENOTFOUND)return a;
+    a.present=true;
+    if(FAILED(result)||size!=sizeof(MFVideoArea)){a.valid=false;return a;}
+    UINT32 actual{};
+    a.valid=SUCCEEDED(t->GetBlob(key,reinterpret_cast<UINT8*>(&a.value),
+                static_cast<UINT32>(sizeof(a.value)),&actual))&&actual==sizeof(a.value);
+    return a;
+}
+bool exactAperture(const Aperture& a,const Facts& f) {
+    return a.present&&a.valid&&a.value.OffsetX.value==0&&a.value.OffsetX.fract==0&&
+           a.value.OffsetY.value==0&&a.value.OffsetY.fract==0&&
+           a.value.Area.cx==static_cast<LONG>(f.width)&&a.value.Area.cy==static_cast<LONG>(f.height);
+}
+struct VideoLayout {
+    UINT32 w{},h{};
+    DWORD declaredStride{},effectiveStride{};
+    bool stridePresent=false,valid=false;
+    Aperture minimum{},geometric{};
+};
+struct GeometryWitness {
+    DWORD candidates{},nv12Candidates{},lastSubtype{};
+    DWORD activeW{},activeH{};
+    VideoLayout candidate{},accepted{};
+    DWORD measured2DPitch{},linearDeclaredOrPackedStride{},physicalLength{},physicalCapacity{},contiguousBytes{};
+    bool used2D=false;
+};
+bool checkVideoType(IMFMediaType* t,const Facts& f,VideoLayout& layout) {
+    if(FAILED(MFGetAttributeSize(t,MF_MT_FRAME_SIZE,&layout.w,&layout.h)))return false;
+    layout.minimum=readAperture(t,MF_MT_MINIMUM_DISPLAY_APERTURE);
+    layout.geometric=readAperture(t,MF_MT_GEOMETRIC_APERTURE);
+    UINT32 rawStride{};
+    const auto sr=t->GetUINT32(MF_MT_DEFAULT_STRIDE,&rawStride);
+    layout.stridePresent=sr!=MF_E_ATTRIBUTENOTFOUND;
+    layout.declaredStride=rawStride;
+    layout.effectiveStride=layout.stridePresent?rawStride:layout.w;
+    const bool validStride=(!layout.stridePresent||SUCCEEDED(sr))&&
+        layout.effectiveStride>=layout.w&&layout.effectiveStride<=align256(layout.w);
+    UINT32 panScan{};
+    const auto pan=t->GetUINT32(MF_MT_PAN_SCAN_ENABLED,&panScan);
+    const bool noPan=pan==MF_E_ATTRIBUTENOTFOUND||(SUCCEEDED(pan)&&panScan==0);
+    const bool minimumExact=exactAperture(layout.minimum,f);
+    // A contradictory or malformed geometric aperture is not an authorization
+    // to expand/crop a different portion of the user's admitted visible frame.
+    const bool geometricOk=!layout.geometric.present||exactAperture(layout.geometric,f);
+    layout.valid=layout.w>0&&layout.h>0&&layout.w<=4096&&layout.h<=4096&&
+        layout.w%2==0&&layout.h%2==0&&validStride&&noPan&&layout.minimum.valid&&geometricOk&&
+        allowedGeometry(layout.w,layout.h,f.width,f.height,layout.minimum.present,minimumExact)&&
+        static_cast<std::uint64_t>(layout.effectiveStride)*layout.h*3/2<=32ull*1024*1024;
+    return layout.valid;
+}
+void setOutput(IMFTransform* mft,bool audio,const Facts& f,GeometryWitness& witness) {
     for(DWORD i=0;i<32;++i) {
         ComPtr<IMFMediaType> t;
         const auto status=mft->GetOutputAvailableType(0,i,t.GetAddressOf());
@@ -126,6 +194,7 @@ void setOutput(IMFTransform* mft,bool audio,const Facts& f) {
         hr(status,"FIXED_DECODER_OUTPUT_TYPE_ENUM_FAILED");
         GUID subtype{};
         if(FAILED(t->GetGUID(MF_MT_SUBTYPE,&subtype)))continue;
+        if(!audio){witness.candidates++;witness.lastSubtype=subtype.Data1;}
         if(audio) {
             UINT32 rate{},channels{},bits{},align{};
             if(subtype!=MFAudioFormat_PCM||
@@ -135,24 +204,81 @@ void setOutput(IMFTransform* mft,bool audio,const Facts& f) {
                 FAILED(t->GetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT,&align))||
                 rate!=f.rate||channels!=f.channels||bits!=16||align!=f.channels*2)continue;
         } else {
-            UINT32 w{},h{};
-            if(subtype!=MFVideoFormat_NV12||FAILED(MFGetAttributeSize(t.Get(),MF_MT_FRAME_SIZE,&w,&h))||
-               w!=f.width||h!=f.height)continue;
+            if(subtype!=MFVideoFormat_NV12)continue;
+            witness.nv12Candidates++;
+            VideoLayout candidate{};
+            const auto valid=checkVideoType(t.Get(),f,candidate);
+            witness.candidate=candidate;
+            if(!valid)continue;
         }
         hr(mft->SetOutputType(0,t.Get(),0),"FIXED_DECODER_OUTPUT_TYPE_SET_FAILED");
+        if(!audio){
+            ComPtr<IMFMediaType> actualType;
+            hr(mft->GetOutputCurrentType(0,actualType.GetAddressOf()),"H264_ACCEPTED_OUTPUT_TYPE_MISSING");
+            GUID actualSubtype{};VideoLayout actual{};
+            hr(actualType->GetGUID(MF_MT_SUBTYPE,&actualSubtype),"H264_ACCEPTED_SUBTYPE_MISSING");
+            require(actualSubtype==MFVideoFormat_NV12&&checkVideoType(actualType.Get(),f,actual),
+                    "H264_ACCEPTED_TYPE_OR_APERTURE_CHANGED");
+            witness.accepted=actual;
+        }
         return;
     }
     throw std::runtime_error(audio?"FIXED_AAC_PCM16_EXACT_TYPE_UNAVAILABLE":"FIXED_H264_NV12_EXACT_TYPE_UNAVAILABLE");
 }
+void checkPhysicalVideoBuffer(IMFSample* sample,GeometryWitness& witness) {
+    const auto& layout=witness.accepted;
+    require(layout.valid,"H264_ACTUAL_LAYOUT_UNVERIFIED");
+    DWORD count{};
+    hr(sample->GetBufferCount(&count),"H264_PHYSICAL_BUFFER_COUNT_FAILED");
+    require(count==1,"H264_PHYSICAL_BUFFER_COUNT_UNSUPPORTED");
+    ComPtr<IMFMediaBuffer> buffer;
+    hr(sample->GetBufferByIndex(0,buffer.GetAddressOf()),"H264_PHYSICAL_BUFFER_FAILED");
+    ComPtr<IMF2DBuffer2> twoD;
+    constexpr std::uint64_t limit=32ull*1024*1024;
+    const auto packed=static_cast<std::uint64_t>(layout.w)*layout.h*3/2;
+    if(SUCCEEDED(buffer.As(&twoD))) {
+        DWORD contiguous{};
+        hr(twoD->GetContiguousLength(&contiguous),"H264_PACKED_CODED_LENGTH_FAILED");
+        require(contiguous==packed,"H264_PACKED_CODED_LENGTH_MISMATCH");
+        BYTE* scan{};BYTE* start{};LONG pitch{};DWORD available{};
+        hr(twoD->Lock2DSize(MF2DBuffer_LockFlags_Read,&scan,&pitch,&start,&available),"H264_PHYSICAL_2D_READ_LOCK_FAILED");
+        const auto base=reinterpret_cast<std::uintptr_t>(start);
+        const auto top=reinterpret_cast<std::uintptr_t>(scan);
+        bool ok=scan&&start&&pitch>0&&static_cast<DWORD>(pitch)>=layout.w&&
+            static_cast<DWORD>(pitch)<=align256(layout.w)&&available<=limit&&top>=base;
+        if(ok&&layout.stridePresent)ok=static_cast<DWORD>(pitch)==layout.declaredStride;
+        if(ok) {
+            const auto offset=top-base;
+            const auto size=static_cast<std::uint64_t>(pitch)*layout.h*3/2;
+            ok=offset<=available&&size<=available-offset;
+        }
+        hr(twoD->Unlock2D(),"H264_PHYSICAL_2D_UNLOCK_FAILED");
+        require(ok,"H264_PHYSICAL_2D_STRIDE_OR_SPAN_INVALID");
+        witness.used2D=true;witness.measured2DPitch=static_cast<DWORD>(pitch);witness.linearDeclaredOrPackedStride=0;
+        witness.physicalLength=available;witness.physicalCapacity=available;witness.contiguousBytes=contiguous;
+    } else {
+        BYTE* raw{};DWORD capacity{},length{};
+        hr(buffer->Lock(&raw,&capacity,&length),"H264_PHYSICAL_LINEAR_LOCK_FAILED");
+        const auto required=static_cast<std::uint64_t>(layout.effectiveStride)*layout.h*3/2;
+        const bool ok=raw&&length>=required&&length<=capacity&&capacity<=limit&&
+            (layout.stridePresent||length==required); // Missing stride permits only exact packed bytes.
+        hr(buffer->Unlock(),"H264_PHYSICAL_LINEAR_UNLOCK_FAILED");
+        require(ok,"H264_PHYSICAL_LINEAR_STRIDE_OR_SPAN_INVALID");
+        witness.used2D=false;witness.measured2DPitch=0;witness.linearDeclaredOrPackedStride=layout.effectiveStride;
+        witness.physicalLength=length;witness.physicalCapacity=capacity;
+        witness.contiguousBytes=0; // No IMF2DBuffer measurement on linear path.
+    }
+    // Geometry/timing proof only; neither active nor padded pixels leave the decoder.
+}
 struct FrameResult {std::int64_t pts{},count{};};
-bool outputFrame(IMFTransform* mft,bool audio,const Facts& f,FrameResult& r) {
+bool outputFrame(IMFTransform* mft,bool audio,const Facts& f,FrameResult& r,GeometryWitness& witness) {
     for(int change=0;change<3;++change) {
         MFT_OUTPUT_STREAM_INFO info{};
         hr(mft->GetOutputStreamInfo(0,&info),"FIXED_DECODER_OUTPUT_STREAM_INFO_FAILED");
         ComPtr<IMFSample> storage;
         if((info.dwFlags&MFT_OUTPUT_STREAM_PROVIDES_SAMPLES)==0) {
             const DWORD limit=audio?1024u*1024u:32u*1024u*1024u;
-            const DWORD minimum=audio?f.channels*2*1024:static_cast<DWORD>(static_cast<std::uint64_t>(f.width)*f.height*3/2);
+            const DWORD minimum=audio?f.channels*2*1024:static_cast<DWORD>(static_cast<std::uint64_t>(witness.accepted.effectiveStride)*witness.accepted.h*3/2);
             const DWORD needed=std::max<DWORD>(info.cbSize,minimum);
             require(needed>0&&needed<=limit,"FIXED_DECODER_OUTPUT_BUFFER_LIMIT");
             hr(MFCreateSample(storage.GetAddressOf()),"FIXED_DECODER_SAMPLE_ALLOC_FAILED");
@@ -170,13 +296,13 @@ bool outputFrame(IMFTransform* mft,bool audio,const Facts& f,FrameResult& r) {
         ComPtr<IMFSample> provided;
         if(out.pSample&&out.pSample!=storage.Get())provided.Attach(out.pSample);
         if(status==MF_E_TRANSFORM_NEED_MORE_INPUT)return false;
-        if(status==MF_E_TRANSFORM_STREAM_CHANGE){setOutput(mft,audio,f);continue;}
+        if(status==MF_E_TRANSFORM_STREAM_CHANGE){setOutput(mft,audio,f,witness);continue;}
         hr(status,"FIXED_DECODER_PROCESS_OUTPUT_FAILED");
         require(out.pSample!=nullptr,"FIXED_DECODER_OUTPUT_NULL_SAMPLE");
         hr(out.pSample->GetSampleTime(&r.pts),"FIXED_DECODER_OUTPUT_PTS_MISSING");
-        DWORD length{};
-        hr(out.pSample->GetTotalLength(&length),"FIXED_DECODER_OUTPUT_BYTE_LENGTH_FAILED");
         if(audio) {
+            DWORD length{};
+            hr(out.pSample->GetTotalLength(&length),"FIXED_DECODER_AUDIO_OUTPUT_BYTE_LENGTH_FAILED");
             const DWORD align=f.channels*2;
             require(length>0&&length%align==0&&length/align<=8192,"FIXED_AAC_PCM16_LENGTH_UNEXPECTED");
             r.count=length/align; // actual decoded PCM sample frames, not generated/returned audio.
@@ -187,8 +313,7 @@ bool outputFrame(IMFTransform* mft,bool audio,const Facts& f,FrameResult& r) {
                         "FIXED_AAC_PCM16_DURATION_MISMATCH");
             }
         } else {
-            const auto required=static_cast<std::uint64_t>(f.width)*f.height*3/2;
-            require(length>=required&&length<=32u*1024u*1024u,"FIXED_H264_NV12_LENGTH_UNEXPECTED");
+            checkPhysicalVideoBuffer(out.pSample,witness);
             r.count=1;
             require(r.pts>=0&&r.pts<=f.duration,"FIXED_H264_PTS_OUT_OF_ADMITTED_INTERVAL");
         }
@@ -196,9 +321,9 @@ bool outputFrame(IMFTransform* mft,bool audio,const Facts& f,FrameResult& r) {
     }
     throw std::runtime_error("FIXED_DECODER_FORMAT_UNSTABLE");
 }
-void initializeMft(IMFTransform* mft,IMFMediaType* input,bool audio,const Facts& f) {
+void initializeMft(IMFTransform* mft,IMFMediaType* input,bool audio,const Facts& f,GeometryWitness& witness) {
     hr(mft->SetInputType(0,input,0),"FIXED_DECODER_INPUT_TYPE_FAILED");
-    setOutput(mft,audio,f);
+    setOutput(mft,audio,f,witness);
     hr(mft->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,0),"FIXED_DECODER_BEGIN_STREAM_FAILED");
     hr(mft->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM,0),"FIXED_DECODER_START_STREAM_FAILED");
 }
@@ -207,8 +332,8 @@ void endMft(IMFTransform* mft) {
     hr(mft->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING,0),"FIXED_DECODER_END_STREAMING_FAILED");
 }
 
-void probe(IStream* admitted,const Facts& f,Result& result) {
-    requireFacts(f);
+void probe(IStream* admitted,const Facts& f,Result& result,GeometryWitness& witness) {
+    requireFacts(f);witness.activeW=f.width;witness.activeH=f.height;
     require(admitted!=nullptr,"AV_PROBE_ADMITTED_STREAM_REQUIRED");
     STATSTG stat{};
     hr(admitted->Stat(&stat,STATFLAG_NONAME),"AV_PROBE_IMMUTABLE_STREAM_STAT_FAILED");
@@ -271,8 +396,8 @@ void probe(IStream* admitted,const Facts& f,Result& result) {
     verifyNativeType(actualAudio.Get(),true,f);verifyNativeType(actualVideo.Get(),false,f);
     auto audioMft=aac.create<IMFTransform>(kAacDecoder);
     auto videoMft=h264.create<IMFTransform>(kH264Decoder);
-    initializeMft(audioMft.Get(),actualAudio.Get(),true,f);
-    initializeMft(videoMft.Get(),actualVideo.Get(),false,f);
+    initializeMft(audioMft.Get(),actualAudio.Get(),true,f,witness);
+    initializeMft(videoMft.Get(),actualVideo.Get(),false,f,witness);
     result.rate=f.rate;result.channels=f.channels;
     const auto started=GetTickCount64();
     ComPtr<IMFSample> pendingAudio,pendingVideo;
@@ -312,7 +437,7 @@ void probe(IStream* admitted,const Facts& f,Result& result) {
         auto& pending=audio?pendingAudio:pendingVideo;
         const DWORD selectedIndex=audio?audioIndex:videoIndex;
         FrameResult frame{};
-        if(outputFrame(mft,audio,f,frame)) {
+        if(outputFrame(mft,audio,f,frame,witness)) {
             record(audio,frame);
             continue; // Stop or switch exact stream immediately when need changes.
         }
@@ -351,6 +476,43 @@ void stage(Result& r,const char* label) noexcept {
     const auto length=std::min<std::size_t>(std::strlen(label),std::size(r.stage)-1);
     std::memcpy(r.stage,label,length);r.stage[length]=0;
 }
+// At most one bounded numeric line per call (last examined NV12 candidate and
+// last accepted output layout); report actual MF attributes, not inferred SPS.
+void emitGeometry(const GeometryWitness& g,bool success) noexcept {
+    const auto& a=g.candidate.minimum;
+    const auto& b=g.candidate.geometric;
+    const auto& c=g.accepted.minimum;
+    char message[1200]{};
+    const int n=std::snprintf(message,sizeof(message),
+        "R6_H264_GEOMETRY; ACTIVE=%ux%u; CANDIDATES=%u; NV12_CANDIDATES=%u; LAST_SUBTYPE_DATA1=%u; CANDIDATE_CODED=%ux%u; CANDIDATE_STRIDE_PRESENT=%u; CANDIDATE_STRIDE=%u; CANDIDATE_MIN_PRESENT=%u; CANDIDATE_MIN_VALID=%u; CANDIDATE_MIN_ORIGIN=%d,%u,%d,%u; CANDIDATE_MIN_SIZE=%ldx%ld; CANDIDATE_GEOMETRIC_PRESENT=%u; CANDIDATE_GEOMETRIC_VALID=%u; CANDIDATE_GEOMETRIC_ORIGIN=%d,%u,%d,%u; CANDIDATE_GEOMETRIC_SIZE=%ldx%ld; ACCEPTED=%u; ACCEPTED_CODED=%ux%u; ACCEPTED_MIN_PRESENT=%u; ACCEPTED_MIN_ORIGIN=%d,%u,%d,%u; ACCEPTED_MIN_SIZE=%ldx%ld; ACCEPTED_STRIDE_PRESENT=%u; ACCEPTED_STRIDE=%u; ACTUAL_2D=%u; MEASURED_2D_PITCH=%u; LINEAR_DECLARED_OR_PACKED_STRIDE=%u; PHYSICAL_BYTES=%u; CAPACITY=%u; EXPECTED_PACKED_CODED_BYTES=%u; MEASURED_CONTIGUOUS_IF_2D=%u\n",
+        static_cast<unsigned>(g.activeW),static_cast<unsigned>(g.activeH),static_cast<unsigned>(g.candidates),
+        static_cast<unsigned>(g.nv12Candidates),static_cast<unsigned>(g.lastSubtype),
+        static_cast<unsigned>(g.candidate.w),static_cast<unsigned>(g.candidate.h),
+        static_cast<unsigned>(g.candidate.stridePresent),static_cast<unsigned>(g.candidate.declaredStride),
+        static_cast<unsigned>(a.present),static_cast<unsigned>(a.valid),
+        static_cast<int>(a.value.OffsetX.value),static_cast<unsigned>(a.value.OffsetX.fract),
+        static_cast<int>(a.value.OffsetY.value),static_cast<unsigned>(a.value.OffsetY.fract),
+        static_cast<long>(a.value.Area.cx),static_cast<long>(a.value.Area.cy),
+        static_cast<unsigned>(b.present),static_cast<unsigned>(b.valid),
+        static_cast<int>(b.value.OffsetX.value),static_cast<unsigned>(b.value.OffsetX.fract),
+        static_cast<int>(b.value.OffsetY.value),static_cast<unsigned>(b.value.OffsetY.fract),
+        static_cast<long>(b.value.Area.cx),static_cast<long>(b.value.Area.cy),
+        static_cast<unsigned>(g.accepted.valid),static_cast<unsigned>(g.accepted.w),static_cast<unsigned>(g.accepted.h),
+        static_cast<unsigned>(c.present),
+        static_cast<int>(c.value.OffsetX.value),static_cast<unsigned>(c.value.OffsetX.fract),
+        static_cast<int>(c.value.OffsetY.value),static_cast<unsigned>(c.value.OffsetY.fract),
+        static_cast<long>(c.value.Area.cx),static_cast<long>(c.value.Area.cy),
+        static_cast<unsigned>(g.accepted.stridePresent),static_cast<unsigned>(g.accepted.declaredStride),
+        static_cast<unsigned>(g.used2D),static_cast<unsigned>(g.measured2DPitch),
+        static_cast<unsigned>(g.linearDeclaredOrPackedStride),
+        static_cast<unsigned>(g.physicalLength),static_cast<unsigned>(g.physicalCapacity),
+        static_cast<unsigned>(static_cast<std::uint64_t>(g.accepted.w)*g.accepted.h*3/2),
+        static_cast<unsigned>(g.contiguousBytes));
+    const auto stream=GetStdHandle(success?STD_OUTPUT_HANDLE:STD_ERROR_HANDLE);
+    if(n>0&&static_cast<std::size_t>(n)<sizeof(message)&&stream&&stream!=INVALID_HANDLE_VALUE) {
+        DWORD written{};WriteFile(stream,message,static_cast<DWORD>(n),&written,nullptr);
+    }
+}
 // Partial numerical evidence only on failure. No file names, URLs, sample
 // payloads, audio bytes, pixels or device output. Native GUI host redirects stderr.
 void emitPartial(const Result& r) noexcept {
@@ -375,13 +537,15 @@ extern "C" __declspec(dllexport) HRESULT __stdcall R6ProbeFixedAvTimeline(
     const auto size=result->size,version=result->version;
     *result=Result{};result->size=size;result->version=version;
     result->pairAudioIndex=-1;result->pairError=-1;
+    GeometryWitness witness{};
     try {
-        probe(admitted,*facts,*result);
+        probe(admitted,*facts,*result,witness);
+        emitGeometry(witness,true);
         stage(*result,"ACTUAL_PCM16_AND_H264_PTS_PAIR_PROVEN_NO_DEVICE_OUTPUT");
         return S_OK;
     } catch(const std::exception& e) {
-        result->status=static_cast<std::uint32_t>(E_FAIL);stage(*result,e.what());emitPartial(*result);return E_FAIL;
+        result->status=static_cast<std::uint32_t>(E_FAIL);stage(*result,e.what());emitGeometry(witness,false);emitPartial(*result);return E_FAIL;
     } catch(...) {
-        result->status=static_cast<std::uint32_t>(E_UNEXPECTED);stage(*result,"AV_PROBE_UNEXPECTED_FAILURE");emitPartial(*result);return E_UNEXPECTED;
+        result->status=static_cast<std::uint32_t>(E_UNEXPECTED);stage(*result,"AV_PROBE_UNEXPECTED_FAILURE");emitGeometry(witness,false);emitPartial(*result);return E_UNEXPECTED;
     }
 }
