@@ -195,6 +195,7 @@ def snapshot(root: Path, *, settings: Path) -> dict:
 def run() -> None:
     require(os.environ.get("GITHUB_REF") in (REF, "refs/heads/validation/r7-offline-editorial-player-20261224"),
             "EXACT_OFFLINE_CANDIDATE_ONLY")
+    ime_gate = os.environ.get("GITHUB_REF") == "refs/heads/validation/r7-offline-editorial-player-20261224"
     hosted()  # Genuine workflow, repo, ref, SHA and hosted OS before any OS operations.
     require(not processes(), "RUNNER_NOT_EMPTY")
     packages = [p for p in (Path(os.environ["RUNNER_TEMP"]) / "p0-packed-bootstrap-check").iterdir() if p.is_dir()]
@@ -249,7 +250,7 @@ def run() -> None:
             listener.healthy()
             require(listener.count == 1, "INVALID_LAUNCH_CONTACTED_LOCAL_PRODUCTION_ENDPOINT")
         gui = subprocess.Popen([str(exe), FLAG], cwd=exe.parent, stdin=subprocess.DEVNULL,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                               stdout=subprocess.PIPE if ime_gate else subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         observe_window(gui.pid, close=False)
         deadline = time.monotonic() + 4
         observations = 0
@@ -267,7 +268,13 @@ def run() -> None:
             time.sleep(0.2)
         require(observations > 0, "PROCESS_OBSERVATION_MISSING")
         observe_window(gui.pid, close=True)
+        if ime_gate:
+            output, _ = gui.communicate(timeout=20)
+            require(output.splitlines().count(b"PICOTOOPET_LOCAL_REVIEW_IME=DISABLED_CURRENT_UI_THREAD") == 1,
+                    "REVIEW_CURRENT_UI_THREAD_IME_MARKER_REQUIRED")
         require(gui.wait(timeout=20) == 0 and not processes(), "REVIEW_DID_NOT_CLOSE_CLEANLY")
+        if ime_gate:
+            print("R7_PACKAGED_CURRENT_UI_THREAD_IME_ISOLATION=PASS; EXACT_ACTUAL_ENTRY")
         for listener in listeners:
             # Probe again after the app has exited; exactly the two harness probes are permitted.
             listener.probe(1)
