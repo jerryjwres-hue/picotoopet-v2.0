@@ -1,0 +1,267 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:picotoopet:design-draft:local-editorial-review-projection:v1",
+  "title": "Proposed local editorial review projection (not deployed, not Core authority)",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "picotoo.editorial.local-review-projection.draft.v1"
+    },
+    "authority": {
+      "const": "NONE"
+    },
+    "scope": {
+      "const": "LOCAL_PRIVATE"
+    },
+    "can_queue": {
+      "const": false
+    },
+    "can_publish": {
+      "const": false
+    },
+    "human_review": {
+      "const": "REQUIRED"
+    },
+    "user_feedback": {
+      "enum": [
+        "NOT_VERIFIED",
+        "FACE_DEFECT_REPORTED"
+      ]
+    },
+    "media": {
+      "type": "object",
+      "properties": {
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "frame_count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 12000
+        },
+        "fps_num": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "fps_den": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "delivery_geometry": {
+          "type": "array",
+          "prefixItems": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4096
+            },
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4096
+            }
+          ],
+          "minItems": 2,
+          "maxItems": 2
+        }
+      },
+      "required": [
+        "sha256",
+        "bytes",
+        "frame_count",
+        "fps_num",
+        "fps_den",
+        "delivery_geometry"
+      ],
+      "additionalProperties": false
+    },
+    "timeline": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "native_geometry": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4096
+                },
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4096
+                }
+              ],
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "assembly_receipt_sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "preview_receipt_sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "declared_pcm_sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "source_audio_sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "subtitle_sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "shots": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 100,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "shot_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,80}$"
+                  },
+                  "start_frame": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 12000
+                  },
+                  "end_frame": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 12000
+                  },
+                  "source_sha256": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "source_bytes": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                },
+                "required": [
+                  "shot_id",
+                  "start_frame",
+                  "end_frame",
+                  "source_sha256",
+                  "source_bytes"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "native_geometry",
+            "assembly_receipt_sha256",
+            "preview_receipt_sha256",
+            "declared_pcm_sha256",
+            "source_audio_sha256",
+            "subtitle_sha256",
+            "shots"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "compatibility": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "report_sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "source_sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "status": {
+              "enum": [
+                "suspect",
+                "sample_consistent",
+                "unverified"
+              ]
+            },
+            "method": {
+              "const": "sampled_gray_readback_v1"
+            },
+            "parameters_changed": {
+              "type": "boolean"
+            },
+            "default_select_sample_consistent": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "time_seek_sample_consistent": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "report_sha256",
+            "source_sha256",
+            "status",
+            "method",
+            "parameters_changed",
+            "default_select_sample_consistent",
+            "time_seek_sample_consistent"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema_version",
+    "authority",
+    "scope",
+    "can_queue",
+    "can_publish",
+    "human_review",
+    "user_feedback",
+    "media",
+    "timeline",
+    "compatibility"
+  ],
+  "additionalProperties": false,
+  "anyOf": [
+    {
+      "properties": {
+        "timeline": {
+          "type": "object"
+        }
+      }
+    },
+    {
+      "properties": {
+        "compatibility": {
+          "type": "object"
+        }
+      }
+    }
+  ]
+}

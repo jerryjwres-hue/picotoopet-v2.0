@@ -1,0 +1,40 @@
+<UserControl x:Class="PicotooPet.Desktop.Views.LocalEditorialReviewPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Unloaded="Panel_Unloaded">
+  <Expander Header="本地剪辑证据（私审，不属于正式交付）" Margin="0,0,0,16" IsExpanded="False">
+    <StackPanel Margin="8">
+      <TextBlock Text="用户选择本地文件后，只核对实际 SHA、既有剪辑范围或兼容诊断回执，不生成、不上传、不发布，不替代正式审片或 Core 授权。未进行本次真实播放、解码或听验。"
+                 TextWrapping="Wrap" Margin="0,0,0,6" />
+      <WrapPanel>
+        <Button x:Name="OpenTimelineButton" Content="选择剪辑工程与回执" Click="OpenTimeline_Click"
+                IsEnabled="{Binding CanSelect}" />
+        <Button x:Name="OpenCompatibilityButton" Content="选择视频与兼容诊断" Click="OpenCompatibility_Click"
+                IsEnabled="{Binding CanSelect}" />
+        <Button x:Name="OpenFeedbackButton" Content="读取本地复审注记" Click="OpenFeedback_Click"
+                IsEnabled="{Binding CanReadFeedback}" />
+        <Button Content="清除本地证据" Click="Clear_Click" />
+      </WrapPanel>
+      <TextBlock Text="{Binding Status}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="4,5,4,5" />
+      <TextBlock Text="{Binding Feedback}" Foreground="#A13400" TextWrapping="Wrap" Margin="4,0,4,5" />
+      <StackPanel DataContext="{Binding Current}">
+        <TextBlock Text="{Binding ReviewStatus}" Foreground="#A13400" FontWeight="SemiBold" TextWrapping="Wrap" />
+        <TextBlock Text="{Binding SnapshotTime}" TextWrapping="Wrap" />
+        <TextBlock Text="{Binding MediaSummary}" FontWeight="SemiBold" />
+        <TextBlock TextWrapping="Wrap"><Run Text="媒体 SHA："/><Run Text="{Binding MediaSha256, Mode=OneWay}" /></TextBlock>
+        <TextBlock TextWrapping="Wrap"><Run Text="所选回执 SHA："/><Run Text="{Binding ReceiptSha256, Mode=OneWay}" /></TextBlock>
+        <TextBlock Text="{Binding Detail}" TextWrapping="Wrap" Margin="0,5,0,5" />
+        <DataGrid x:Name="EditorialRows" ItemsSource="{Binding Shots}" AutoGenerateColumns="False" IsReadOnly="True"
+                  CanUserAddRows="False" CanUserDeleteRows="False" MaxHeight="260" Margin="0,4,0,0">
+          <DataGrid.Columns>
+            <DataGridTextColumn Header="镜头" Binding="{Binding ShotId}" Width="90" />
+            <DataGridTextColumn Header="起帧（含）" Binding="{Binding StartFrame}" Width="100" />
+            <DataGridTextColumn Header="止帧（不含）" Binding="{Binding EndFrame}" Width="110" />
+            <DataGridTextColumn Header="实核源字节" Binding="{Binding SourceBytes}" Width="100" />
+            <DataGridTextColumn Header="实核源 SHA256" Binding="{Binding SourceSha256}" Width="*" />
+          </DataGrid.Columns>
+        </DataGrid>
+      </StackPanel>
+    </StackPanel>
+  </Expander>
+</UserControl>

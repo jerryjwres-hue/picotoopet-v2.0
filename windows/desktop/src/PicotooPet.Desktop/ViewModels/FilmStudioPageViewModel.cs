@@ -34,6 +34,9 @@ public sealed class FilmStudioPageViewModel : PageViewModel
     // 02. 复用生产面板的全部既有审批与 HOLD 限制。
     public ProductionPanelViewModel Production { get; }
 
+    // Local editorial evidence is transient and cannot access Core or Worker.
+    public LocalEditorialReviewViewModel LocalEditorial { get; } = new();
+
     // 03. 读取真实活动项目，禁止自动创建或改写项目。
     public async Task<IReadOnlyList<ProjectRecord>> GetAssetProjectsAsync(CancellationToken cancellationToken)
     {
