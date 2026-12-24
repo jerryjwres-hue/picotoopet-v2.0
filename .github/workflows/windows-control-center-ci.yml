@@ -33,6 +33,7 @@ concurrency:
 
 jobs:
   impact:
+    if: github.ref != 'refs/heads/validation/local-editorial-playback-admission-r6-red-retry1-20261224'
     name: Detect Windows impact
     runs-on: ubuntu-22.04
     timeout-minutes: 5
@@ -381,3 +382,78 @@ jobs:
             ${{ runner.temp }}/local-editorial-evaluation/evaluation-sha256.txt
           if-no-files-found: error
           retention-days: 7
+
+  # Exact test-only branch; no release, product installation, media decoding or artifact upload.
+  local-editorial-playback-admission-red:
+    if: github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/validation/local-editorial-playback-admission-r6-red-retry1-20261224' && inputs.runner_target == 'windows-2025'
+    name: Local editorial playback admission exact native baseline RED
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      CI: "true"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+      - name: Pin actual hosted RED identity and unchanged product trees
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = '9b242ae4afaa682b29d280e6274ac8e01831ecd1'
+          $ref = 'refs/heads/validation/local-editorial-playback-admission-r6-red-retry1-20261224'
+          $repo = 'jerryjwres-hue/picotoopet-v2.0'
+          if ($env:GITHUB_REPOSITORY -cne $repo -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
+              $env:GITHUB_REF -cne $ref -or $env:GITHUB_REF_NAME -cne $ref.Substring(11) -or
+              $env:GITHUB_WORKFLOW_REF -cne "$repo/.github/workflows/windows-control-center-ci.yml@$ref" -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              -not [string]::IsNullOrEmpty($env:GITHUB_HEAD_REF)) {
+            throw 'PLAYBACK_ADMISSION_RED_CONTEXT_MISMATCH'
+          }
+          $head = (git rev-parse HEAD).Trim()
+          $parent = (git rev-parse HEAD^).Trim()
+          if ($head -cne $env:GITHUB_SHA -or $head -cne $env:GITHUB_WORKFLOW_SHA -or $parent -cne $base) {
+            throw 'PLAYBACK_ADMISSION_RED_SOURCE_MISMATCH'
+          }
+          $expectedChanges = @(
+            '.github/workflows/windows-control-center-ci.yml',
+            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/Program.cs',
+            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/LocalEditorialPlaybackAdmissionSmokeTests.cs'
+          )
+          $changes = @(git diff --name-only "$base..HEAD")
+          if ($LASTEXITCODE -ne 0 -or @(Compare-Object $expectedChanges $changes -CaseSensitive).Count -ne 0) {
+            throw 'PLAYBACK_ADMISSION_RED_EXTRA_CHANGE'
+          }
+          foreach ($pair in @(
+            @{ path = 'windows/desktop/src'; tree = '66cc21772dd0a5f51bdb4e1e2d3e5c53b3d2a8a7' },
+            @{ path = 'src'; tree = '7f43e929dad43db2842694ae9547d8bd3e96b95c' },
+            @{ path = 'contracts'; tree = 'b13814015a3367d4c5aa30b7917aeeac275a9dfe' }
+          )) {
+            if ((git rev-parse ("HEAD:" + $pair.path)).Trim() -cne $pair.tree) {
+              throw 'PLAYBACK_ADMISSION_RED_TREE_MISMATCH'
+            }
+          }
+          Write-Host "LOCAL_EDITORIAL_PLAYBACK_ADMISSION_BASELINE_PIN=PASS; SOURCE=$base; BUILD=$head; PRODUCT_UNCHANGED=TRUE"
+      - name: Set up exact .NET SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: windows/desktop/global.json
+      - name: Compile native smoke harness with warnings as errors
+        shell: pwsh
+        run: |
+          dotnet build windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --nologo -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'PLAYBACK_ADMISSION_RED_HARNESS_BUILD_FAILED' }
+      - name: Confirm exact missing parser (not unrelated build or runtime failure)
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $lines = @(dotnet run --project windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --no-build -- --local-editorial-playback-admission-only 2>&1 | ForEach-Object { $_.ToString() })
+          $code = $LASTEXITCODE
+          $lines | Write-Host
+          $exact = @($lines | Where-Object { $_ -ceq 'PHASE2_CORE_SMOKE=FAIL | System.InvalidOperationException: LOCAL_EDITORIAL_PLAYBACK_ADMISSION_RED: parser absent' })
+          if ($code -ne 1 -or $exact.Count -ne 1) { throw "PLAYBACK_ADMISSION_BASELINE_RED_WRONG_FAILURE; EXIT=$code" }
+          Write-Host 'LOCAL_EDITORIAL_PLAYBACK_ADMISSION_BASELINE_RED_CONFIRMED; EXIT=1; PRODUCT_UNCHANGED=TRUE; FORMAL_RELEASE=NO'
+          $global:LASTEXITCODE = 0
+          exit 0
