@@ -18,7 +18,7 @@ on:
       runner_target:
         description: "Native Windows runner label"
         required: true
-        default: picotoopet-windows-release
+        default: windows-2025
         type: choice
         options:
           - picotoopet-windows-release
@@ -141,6 +141,24 @@ jobs:
             --configuration Release `
             --nologo `
             -warnaserror
+
+      # Branch-only native RED proof; no private media, account, Core or Worker connection.
+      - name: Local editorial review precise baseline RED (hosted only)
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/validation/local-editorial-review-r3-20261224' && inputs.runner_target == 'windows-2025'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $lines = @(dotnet run `
+            --project windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj `
+            --configuration Release `
+            --no-build `
+            -- `
+            --local-editorial-review-only 2>&1 | ForEach-Object { $_.ToString() })
+          $code = $LASTEXITCODE
+          $lines | Write-Host
+          $exact = @($lines | Where-Object { $_ -eq "PHASE2_CORE_SMOKE=FAIL | System.InvalidOperationException: LOCAL_EDITORIAL_REVIEW_RED: reader absent on baseline" })
+          if ($code -ne 1 -or $exact.Count -ne 1) { throw "Precise baseline RED failed: exit=$code" }
+          Write-Host "LOCAL_EDITORIAL_REVIEW_BASELINE_RED_CONFIRMED; EXIT=1; READER_ABSENT=TRUE"
 
       - name: Verify native diagnostics EXE never transmits Bearer over plaintext LAN
         shell: powershell

@@ -8,6 +8,11 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\PicotooPet.Desktop.Core\PicotooPet.Desktop.Core.csproj" />
     <ProjectReference Include="..\..\src\PicotooPet.Desktop\PicotooPet.Desktop.csproj" />
+    <!-- Exact production XAML source for the inert hosted local-review template test.
+         Treat as content, never as an ApplicationDefinition of this smoke executable. -->
+    <Content Include="..\..\src\PicotooPet.Desktop\App.xaml" Link="local-editorial-smoke.App.xaml">
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+    </Content>
     <Content Include="..\..\..\..\src\picotoopet_core\product-version.txt"
              Link="product-version.txt">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
