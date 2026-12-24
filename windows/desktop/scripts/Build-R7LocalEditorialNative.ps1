@@ -81,14 +81,8 @@ try {
     $out=@(& $testExe)
     if ($LASTEXITCODE -ne 0 -or @($out | Where-Object { $_ -ceq 'R7_NATIVE_CONTRACT_TESTS=PASS; NO_MEDIA_DEVICE; NO_PRODUCT_INSTALL' }).Count -ne 1) { throw 'R7_NATIVE_CONTRACT_NOT_PROVEN' }
     $out | Write-Host
-    $props=Join-Path $work 'r7-entry-metadata.targets'
-    # Digests and lengths are validated as data before constructing these two item values.
-    $xml='<Project><ItemGroup Condition="' + "'`$(MSBuildProjectName)' == 'PicotooPet.Desktop'" + '">'
-    $xml += '<AssemblyMetadata Include="LocalEditorialNativeSha256" Value="' + $sha + '" />'
-    $xml += '<AssemblyMetadata Include="LocalEditorialNativeByteCount" Value="' + $size.ToString([Globalization.CultureInfo]::InvariantCulture) + '" /></ItemGroup></Project>'
-    [IO.File]::WriteAllText($props,$xml,[Text.UTF8Encoding]::new($false))
     $receipt=Join-Path $work 'receipt.json'
-    $binding=[ordered]@{source_head=$env:GITHUB_SHA; path="media-native/$leaf.dll"; sha256=$sha; size_bytes=$size;
+    $binding=[ordered]@{source_head=$env:GITHUB_SHA; run=$env:GITHUB_RUN_ID; attempt=$env:GITHUB_RUN_ATTEMPT; path="media-native/$leaf.dll"; sha256=$sha; size_bytes=$size;
         abi=1; sdk='10.0.26100.0'; toolset='14.52.37025'; exports=$symbols; imports=$names }
     [IO.File]::WriteAllText($receipt,($binding | ConvertTo-Json -Depth 4),[Text.UTF8Encoding]::new($false))
     Write-Host "R7_FIXED_NATIVE_PRODUCT_BUILD=PASS; SHA256=$sha; BYTES=$size; ABI=1"

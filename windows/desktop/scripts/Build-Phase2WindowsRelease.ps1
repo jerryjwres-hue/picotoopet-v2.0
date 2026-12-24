@@ -234,21 +234,19 @@ $r7PublishProperties = @()
 if ($env:GITHUB_REF -ceq 'refs/heads/validation/r7-offline-editorial-player-20261224' -or
     (Test-Path -LiteralPath (Join-Path $desktopRoot 'native\local-editorial-media'))) {
     if ($ValidationScope -cne 'UiPreview') { throw 'R7_REVIEWED_UI_PREVIEW_ONLY' }
-    # Keep Visual Studio environment mutation confined to a disposable compiler process.
-    $hostShell = (Get-Process -Id $PID).Path
-    if ([IO.Path]::GetFileName($hostShell) -ine 'pwsh.exe') { throw 'R7_HOSTED_PWSH_REQUIRED' }
+    & (Join-Path $repoRoot 'scripts\ci\Assert-R7HostedCheckout.ps1')
+    # The earlier official native step must have run once in this exact clean attempt.
     $r7Root = Join-Path $env:RUNNER_TEMP "r7-official-media-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
-    if (Test-Path -LiteralPath $r7Root) { throw 'R7_FRESH_COMPILER_RECEIPT_REQUIRED' }
-    & $hostShell -NoLogo -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'Build-R7LocalEditorialNative.ps1')
-    if ($LASTEXITCODE -ne 0) { throw 'R7_HOSTED_COMPILER_FAILED' }
     $receipt = Join-Path $r7Root 'receipt.json'
     $record = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
-    if ($record.source_head -cne $env:GITHUB_SHA -or $record.abi -ne 1 -or
+    if ($record.source_head -cne $env:GITHUB_SHA -or $record.run -cne $env:GITHUB_RUN_ID -or
+        $record.attempt -cne $env:GITHUB_RUN_ATTEMPT -or $record.abi -ne 1 -or
         $record.path -cne 'media-native/PicotooPet.LocalEditorialMedia.v1.dll' -or $record.sha256 -cnotmatch '^[a-f0-9]{64}$' -or
         [long]$record.size_bytes -le 0 -or [long]$record.size_bytes -gt 8MB) { throw 'R7_COMPILER_BINDING_REQUIRED' }
-    $r7 = [PSCustomObject]@{Dll=(Join-Path $r7Root 'PicotooPet.LocalEditorialMedia.v1.dll');
-        Targets=(Join-Path $r7Root 'r7-entry-metadata.targets'); Receipt=$receipt; Sha=$record.sha256; Bytes=[long]$record.size_bytes}
-    $r7PublishProperties = @("-p:CustomAfterMicrosoftCommonTargets=$($r7.Targets)")
+    $nativeFile=Join-Path $r7Root 'PicotooPet.LocalEditorialMedia.v1.dll'
+    if (!(Test-Path -LiteralPath $nativeFile -PathType Leaf) -or (Get-Item -LiteralPath $nativeFile).Length -ne [long]$record.size_bytes -or
+        (Get-FileHash -LiteralPath $nativeFile -Algorithm SHA256).Hash.ToLowerInvariant() -cne $record.sha256) { throw 'R7_NATIVE_CHANGED_BEFORE_PUBLISH' }
+    $r7 = [PSCustomObject]@{Dll=$nativeFile; Receipt=$receipt; Sha=$record.sha256; Bytes=[long]$record.size_bytes}
 }
 $dotnet     = (Get-Command "dotnet.exe" -ErrorAction Stop).Source
 $sdkVersion = (Invoke-NativeCommand -FilePath $dotnet -Arguments @("--version") -WorkingDirectory $desktopRoot -CaptureOutput).StdOut.Trim()
@@ -275,6 +273,15 @@ if (Test-Path -LiteralPath $OutputRoot) {
     Remove-Item -LiteralPath $OutputRoot -Recurse -Force
 }
 New-Item -ItemType Directory -Path $appOutput, $diagOutput, $packageRoot -Force | Out-Null
+if ($null -ne $r7) {
+    # Generate only fixed metadata in the fresh managed work root: never consume a native-stage MSBuild script.
+    $props = Join-Path $workRoot 'r7-entry-metadata.targets'
+    $xml='<Project><ItemGroup Condition="' + "'`$(MSBuildProjectName)' == 'PicotooPet.Desktop'" + '">'
+    $xml += '<AssemblyMetadata Include="LocalEditorialNativeSha256" Value="' + $r7.Sha + '" />'
+    $xml += '<AssemblyMetadata Include="LocalEditorialNativeByteCount" Value="' + $r7.Bytes.ToString([Globalization.CultureInfo]::InvariantCulture) + '" /></ItemGroup></Project>'
+    [IO.File]::WriteAllText($props,$xml,[Text.UTF8Encoding]::new($false))
+    $r7PublishProperties = @("-p:CustomAfterMicrosoftCommonTargets=$props")
+}
 
 Invoke-NativeCommand -FilePath $dotnet -Arguments @(
     "restore", $solution, "--nologo"

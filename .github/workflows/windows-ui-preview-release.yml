@@ -64,6 +64,13 @@ jobs:
         run: |
           & ./scripts/ci/Assert-R7HostedCheckout.ps1
 
+      - name: Compile the pinned first-party R7 DLL once and exercise the real native ABI before managed gates
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224'
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          & ./windows/desktop/scripts/Build-R7LocalEditorialNative.ps1
+
       - name: Pin exact reviewed R4 desktop and unchanged Core on manual candidate only
         if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r4-ui-preview-candidate-20261224'
         shell: pwsh
