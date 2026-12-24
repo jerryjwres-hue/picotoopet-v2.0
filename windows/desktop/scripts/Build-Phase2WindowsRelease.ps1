@@ -234,8 +234,20 @@ $r7PublishProperties = @()
 if ($env:GITHUB_REF -ceq 'refs/heads/validation/r7-offline-editorial-player-20261224' -or
     (Test-Path -LiteralPath (Join-Path $desktopRoot 'native\local-editorial-media'))) {
     if ($ValidationScope -cne 'UiPreview') { throw 'R7_REVIEWED_UI_PREVIEW_ONLY' }
-    $r7 = & (Join-Path $PSScriptRoot 'Build-R7LocalEditorialNative.ps1')
-    if ($null -eq $r7 -or @($r7).Count -ne 1) { throw 'R7_COMPILER_BINDING_REQUIRED' }
+    # Keep Visual Studio environment mutation confined to a disposable compiler process.
+    $hostShell = (Get-Process -Id $PID).Path
+    if ([IO.Path]::GetFileName($hostShell) -ine 'pwsh.exe') { throw 'R7_HOSTED_PWSH_REQUIRED' }
+    $r7Root = Join-Path $env:RUNNER_TEMP "r7-official-media-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+    if (Test-Path -LiteralPath $r7Root) { throw 'R7_FRESH_COMPILER_RECEIPT_REQUIRED' }
+    & $hostShell -NoLogo -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'Build-R7LocalEditorialNative.ps1')
+    if ($LASTEXITCODE -ne 0) { throw 'R7_HOSTED_COMPILER_FAILED' }
+    $receipt = Join-Path $r7Root 'receipt.json'
+    $record = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
+    if ($record.source_head -cne $env:GITHUB_SHA -or $record.abi -ne 1 -or
+        $record.path -cne 'media-native/PicotooPet.LocalEditorialMedia.v1.dll' -or $record.sha256 -cnotmatch '^[a-f0-9]{64}$' -or
+        [long]$record.size_bytes -le 0 -or [long]$record.size_bytes -gt 8MB) { throw 'R7_COMPILER_BINDING_REQUIRED' }
+    $r7 = [PSCustomObject]@{Dll=(Join-Path $r7Root 'PicotooPet.LocalEditorialMedia.v1.dll');
+        Targets=(Join-Path $r7Root 'r7-entry-metadata.targets'); Receipt=$receipt; Sha=$record.sha256; Bytes=[long]$record.size_bytes}
     $r7PublishProperties = @("-p:CustomAfterMicrosoftCommonTargets=$($r7.Targets)")
 }
 $dotnet     = (Get-Command "dotnet.exe" -ErrorAction Stop).Source

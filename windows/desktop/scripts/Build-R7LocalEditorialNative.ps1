@@ -19,7 +19,20 @@ if ($LASTEXITCODE -ne 0 -or $vs.Count -ne 1) { throw 'R7_HOSTED_VS_REQUIRED' }
 & (Join-Path $vs[0] 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Host
 if ($env:VCToolsVersion -cne '14.52.37025' -or $env:WindowsSDKVersion.TrimEnd('\') -cne '10.0.26100.0' -or
     $env:VSCMD_ARG_TGT_ARCH -cne 'x64' -or $env:VSCMD_ARG_HOST_ARCH -cne 'x64') { throw 'R7_HOSTED_TOOLSET_OR_SDK_DRIFT' }
-$toolroot=Join-Path $env:VCToolsInstallDir 'bin\Hostx64\x64'
+$vc=Join-Path $vs[0] 'VC\Tools\MSVC\14.52.37025'
+$kit=Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10'
+if ($env:VCToolsInstallDir.TrimEnd('\') -ine $vc -or $env:WindowsSdkDir.TrimEnd('\') -ine $kit) {
+    throw 'R7_HOSTED_SDK_OR_VC_LOCATION_DRIFT'
+}
+# Never compile/source-link against arbitrary inherited include/lib paths.
+$headersRoot=Join-Path $kit 'Include\10.0.26100.0'
+$libRoot=Join-Path $kit 'Lib\10.0.26100.0'
+$includes=@((Join-Path $vc 'include'),(Join-Path $headersRoot 'ucrt'),(Join-Path $headersRoot 'um'),
+    (Join-Path $headersRoot 'shared'),(Join-Path $headersRoot 'winrt'))
+$libraries=@((Join-Path $vc 'lib\x64'),(Join-Path $libRoot 'ucrt\x64'),(Join-Path $libRoot 'um\x64'))
+foreach ($dir in ($includes+$libraries)) { if (!(Test-Path -LiteralPath $dir -PathType Container)) { throw 'R7_FIXED_SDK_DIRECTORY_MISSING' } }
+$env:INCLUDE=($includes -join ';'); $env:LIB=($libraries -join ';'); $env:LIBPATH=$env:LIB
+$toolroot=Join-Path $vc 'bin\Hostx64\x64'
 $tools=@{
     'cl.exe'=@('19.52.37032.0','d8c46a127d398eba987caecda686ec54f8563774535d364a784aaffac7daadee');
     'link.exe'=@('14.52.37032.0','5aaf9365fabd86eb2a7f3fccd85c835e1453c462a93d44270058ba583414c276');
@@ -79,5 +92,5 @@ try {
         abi=1; sdk='10.0.26100.0'; toolset='14.52.37025'; exports=$symbols; imports=$names }
     [IO.File]::WriteAllText($receipt,($binding | ConvertTo-Json -Depth 4),[Text.UTF8Encoding]::new($false))
     Write-Host "R7_FIXED_NATIVE_PRODUCT_BUILD=PASS; SHA256=$sha; BYTES=$size; ABI=1"
-    [PSCustomObject]@{Dll=$dll; Targets=$props; Receipt=$receipt; Sha=$sha; Bytes=$size}
+    # Caller reads this fixed receipt and rechecks the copied DLL in its unchanged managed build environment.
 } finally { Pop-Location }
