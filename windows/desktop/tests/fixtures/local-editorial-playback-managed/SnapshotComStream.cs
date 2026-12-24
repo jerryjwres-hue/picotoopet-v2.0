@@ -10,7 +10,7 @@ namespace PicotooPet.Desktop.Core.SmokeTests;
 [ComVisible(true)]
 [Guid("0c733a30-2a1c-11ce-ade5-00aa0044773d")]
 [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-public interface ISnapshotReadOnlySequentialStream
+public interface ISnapshotReadOnlySequentialAbi
 {
     [PreserveSig] int Read(IntPtr buffer, uint requested, IntPtr actual);
     [PreserveSig] int Write(IntPtr buffer, uint requested, IntPtr actual);
@@ -19,7 +19,7 @@ public interface ISnapshotReadOnlySequentialStream
 [ComVisible(true)]
 [Guid("0000000c-0000-0000-c000-000000000046")]
 [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-public interface ISnapshotReadOnlyStream
+public interface ISnapshotReadOnlyStreamAbi
 {
     [PreserveSig] int Read(IntPtr buffer, uint requested, IntPtr actual);
     [PreserveSig] int Write(IntPtr buffer, uint requested, IntPtr actual);
@@ -38,8 +38,8 @@ public interface ISnapshotReadOnlyStream
 // activation, writable buffer, filename, URI, resolver, file I/O, or production authority.
 [ComVisible(true)]
 [ClassInterface(ClassInterfaceType.None)]
-[ComDefaultInterface(typeof(ISnapshotReadOnlyStream))]
-public sealed class SnapshotComStream : ISnapshotReadOnlyStream, ISnapshotReadOnlySequentialStream, IDisposable
+[ComDefaultInterface(typeof(ISnapshotReadOnlyStreamAbi))]
+public sealed class SnapshotComStreamBridge : ISnapshotReadOnlyStreamAbi, ISnapshotReadOnlySequentialAbi, IDisposable
 {
     private const int Ok = 0, False = 1;
     private const int InvalidFunction = unchecked((int)0x80030001);
@@ -54,7 +54,7 @@ public sealed class SnapshotComStream : ISnapshotReadOnlyStream, ISnapshotReadOn
     private readonly object _gate = new();
     private Stream? _cursor;
 
-    internal SnapshotComStream(LocalEditorialPlaybackSnapshot snapshot)
+    internal SnapshotComStreamBridge(LocalEditorialPlaybackSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         if (IntPtr.Size != 8 || snapshot.ByteCount is <= 0 or > LocalEditorialPlaybackAdmission.MaxBytes)
@@ -72,7 +72,7 @@ public sealed class SnapshotComStream : ISnapshotReadOnlyStream, ISnapshotReadOn
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_cursor is null, this);
-            return Marshal.GetComInterfaceForObject(this, typeof(ISnapshotReadOnlyStream));
+            return Marshal.GetComInterfaceForObject(this, typeof(ISnapshotReadOnlyStreamAbi));
         }
     }
 
@@ -206,12 +206,12 @@ public sealed class SnapshotComStream : ISnapshotReadOnlyStream, ISnapshotReadOn
         {
             var cursor = _cursor;
             if (cursor is null) return Reverted;
-            SnapshotComStream? copy = null;
+            SnapshotComStreamBridge? copy = null;
             IntPtr reference = IntPtr.Zero;
             bool transferred = false;
             try
             {
-                copy = new SnapshotComStream(_snapshot);
+                copy = new SnapshotComStreamBridge(_snapshot);
                 if (copy.Seek(cursor.Position, 0, IntPtr.Zero) != Ok) return Failed;
                 reference = copy.GetIStreamInterface();
                 Marshal.WriteIntPtr(clone, reference);

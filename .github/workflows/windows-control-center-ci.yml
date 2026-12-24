@@ -71,7 +71,7 @@ jobs:
 
   control-center:
     needs: impact
-    if: needs.impact.outputs.windows == 'true' && !(github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/local-editorial-managed-av-harness-r6-20261224')
+    if: needs.impact.outputs.windows == 'true' && !(github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/local-editorial-managed-av-harness-r6-20261224') && !(github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/local-editorial-managed-av-harness-r6-retry1-20261224')
     name: Native Windows WPF behavior gate
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner_target || 'windows-2025' }}
     timeout-minutes: 30
@@ -546,7 +546,7 @@ jobs:
 
   r6-managed-av-harness:
     name: Hosted test-only admitted snapshot COM ABI and harness artifact
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/local-editorial-managed-av-harness-r6-20261224' && inputs.runner_target == 'windows-2025'
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/local-editorial-managed-av-harness-r6-retry1-20261224' && inputs.runner_target == 'windows-2025'
     runs-on: windows-2025
     timeout-minutes: 12
     env:
@@ -566,20 +566,20 @@ jobs:
         run: |
           if ($env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
               $env:GITHUB_REPOSITORY -cne 'jerryjwres-hue/picotoopet-v2.0' -or
-              $env:GITHUB_REF -cne 'refs/heads/validation/local-editorial-managed-av-harness-r6-20261224' -or
-              $env:GITHUB_REF_NAME -cne 'validation/local-editorial-managed-av-harness-r6-20261224' -or
-              $env:GITHUB_WORKFLOW_REF -cne 'jerryjwres-hue/picotoopet-v2.0/.github/workflows/windows-control-center-ci.yml@refs/heads/validation/local-editorial-managed-av-harness-r6-20261224' -or
+              $env:GITHUB_REF -cne 'refs/heads/validation/local-editorial-managed-av-harness-r6-retry1-20261224' -or
+              $env:GITHUB_REF_NAME -cne 'validation/local-editorial-managed-av-harness-r6-retry1-20261224' -or
+              $env:GITHUB_WORKFLOW_REF -cne 'jerryjwres-hue/picotoopet-v2.0/.github/workflows/windows-control-center-ci.yml@refs/heads/validation/local-editorial-managed-av-harness-r6-retry1-20261224' -or
               $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
               $env:RUNNER_OS -cne 'Windows' -or (git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or
               $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or
-              (git rev-parse 'HEAD^').Trim() -cne '04d3e532c40d434a40fe2ae9fc53d2213f284aeb' -or
+              (git rev-parse 'HEAD^').Trim() -cne 'c48f39b35c88da48ab1e8f7e2410996be981a349' -or
               (git rev-parse 'HEAD:windows/desktop/src').Trim() -cne '0722721cd2f3eebf208f14988bdb818bc7eec5b2' -or
               (git rev-parse 'HEAD:src').Trim() -cne '7f43e929dad43db2842694ae9547d8bd3e96b95c' -or
               (git rev-parse 'HEAD:contracts').Trim() -cne 'b13814015a3367d4c5aa30b7917aeeac275a9dfe' -or
-              (git rev-parse 'HEAD:windows/desktop/tests/fixtures/local-editorial-playback-managed/LocalEditorialAvTimelineProbeEntry.cs').Trim() -cne 'ca87d2d2794e303cf511c2e0b21aa295bb1f9dae' -or
+              (git rev-parse 'HEAD:windows/desktop/tests/fixtures/local-editorial-playback-managed/LocalEditorialAvTimelineProbeEntry.cs').Trim() -cne '2bf65923fb2e95895d82bc4f6413fc97e8960d91' -or
               (git rev-parse 'HEAD:windows/desktop/tests/fixtures/local-editorial-playback-managed/PicotooPet.LocalEditorialAvTimelineProbe.csproj').Trim() -cne '4a2bd7505d5f8b0eb2c3f608d8161b25b8536822' -or
-              (git rev-parse 'HEAD:windows/desktop/tests/fixtures/local-editorial-playback-managed/SnapshotComStream.cs').Trim() -cne 'ef21144979cb5a72e4181cd8092f7829a35f3105' -or
-              (git rev-parse 'HEAD:windows/desktop/tests/fixtures/local-editorial-playback-managed/SnapshotComStreamTests.cs').Trim() -cne 'ff6ca9b1bb1a6a63b84dbf76bc482d96df518771' -or
+              (git rev-parse 'HEAD:windows/desktop/tests/fixtures/local-editorial-playback-managed/SnapshotComStream.cs').Trim() -cne '9b907ceb7439c6e73aab25e69baf8d8c7098f250' -or
+              (git rev-parse 'HEAD:windows/desktop/tests/fixtures/local-editorial-playback-managed/SnapshotComStreamTests.cs').Trim() -cne '7cc94dab9b68a6e6b837c9059adf176c20372e39' -or
               (git rev-parse 'HEAD:windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/LocalEditorialPlaybackAdmissionSmokeTests.cs').Trim() -cne '8b94854e33f4d4b3fa9be9729a53fd1f4d081261') {
             throw 'R6_MANAGED_AV_HARNESS_EXACT_HOSTED_PROOF_ONLY'
           }
@@ -640,10 +640,10 @@ jobs:
             workflow_ref = $env:GITHUB_WORKFLOW_REF
             admission_green_commit = '04d3e532c40d434a40fe2ae9fc53d2213f284aeb'
             admission_green_product_tree = '0722721cd2f3eebf208f14988bdb818bc7eec5b2'
-            entry_blob = 'ca87d2d2794e303cf511c2e0b21aa295bb1f9dae'
+            entry_blob = '2bf65923fb2e95895d82bc4f6413fc97e8960d91'
             project_blob = '4a2bd7505d5f8b0eb2c3f608d8161b25b8536822'
-            adapter_blob = 'ef21144979cb5a72e4181cd8092f7829a35f3105'
-            test_blob = 'ff6ca9b1bb1a6a63b84dbf76bc482d96df518771'
+            adapter_blob = '9b907ceb7439c6e73aab25e69baf8d8c7098f250'
+            test_blob = '7cc94dab9b68a6e6b837c9059adf176c20372e39'
             admission_fixture_hook_blob = '8b94854e33f4d4b3fa9be9729a53fd1f4d081261'
             exe_sha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
             exe_bytes = (Get-Item -LiteralPath $exe).Length

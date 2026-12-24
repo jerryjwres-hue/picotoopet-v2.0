@@ -54,7 +54,7 @@ internal static class SnapshotComStreamTests
     internal static void Run(LocalEditorialPlaybackSnapshot snapshot, byte[] expected)
     {
         var adapterType = typeof(SnapshotComStreamTests).Assembly.GetType(
-            "PicotooPet.Desktop.Core.SmokeTests.SnapshotComStream")
+            "PicotooPet.Desktop.Core.SmokeTests.SnapshotComStreamBridge")
             ?? throw new InvalidOperationException("LOCAL_EDITORIAL_COM_STREAM_RED: adapter absent");
         var ctor = adapterType.GetConstructor(BindingFlags.Instance | BindingFlags.NonPublic, null,
             [typeof(LocalEditorialPlaybackSnapshot)], null)

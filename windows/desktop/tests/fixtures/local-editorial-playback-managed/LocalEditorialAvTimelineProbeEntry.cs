@@ -39,8 +39,8 @@ internal static class LocalEditorialAvTimelineProbeEntry
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)]
     private static extern IntPtr LoadLibraryExW(string fullPath,IntPtr file,uint flags);
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [DllImport("kernel32.dll",CharSet=CharSet.Ansi,ExactSpelling=true,SetLastError=true)]
-    private static extern IntPtr GetProcAddress(IntPtr module,string name);
+    [DllImport("kernel32.dll",ExactSpelling=true,SetLastError=true)]
+    private static extern IntPtr GetProcAddress(IntPtr module,[In,MarshalAs(UnmanagedType.LPArray,ArraySubType=UnmanagedType.U1)] byte[] name);
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)]
     private static extern uint GetModuleFileNameW(IntPtr module,[Out] char[] path,uint size);
@@ -130,13 +130,13 @@ internal static class LocalEditorialAvTimelineProbeEntry
             uint n=GetModuleFileNameW(module,loaded,(uint)loaded.Length);
             Require(n>0&&n<loaded.Length&&new string(loaded,0,(int)n)==pinned.Identity.FinalPath,
                     "R6_AV_HARNESS_DLL_IDENTITY_CHANGED");
-            var fn=GetProcAddress(module,"R6ProbeFixedAvTimeline");
+            var fn=GetProcAddress(module,Encoding.ASCII.GetBytes("R6ProbeFixedAvTimeline\0"));
             Require(fn!=IntPtr.Zero,"R6_AV_HARNESS_FIXED_ABI_NOT_FOUND");
             var probe=Marshal.GetDelegateForFunctionPointer<ProbeDelegate>(fn);
             pinned.Recheck();chain.Recheck();
             // Actual immutable snapshot COM adapter from independently reviewed lane.
             // No raw array or path is passed to the native probe.
-            using var input=new SnapshotComStream(snapshot);
+            using var input=new SnapshotComStreamBridge(snapshot);
             var nativeStream=input.GetIStreamInterface();
             Require(nativeStream!=IntPtr.Zero,"R6_AV_HARNESS_IMMUTABLE_STREAM_CCW_FAILED");
             var result=new Result{Size=192,Version=AbiVersion,Stage=string.Empty};
