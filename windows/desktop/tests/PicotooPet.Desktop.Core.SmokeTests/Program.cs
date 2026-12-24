@@ -15,6 +15,12 @@ internal static class Program
     {
         try
         {
+            if (args.Contains("--local-editorial-playback-admission-only", StringComparer.Ordinal))
+            {
+                LocalEditorialPlaybackAdmissionSmokeTests.Run();
+                Console.WriteLine("LOCAL_EDITORIAL_PLAYBACK_ADMISSION_SYNTHETIC=PASS; DECODING=UNVERIFIED");
+                return 0;
+            }
             if (args.Contains("--local-editorial-startup-only", StringComparer.Ordinal))
             {
                 LocalEditorialStartupSmokeTests.Run();
