@@ -12,6 +12,7 @@
   </ItemGroup>
   <ItemGroup Condition="'$(LocalEditorialEvaluationOnly)' != 'true'">
     <Compile Remove="LocalEditorialEvaluationEntry.cs" />
+    <Compile Include="..\fixtures\local-editorial-playback-managed\SnapshotComStreamTests.cs" Link="SnapshotComStreamTests.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\PicotooPet.Desktop.Core\PicotooPet.Desktop.Core.csproj" />

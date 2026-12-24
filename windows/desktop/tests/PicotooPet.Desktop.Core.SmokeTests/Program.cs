@@ -15,6 +15,12 @@ internal static class Program
     {
         try
         {
+            if (args.Contains("--local-editorial-com-stream-boundary-only", StringComparer.Ordinal))
+            {
+                SnapshotComStreamTests.Run();
+                Console.WriteLine("LOCAL_EDITORIAL_COM_STREAM_BOUNDARY=PASS; ACTUAL_MEDIA=NO");
+                return 0;
+            }
             if (args.Contains("--local-editorial-playback-admission-only", StringComparer.Ordinal))
             {
                 LocalEditorialPlaybackAdmissionSmokeTests.Run();
