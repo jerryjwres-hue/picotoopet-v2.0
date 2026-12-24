@@ -11,6 +11,19 @@ from pathlib import Path
 from zipfile import ZipFile
 
 LEAF = "media-native/PicotooPet.LocalEditorialMedia.v1.dll"
+# Canonical exported files of 9b242ae4afaa / official UI Preview #759.
+# These are SHA-256 of the actual normalized Windows ZIP entries, not Git blobs.
+LIFECYCLE_759 = {
+    "Approve-P0LostPromptAttempt2.ps1": "616539b949e957e861fc4d42f8d6f6e8810d07e856d9faa1dcffb7ead1c40d23",
+    "INSTALL_PHASE2_WINDOWS.vbs": "cce173627afb16dfec6b94d9f63a044b67c91ce89f920ec7e9fa446759ef0557",
+    "Install-Phase2Prebuilt.ps1": "c9758b4773674ea85b8feba84f06c57de76ea94b6b4ef74c4d9ae3036dc19bcb",
+    "Phase2Prebuilt.Common.ps1": "6935a55c84f359b341e1554a19c10a8ed9b4b41fd3ccded43089ab7b59a22383",
+    "Prepare-P0ThreeShotHold.ps1": "c259d0e339609e172340bcfee1836c039bd74b45c270df1029a6e1cd98ff16d4",
+    "ROLLBACK_PHASE2_WINDOWS.vbs": "de6eac3cbf49afa3238224d0b682746825b83fa80a718ee13f3dba78e3eefb79",
+    "Rollback-Phase2Prebuilt.ps1": "99d29d6d0ef82fd6b4d326551c62c198596fdf877932af6710b0f97f9b612113",
+    "VERIFY_PHASE2_WINDOWS.vbs": "44dea5427e8de70bbdab8595b290e3f76415e04458137dc54d7e3a1faa94344f",
+    "Verify-Phase2Prebuilt.ps1": "7d2806e6fc9cd483efdd8a74677bdde8255978b4e6d86afe0cf7e8ff0df0704e",
+}
 EXPECTED = {
     LEAF, "Picotoo Pet AI.exe", "tools/diagnostics/PicotooPet.Desktop.Diagnostics.exe",
     "product-version.txt", "libSkiaSharp.pdb", "tools/connection/CONNECT_MAC_SECURE.vbs",
@@ -96,6 +109,12 @@ def verify_package(release: Path, receipt: Path):
         prefix = base + "/payload/"
         inner = {i.filename[len(prefix):] for i in z.infolist() if i.filename.startswith(prefix) and not i.is_dir()}
         need(inner == EXPECTED, "unexpected ZIP payload")
+        outer = {i.filename[len(base)+1:] for i in z.infolist()
+                 if not i.is_dir() and not i.filename.startswith(prefix)}
+        need(outer == set(LIFECYCLE_759) | {"README_INSTALL_CN.txt","release-manifest.json"}, "unexpected outer file")
+        for name, expected in LIFECYCLE_759.items():
+            with z.open(base + "/" + name) as stream:
+                need(hashlib.file_digest(stream, "sha256").hexdigest() == expected, "archived lifecycle differs from #759")
         need({n for n in names if n.casefold().endswith((".exe", ".dll"))}
              == {prefix + p for p in EXPECTED if p.casefold().endswith((".exe", ".dll"))},
              "unexpected executable outside payload")
