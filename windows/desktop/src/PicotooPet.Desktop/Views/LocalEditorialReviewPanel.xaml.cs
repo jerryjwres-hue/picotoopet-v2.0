@@ -12,12 +12,27 @@ public partial class LocalEditorialReviewPanel : System.Windows.Controls.UserCon
     public LocalEditorialReviewPanel()
     {
         InitializeComponent();
+        // The initial literal markup is collapsed and disabled, even before any binding resolves.
+        // A missing, unrelated or production DataContext must never expose the offline player.
+        _boundModel = DataContext as LocalEditorialReviewViewModel;
+        UpdatePlaybackSurface(_boundModel);
         DataContextChanged += (_, args) =>
         {
+            UpdatePlaybackSurface(null);
             if (!ReferenceEquals(args.OldValue, args.NewValue) && args.OldValue is LocalEditorialReviewViewModel old)
                 old.Clear();
             _boundModel = args.NewValue as LocalEditorialReviewViewModel;
+            UpdatePlaybackSurface(_boundModel);
         };
+    }
+
+    private void UpdatePlaybackSurface(LocalEditorialReviewViewModel? model)
+    {
+        // Hide/disable is explicit and does not rely on inherited DataContext or timing of WPF bindings.
+        // Only the actual distinct offline entry constructs a model that opts into local playback.
+        bool enabled = model?.IsOfflinePlaybackEnabled == true;
+        OfflinePlaybackControls.IsEnabled = enabled;
+        OfflinePlaybackControls.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private bool StillBound(LocalEditorialReviewViewModel model) =>

@@ -31,19 +31,51 @@ internal static class LocalEditorialPlaybackUiSmokeTests
         SmokeAssert.True(!(bool)Get(model, "CanPlay")! && !(bool)Get(model, "CanPause")! &&
             !(bool)Get(model, "CanStop")! && !(bool)Get(model, "CanToggleSound")!, "No selection, no native playback action");
         SmokeAssert.True((bool)Get(model, "IsMuted")! && Get(model, "PlaybackImage") is null, "Muted, no stale image");
-        var panel = new LocalEditorialReviewPanel { DataContext = model };
+        var panel = new LocalEditorialReviewPanel();
         var body = panel.FindName("OfflinePlaybackControls") as FrameworkElement
             ?? throw new InvalidOperationException("Missing actual playback surface");
-        BindingOperations.GetBindingExpression(body, UIElement.VisibilityProperty)?.UpdateTarget();
-        SmokeAssert.Equal(offline ? Visibility.Visible : Visibility.Collapsed, body.Visibility, "Production panel unchanged");
-        foreach (string name in new[] { "LocalPlayButton", "LocalPauseButton", "LocalStopButton", "LocalSoundButton" })
+        SmokeAssert.True(body.Visibility == Visibility.Collapsed && !body.IsEnabled,
+            "Before any DataContext or visual attachment: player physically hidden and disabled");
+        var window = new Window
         {
-            var button = panel.FindName(name) as Button ?? throw new InvalidOperationException("Missing actual player control");
-            BindingOperations.GetBindingExpression(button, UIElement.IsEnabledProperty)?.UpdateTarget();
-            SmokeAssert.True(!button.IsEnabled, "Player button disabled before explicit selected cut");
+            Content = panel, ShowActivated = false, ShowInTaskbar = false, Width = 640, Height = 480
+        };
+        try
+        {
+            window.Show();
+            PumpUntil(() => panel.IsLoaded);
+            ((Expander)panel.Content).IsExpanded = true;
+            Finish(Dispatcher.CurrentDispatcher.InvokeAsync(static () => { }, DispatcherPriority.ApplicationIdle).Task);
+            SmokeAssert.True(body.Visibility == Visibility.Collapsed && !body.IsEnabled,
+                "Actual attached panel without DataContext is fail-closed");
+            panel.DataContext = model;
+            Finish(Dispatcher.CurrentDispatcher.InvokeAsync(static () => { }, DispatcherPriority.ApplicationIdle).Task);
+            SmokeAssert.True(ReferenceEquals(body.DataContext, model), "Actual attached player inherits selected model");
+            SmokeAssert.Equal(offline ? Visibility.Visible : Visibility.Collapsed, body.Visibility, "Only offline player visible");
+            SmokeAssert.Equal(offline, body.IsEnabled, "Only offline player container enabled");
+            foreach (string name in new[] { "LocalPlayButton", "LocalPauseButton", "LocalStopButton", "LocalSoundButton" })
+            {
+                var button = panel.FindName(name) as Button ?? throw new InvalidOperationException("Missing actual player control");
+                var binding = BindingOperations.GetBindingExpression(button, UIElement.IsEnabledProperty);
+                SmokeAssert.True(ReferenceEquals(button.DataContext, model) && binding is { Status: BindingStatus.Active },
+                    "Real inherited action binding on attached WPF panel");
+                SmokeAssert.True(!button.IsEnabled, "Player button disabled before explicit selected cut");
+            }
+            SmokeAssert.True(panel.FindName("LocalPlaybackImage") is Image, "Actual in-panel image surface");
+            panel.DataContext = new object();
+            SmokeAssert.True(body.Visibility == Visibility.Collapsed && !body.IsEnabled,
+                "Unrelated context immediately hides and disables player");
+            panel.DataContext = null;
+            SmokeAssert.True(body.Visibility == Visibility.Collapsed && !body.IsEnabled,
+                "Context removal immediately hides and disables player");
+            Finish(model.PlayAsync());
+            SmokeAssert.True(model.PlaybackImage is null && !model.CanPlay, "Programmatic Play without valid cut is inert");
         }
-        SmokeAssert.True(panel.FindName("LocalPlaybackImage") is Image, "Actual in-panel image surface");
-        panel.DataContext = null;
+        finally
+        {
+            panel.DataContext = null;
+            window.Close();
+        }
     }
 
     internal static void Run()
@@ -189,8 +221,23 @@ internal static class LocalEditorialPlaybackUiSmokeTests
         LocalEditorialPlaybackSnapshot snapshot, byte[] expected)
     {
         LocalEditorialSnapshotComStreamAbiSmokeTests.Run(snapshot, expected);
+        var production = new LocalEditorialReviewViewModel();
+        Finish(production.LoadCutAsync(project, receipt));
+        SmokeAssert.True(production.Current is not null && !production.IsOfflinePlaybackEnabled && !production.CanPlay,
+            "Even a real verified selected cut cannot enable playback on ordinary production model");
+        Finish(production.PlayAsync());
+        SmokeAssert.True(production.PlaybackImage is null && !production.CanPause && !production.CanStop,
+            "Production programmatic Play remains inert with a valid selected cut");
+        production.Clear();
+
         var engine = new RecordingEngine();
         var model = new LocalEditorialReviewViewModel(engine);
+        string selected = evidence.Selection?.SelectedPath ?? throw new InvalidOperationException("Synthetic selection absent");
+        Finish(model.LoadCompatibilityAsync(selected, Path.Combine(project, "diagnostic.json")));
+        SmokeAssert.True(model.Current is not null && model.Current.CompatibilityStatus is not null && !model.CanPlay,
+            "Actual diagnostic-only selection cannot enable offline playback");
+        Finish(model.PlayAsync());
+        SmokeAssert.True(engine.Calls == 0 && model.PlaybackImage is null, "Diagnostic-only programmatic Play never invokes native engine");
         Finish(model.LoadCutAsync(project, receipt));
         SmokeAssert.True(model.Current is not null && model.CanPlay && engine.Calls == 0, "No autoplay after actual verified receipt");
         var first = model.PlayAsync();
