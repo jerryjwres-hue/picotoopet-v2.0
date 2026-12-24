@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Engineering diagnostic only; never built or shipped by a formal product workflow. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>PicotooPet.Desktop.Core.SmokeTests</AssemblyName>
+    <RootNamespace>PicotooPet.Desktop.Core.SmokeTests</RootNamespace>
+    <StartupObject>PicotooPet.Desktop.Core.SmokeTests.LocalEditorialAvTimelineProbeEntry</StartupObject>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <DefineConstants>$(DefineConstants);R6_MANAGED_AV_HARNESS</DefineConstants>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="LocalEditorialAvTimelineProbeEntry.cs" />
+    <Compile Include="SnapshotComStream.cs" />
+    <Compile Include="SnapshotComStreamTests.cs" />
+    <Compile Include="..\..\PicotooPet.Desktop.Core.SmokeTests\LocalEditorialPlaybackAdmissionSmokeTests.cs" Link="LocalEditorialPlaybackAdmissionSmokeTests.cs" />
+    <Compile Include="..\..\PicotooPet.Desktop.Core.SmokeTests\SmokeAssert.cs" Link="SmokeAssert.cs" />
+    <ProjectReference Include="..\..\..\src\PicotooPet.Desktop\PicotooPet.Desktop.csproj" />
+  </ItemGroup>
+</Project>
