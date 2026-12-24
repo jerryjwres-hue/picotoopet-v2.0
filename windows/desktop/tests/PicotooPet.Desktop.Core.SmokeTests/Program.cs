@@ -21,6 +21,12 @@ internal static class Program
                 Console.WriteLine("LOCAL_EDITORIAL_PLAYBACK_ADMISSION_SYNTHETIC=PASS; DECODING=UNVERIFIED");
                 return 0;
             }
+            if (args.Contains("--local-editorial-startup-classification-only", StringComparer.Ordinal))
+            {
+                LocalEditorialStartupSmokeTests.RunClassificationOnly();
+                Console.WriteLine("LOCAL_EDITORIAL_STARTUP_CLASSIFICATION=PASS; ACTUAL_ENTRY_NOT_RUN");
+                return 0;
+            }
             if (args.Contains("--local-editorial-startup-only", StringComparer.Ordinal))
             {
                 LocalEditorialStartupSmokeTests.Run();

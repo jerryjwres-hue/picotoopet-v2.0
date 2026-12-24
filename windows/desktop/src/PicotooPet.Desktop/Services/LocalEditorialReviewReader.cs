@@ -291,7 +291,26 @@ public static partial class LocalEditorialReviewReader
             var sha = Convert.ToHexStringLower(await SHA256.HashDataAsync(file.Stream, ct).ConfigureAwait(false));
             file.Recheck();
             Require(sha == expectedSha, "LOCAL_EDITORIAL_MEDIA_MISMATCH");
-            return new LocalEditorialSelection(path, _rootPath, _root?.Last, file.Identity);
+            return new LocalEditorialSelection(path, _rootPath, _root?.Last, file.Identity, sha);
+        }
+
+        internal async Task<byte[]> CapturePlaybackBytesAsync(LocalEditorialSelection original, long expectedBytes,
+            string expectedSha, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            var file = Pin(original.SelectedPath, [".mp4"], LocalEditorialPlaybackAdmission.MaxBytes);
+            Require(file.Identity == original.FileIdentity && file.Stream.Length == expectedBytes,
+                "LOCAL_EDITORIAL_PLAYBACK_SNAPSHOT_CHANGED");
+            // Copy exactly once, directly from the existing no-follow pinned handle. The path is never
+            // passed to a decoder. A replacement, write, truncation or cancellation cannot yield a result.
+            var raw = new byte[checked((int)file.Stream.Length)];
+            await file.Stream.ReadExactlyAsync(raw, ct).ConfigureAwait(false);
+            file.Recheck();
+            ct.ThrowIfCancellationRequested();
+            Require(file.Stream.Position == expectedBytes && Convert.ToHexStringLower(SHA256.HashData(raw)) == expectedSha,
+                "LOCAL_EDITORIAL_PLAYBACK_SNAPSHOT_CHANGED");
+            Recheck(ct);
+            return raw;
         }
 
         internal void Recheck(CancellationToken ct)
@@ -316,6 +335,45 @@ public static partial class LocalEditorialReviewReader
     // Hold it until cancellation/readback completes; never use a directory name alone as authority.
     internal static LocalEditorialProjectSelection PinSelectedProject(string projectRoot) =>
         new(SafeDirectory(projectRoot));
+
+    /// <summary>
+    /// Only an existing explicitly selected project cut can become a bounded immutable local stream.
+    /// A standalone diagnostic or caller-constructed record has no such selected project witness.
+    /// Byte identity is freshly measured, container facts are structural, no decoding/review claimed.
+    /// </summary>
+    internal static async Task<LocalEditorialPlaybackSnapshot> ReadPlaybackSnapshotAsync(LocalEditorialEvidence evidence,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(evidence);
+        ct.ThrowIfCancellationRequested();
+        var original = evidence.Selection ?? throw new InvalidDataException("LOCAL_EDITORIAL_PLAYBACK_PROJECT_REQUIRED");
+        var rootPath = original.RootPath ?? throw new InvalidDataException("LOCAL_EDITORIAL_PLAYBACK_PROJECT_REQUIRED");
+        var rootIdentity = original.RootIdentity ?? throw new InvalidDataException("LOCAL_EDITORIAL_PLAYBACK_PROJECT_REQUIRED");
+        Require(evidence.CompatibilityStatus is null && evidence.Shots is { Count: > 0 } &&
+            evidence.RelatedReceiptSha256 is not null && VisualReviewObservation.IsSha(evidence.ReceiptSha256) &&
+            VisualReviewObservation.IsSha(evidence.RelatedReceiptSha256),
+            "LOCAL_EDITORIAL_PLAYBACK_PROJECT_REQUIRED");
+        Require(evidence.MediaBytes is > 0 and <= LocalEditorialPlaybackAdmission.MaxBytes &&
+            original.FileIdentity.Length is > 0 and <= LocalEditorialPlaybackAdmission.MaxBytes,
+            "LOCAL_EDITORIAL_PLAYBACK_SIZE_LIMIT");
+        Require(evidence.MediaBytes == original.FileIdentity.Length && evidence.MediaSha256 == original.VerifiedSha256 &&
+            VisualReviewObservation.IsSha(evidence.MediaSha256),
+            "LOCAL_EDITORIAL_PLAYBACK_SNAPSHOT_CHANGED");
+        using var project = PinSelectedProject(rootPath);
+        Require(rootIdentity.SameDirectory(project.Chain.Last), "LOCAL_EDITORIAL_PLAYBACK_SNAPSHOT_CHANGED");
+        using var scope = new ReadScope(project);
+        var bytes = await scope.CapturePlaybackBytesAsync(original, evidence.MediaBytes,
+            evidence.MediaSha256, ct).ConfigureAwait(false);
+        var facts = LocalEditorialPlaybackAdmission.Inspect(bytes);
+        var fps = Rate(evidence.FpsNumerator, evidence.FpsDenominator);
+        // Integer-rational structural timing; never equate a declared rate/dimensions with decoded frames.
+        Require(facts.VideoFrames == evidence.FrameCount && Geometry(facts.Width, facts.Height) == evidence.DeliveryGeometry &&
+            (decimal)facts.VideoFrames * facts.VideoTimescale * fps.Den == (decimal)facts.VideoDuration * fps.Num,
+            "LOCAL_EDITORIAL_PLAYBACK_RECEIPT_MISMATCH");
+        scope.Recheck(ct);
+        ct.ThrowIfCancellationRequested();
+        return new LocalEditorialPlaybackSnapshot(bytes, facts);
+    }
 
     public static async Task<LocalEditorialEvidence> ReadCutAsync(string projectRoot, string assemblyReceipt,
         CancellationToken ct)

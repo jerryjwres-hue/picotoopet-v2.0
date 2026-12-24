@@ -188,7 +188,7 @@ internal sealed class LocalEditorialPinnedFile : IDisposable
 }
 
 internal sealed record LocalEditorialSelection(string SelectedPath, string? RootPath,
-    LocalEditorialIdentity? RootIdentity, LocalEditorialIdentity FileIdentity);
+    LocalEditorialIdentity? RootIdentity, LocalEditorialIdentity FileIdentity, string VerifiedSha256);
 
 
 

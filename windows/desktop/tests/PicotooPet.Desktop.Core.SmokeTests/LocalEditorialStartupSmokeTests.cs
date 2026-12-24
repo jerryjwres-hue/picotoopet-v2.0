@@ -14,7 +14,12 @@ internal static class LocalEditorialStartupSmokeTests
     private static readonly string[] ProductionLifetimeFields =
         ["_session", "_logger", "_shellViewModel", "_shellWindow", "_trayService", "_singleInstanceMutex",
          "_initialization", "_maintenanceDelivery"];
-    public static void Run()
+    public static void Run() => RunActualEntryOnSta(CheckClassification());
+
+    // Same assertions, without entering the actual native Program.Main on another branch.
+    public static void RunClassificationOnly() => _ = CheckClassification();
+
+    private static Type CheckClassification()
     {
         var program = typeof(FilmStudioPageViewModel).Assembly.GetType("PicotooPet.Desktop.Program")
             ?? throw new InvalidOperationException("Formal desktop entry absent");
@@ -64,7 +69,7 @@ internal static class LocalEditorialStartupSmokeTests
         Check("ExistingCommand", "--p0-reconcile-rejected-wan", "00000000-0000-4000-8000-000000000001", new string('a', 64), "C:/synthetic/render.log");
         Check("ExistingCommand", "--p0-stage-delegated-wan-references", "00000000-0000-4000-8000-000000000001", new string('a', 64), new string('b', 64));
         Check("ExistingCommand", "--dev-broker-mock-child", "--session-id", "00000000-0000-4000-8000-000000000001");
-        RunActualEntryOnSta(program);
+        return program;
     }
 
     private static void RunActualEntryOnSta(Type program)

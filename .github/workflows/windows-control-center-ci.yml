@@ -33,7 +33,7 @@ concurrency:
 
 jobs:
   impact:
-    if: github.ref != 'refs/heads/validation/local-editorial-playback-admission-r6-red-retry1-20261224'
+    if: github.ref != 'refs/heads/validation/local-editorial-playback-admission-r6-red-retry1-20261224' && github.ref != 'refs/heads/validation/local-editorial-playback-admission-r6-green-retry1-20261224'
     name: Detect Windows impact
     runs-on: ubuntu-22.04
     timeout-minutes: 5
@@ -456,4 +456,90 @@ jobs:
           if ($code -ne 1 -or $exact.Count -ne 1) { throw "PLAYBACK_ADMISSION_BASELINE_RED_WRONG_FAILURE; EXIT=$code" }
           Write-Host 'LOCAL_EDITORIAL_PLAYBACK_ADMISSION_BASELINE_RED_CONFIRMED; EXIT=1; PRODUCT_UNCHANGED=TRUE; FORMAL_RELEASE=NO'
           $global:LASTEXITCODE = 0
+          exit 0
+
+  # Scoped structural GREEN only; no release, install, media decode, network probe or artifact upload.
+  local-editorial-playback-admission-green:
+    if: github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/validation/local-editorial-playback-admission-r6-green-retry1-20261224' && inputs.runner_target == 'windows-2025'
+    name: Local editorial playback admission exact native structural GREEN
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      CI: "true"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+      - name: Pin actual hosted GREEN identity and exact admission source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = 'fcdb5a59144ff4237781a6afd1fc88e00c02d525'
+          $ref = 'refs/heads/validation/local-editorial-playback-admission-r6-green-retry1-20261224'
+          $repo = 'jerryjwres-hue/picotoopet-v2.0'
+          if ($env:GITHUB_REPOSITORY -cne $repo -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
+              $env:GITHUB_REF -cne $ref -or $env:GITHUB_REF_NAME -cne $ref.Substring(11) -or
+              $env:GITHUB_WORKFLOW_REF -cne "$repo/.github/workflows/windows-control-center-ci.yml@$ref" -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              -not [string]::IsNullOrEmpty($env:GITHUB_HEAD_REF)) {
+            throw 'PLAYBACK_ADMISSION_GREEN_CONTEXT_MISMATCH'
+          }
+          $head = (git rev-parse HEAD).Trim()
+          $parent = (git rev-parse HEAD^).Trim()
+          if ($head -cne $env:GITHUB_SHA -or $head -cne $env:GITHUB_WORKFLOW_SHA -or $parent -cne $base) {
+            throw 'PLAYBACK_ADMISSION_GREEN_SOURCE_MISMATCH'
+          }
+          $expectedChanges = @(
+            '.github/workflows/windows-control-center-ci.yml',
+            'windows/desktop/src/PicotooPet.Desktop/Services/LocalEditorialPathWitness.cs',
+            'windows/desktop/src/PicotooPet.Desktop/Services/LocalEditorialPlaybackAdmission.cs',
+            'windows/desktop/src/PicotooPet.Desktop/Services/LocalEditorialPlaybackSnapshot.cs',
+            'windows/desktop/src/PicotooPet.Desktop/Services/LocalEditorialReviewReader.cs',
+            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/LocalEditorialPlaybackAdmissionSmokeTests.cs',
+            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/Program.cs',
+            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/LocalEditorialStartupSmokeTests.cs'
+          )
+          $changes = @(git diff --name-only "$base..HEAD")
+          if ($LASTEXITCODE -ne 0 -or @(Compare-Object $expectedChanges $changes -CaseSensitive).Count -ne 0) {
+            throw 'PLAYBACK_ADMISSION_GREEN_EXTRA_CHANGE'
+          }
+          foreach ($pair in @(
+            @{ path = 'windows/desktop/src'; tree = '0722721cd2f3eebf208f14988bdb818bc7eec5b2' },
+            @{ path = 'src'; tree = '7f43e929dad43db2842694ae9547d8bd3e96b95c' },
+            @{ path = 'contracts'; tree = 'b13814015a3367d4c5aa30b7917aeeac275a9dfe' }
+          )) {
+            if ((git rev-parse ("HEAD:" + $pair.path)).Trim() -cne $pair.tree) {
+              throw 'PLAYBACK_ADMISSION_GREEN_TREE_MISMATCH'
+            }
+          }
+          Write-Host "LOCAL_EDITORIAL_PLAYBACK_ADMISSION_CANDIDATE_PIN=PASS; RED_SOURCE=$base; BUILD=$head; CORE_CONTRACT_UNCHANGED=TRUE"
+      - name: Set up exact .NET SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: windows/desktop/global.json
+      - name: Compile native smoke harness with warnings as errors
+        shell: pwsh
+        run: |
+          dotnet build windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --nologo -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'PLAYBACK_ADMISSION_GREEN_HARNESS_BUILD_FAILED' }
+      - name: Confirm exact structural admissions and old local editorial regressions
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          foreach ($case in @(
+            @{ flag = '--local-editorial-playback-admission-only'; marker = 'LOCAL_EDITORIAL_PLAYBACK_ADMISSION_SYNTHETIC=PASS; DECODING=UNVERIFIED' },
+            @{ flag = '--local-editorial-review-only'; marker = 'LOCAL_EDITORIAL_REVIEW_SYNTHETIC_CONTRACT=PASS; FORMAL_RELEASE=NO' },
+            @{ flag = '--local-editorial-startup-classification-only'; marker = 'LOCAL_EDITORIAL_STARTUP_CLASSIFICATION=PASS; ACTUAL_ENTRY_NOT_RUN' }
+          )) {
+            $lines = @(dotnet run --project windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --no-build -- $case.flag 2>&1 | ForEach-Object { $_.ToString() })
+            $code = $LASTEXITCODE
+            $lines | Write-Host
+            if ($code -ne 0 -or @($lines | Where-Object { $_ -ceq $case.marker }).Count -ne 1) {
+              throw "PLAYBACK_ADMISSION_GREEN_CASE_FAILED; CASE=$($case.flag); EXIT=$code"
+            }
+          }
+          Write-Host 'LOCAL_EDITORIAL_PLAYBACK_ADMISSION_GREEN_CONFIRMED; DECODING=UNVERIFIED; ACTUAL_ENTRY_NOT_RUN; FORMAL_RELEASE=NO'
           exit 0
