@@ -57,6 +57,28 @@ jobs:
           # Use the exact source HEAD, not the temporary pull-request merge commit.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
+
+      - name: Pin exact reviewed R4 desktop and unchanged Core on manual candidate only
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r4-ui-preview-candidate-20261224'
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
+              $env:GITHUB_REPOSITORY -cne 'jerryjwres-hue/picotoopet-v2.0' -or
+              $env:GITHUB_REF -cne 'refs/heads/validation/r4-ui-preview-candidate-20261224' -or
+              $env:GITHUB_REF_NAME -cne 'validation/r4-ui-preview-candidate-20261224' -or
+              $env:PICOTOO_SOURCE_REF -cne 'validation/r4-ui-preview-candidate-20261224' -or
+              $env:GITHUB_WORKFLOW_REF -cne 'jerryjwres-hue/picotoopet-v2.0/.github/workflows/windows-ui-preview-release.yml@refs/heads/validation/r4-ui-preview-candidate-20261224' -or
+              -not [string]::IsNullOrEmpty($env:GITHUB_HEAD_REF) -or
+              $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows') { throw 'R4_CANDIDATE_EXACT_HOSTED_REF_REQUIRED' }
+          $head = (git rev-parse HEAD).Trim()
+          if ($head -cne $env:GITHUB_SHA -or $head -cne $env:GITHUB_WORKFLOW_SHA -or $head -cne $env:PICOTOO_SOURCE_HEAD_SHA -or
+              (git rev-parse 'HEAD:windows/desktop/src').Trim() -cne '841c21a6ce6b52f66c5abdc7c722e4cdf3590104' -or
+              (git rev-parse 'HEAD:windows/desktop').Trim() -cne '8537c355d18af8ac34942359949393ceeae26ae9' -or
+              (git rev-parse 'HEAD:src').Trim() -cne '7f43e929dad43db2842694ae9547d8bd3e96b95c' -or
+              (git rev-parse 'HEAD:contracts').Trim() -cne 'b13814015a3367d4c5aa30b7917aeeac275a9dfe') { throw 'R4_CANDIDATE_SOURCE_TREE_MISMATCH' }
+          Write-Host "R4_CANDIDATE_REVIEWED_TREE_PIN=PASS; SOURCE=$head; PRODUCT_TREE=841c21a6ce6b52f66c5abdc7c722e4cdf3590104"
+
       # Publish the run id immediately so this source commit is traceable while
       # the installer lifecycle is still running; the final step overwrites it.
       - name: Publish Preview run start provenance
@@ -105,8 +127,24 @@ jobs:
         with:
           global-json-file: windows/desktop/global.json
 
+
+      - name: R4 native repair receipt regression at the frozen desktop tree
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r4-ui-preview-candidate-20261224'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $lines = @(dotnet run `
+            --project windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj `
+            --configuration Release `
+            -- --local-editorial-review-only 2>&1 | ForEach-Object { $_.ToString() })
+          $code = $LASTEXITCODE
+          $lines | Write-Host
+          if ($code -ne 0 -or @($lines | Where-Object { $_ -ceq 'LOCAL_EDITORIAL_REVIEW_SYNTHETIC_CONTRACT=PASS; FORMAL_RELEASE=NO' }).Count -ne 1) { throw 'R4_NATIVE_RECEIPT_GATE_FAILED' }
+          Write-Host 'R4_NATIVE_RECEIPT_GATE=PASS; LOCAL_PRIVATE_REVIEW_ONLY'
+          exit 0
+
       - name: P0 candidate offline WebSocket readiness regression
-        if: (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369')
+        if: (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r4-ui-preview-candidate-20261224')
         shell: pwsh
         run: |
           Push-Location 'windows/desktop'
@@ -124,7 +162,7 @@ jobs:
 
       # Only the strict three-shot candidate needs admission before any published WPF process.
       - name: P0 strict preview prelaunch HOLD and 28 independent no-GPU cases
-        if: github.ref_name == 'fix/keyframe-research-runtime-contention-20261204' || github.head_ref == 'fix/keyframe-research-runtime-contention-20261204' || github.ref_name == 'integration/p0-three-shot-gate-creative-candidate-v1' || github.ref_name == 'fix/p0-91-diagnostics-null-owner-crash-20261022' || ((github.ref_name == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle') || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028')) || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369')
+        if: github.ref_name == 'fix/keyframe-research-runtime-contention-20261204' || github.head_ref == 'fix/keyframe-research-runtime-contention-20261204' || github.ref_name == 'integration/p0-three-shot-gate-creative-candidate-v1' || github.ref_name == 'fix/p0-91-diagnostics-null-owner-crash-20261022' || ((github.ref_name == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle') || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028')) || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r4-ui-preview-candidate-20261224')
         shell: pwsh
         run: |
           $gate = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'PicotooPetV2\MediaWorker\v1\three-shot-acceptance.json'
@@ -193,7 +231,7 @@ jobs:
           if ($alive.Count -ne 0) { throw 'P0_RELEASE_SMOKE_PROCESS_LEFT_RUNNING' }
           Write-Host 'P0_RELEASE_BUILDER_UI_SMOKE=PASS; PROVENANCE=PASS; PROCESS_EXIT=PASS'
       - name: Verify P0 preview ZIP contains mandatory HOLD-first operator bootstrap
-        if: github.ref_name == 'fix/keyframe-research-runtime-contention-20261204' || github.head_ref == 'fix/keyframe-research-runtime-contention-20261204' || github.ref_name == 'integration/p0-three-shot-gate-creative-candidate-v1' || github.ref_name == 'fix/p0-91-diagnostics-null-owner-crash-20261022' || ((github.ref_name == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle') || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028')) || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369')
+        if: github.ref_name == 'fix/keyframe-research-runtime-contention-20261204' || github.head_ref == 'fix/keyframe-research-runtime-contention-20261204' || github.ref_name == 'integration/p0-three-shot-gate-creative-candidate-v1' || github.ref_name == 'fix/p0-91-diagnostics-null-owner-crash-20261022' || ((github.ref_name == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle') || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028')) || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r4-ui-preview-candidate-20261224')
         shell: pwsh
         run: |
           $zips = @(Get-ChildItem 'windows/desktop/artifacts/release' -Filter 'PicotooPet-Phase2-Windows-Prebuilt-*.zip' -File)
@@ -233,7 +271,7 @@ jobs:
             -ReleaseRoot windows/desktop/artifacts/release
 
       - name: P0 exact installed package unattended exit (disposable runner only)
-        if: github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369'
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369' || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r4-ui-preview-candidate-20261224')
         timeout-minutes: 8
         shell: pwsh
         run: |
@@ -243,7 +281,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: P0 launch actual published GUI and unique same-EXE Worker under HOLD
-        if: github.ref_name == 'fix/keyframe-research-runtime-contention-20261204' || github.head_ref == 'fix/keyframe-research-runtime-contention-20261204' || github.ref_name == 'integration/p0-three-shot-gate-creative-candidate-v1' || github.ref_name == 'fix/p0-91-diagnostics-null-owner-crash-20261022' || ((github.ref_name == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle') || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028')) || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369')
+        if: github.ref_name == 'fix/keyframe-research-runtime-contention-20261204' || github.head_ref == 'fix/keyframe-research-runtime-contention-20261204' || github.ref_name == 'integration/p0-three-shot-gate-creative-candidate-v1' || github.ref_name == 'fix/p0-91-diagnostics-null-owner-crash-20261022' || ((github.ref_name == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle') || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028')) || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r4-ui-preview-candidate-20261224')
         shell: pwsh
         run: |
           if ($env:GITHUB_ACTIONS -ne 'true') { throw 'P0_CI_ONLY' }
@@ -293,7 +331,7 @@ jobs:
             [System.Text.UTF8Encoding]::new($false))
 
       - name: P0 preview package source and published EXE hash evidence
-        if: github.ref_name == 'fix/keyframe-research-runtime-contention-20261204' || github.head_ref == 'fix/keyframe-research-runtime-contention-20261204' || github.ref_name == 'integration/p0-three-shot-gate-creative-candidate-v1' || github.ref_name == 'fix/p0-91-diagnostics-null-owner-crash-20261022' || ((github.ref_name == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle') || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028')) || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369')
+        if: github.ref_name == 'fix/keyframe-research-runtime-contention-20261204' || github.head_ref == 'fix/keyframe-research-runtime-contention-20261204' || github.ref_name == 'integration/p0-three-shot-gate-creative-candidate-v1' || github.ref_name == 'fix/p0-91-diagnostics-null-owner-crash-20261022' || ((github.ref_name == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle') || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028')) || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r4-ui-preview-candidate-20261224')
         shell: pwsh
         run: |
           $root = 'windows/desktop/artifacts/release'

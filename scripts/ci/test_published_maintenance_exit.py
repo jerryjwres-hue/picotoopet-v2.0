@@ -10,10 +10,12 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 MODE = "--maintenance-exit"
@@ -24,6 +26,9 @@ POLICY_ALLOW = b"PICOTOOPET_MAINTENANCE_EXIT_V1=ENABLED"
 POLICY_DENY = b"PICOTOOPET_MAINTENANCE_EXIT_V1=DISABLED"
 REPO = "jerryjwres-hue/picotoopet-v2.0"
 BRANCH = "fix/p0-delivery-replay-verify-readiness-20261217"
+CANDIDATE_BRANCH = "validation/r4-ui-preview-candidate-20261224"
+CANDIDATE_REF = "refs/heads/" + CANDIDATE_BRANCH
+CANDIDATE_WORKFLOW_REF = REPO + "/.github/workflows/windows-ui-preview-release.yml@" + CANDIDATE_REF
 
 
 def require(ok: bool, reason: str) -> None:
@@ -86,24 +91,70 @@ def processes() -> list[dict]:
     return result
 
 
-def hosted() -> None:
+def require_hosted_context(platform: str, env: Mapping[str, str]) -> None:
+    # Existing PR #371 admission remains exact; the new candidate is a distinct
+    # real manual run, never a fabricated PR event. Neither permits a local run.
+    old_pr = (
+        env.get("GITHUB_HEAD_REF") == BRANCH
+        and env.get("GITHUB_EVENT_NAME") == "pull_request"
+    )
+    new_dispatch = (
+        env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+        and not env.get("GITHUB_HEAD_REF")
+        and env.get("GITHUB_REF") == CANDIDATE_REF
+        and env.get("GITHUB_REF_NAME") == CANDIDATE_BRANCH
+        and env.get("GITHUB_WORKFLOW_REF") == CANDIDATE_WORKFLOW_REF
+        and env.get("PICOTOO_SOURCE_REF") == CANDIDATE_BRANCH
+    )
     require(
-        sys.platform == "win32"
-        and os.environ.get("GITHUB_ACTIONS") == "true"
-        and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-        and os.environ.get("RUNNER_OS") == "Windows"
-        and os.environ.get("GITHUB_REPOSITORY") == REPO
-        and os.environ.get("GITHUB_HEAD_REF") == BRANCH
-        and os.environ.get("GITHUB_EVENT_NAME") == "pull_request",
+        platform == "win32"
+        and env.get("GITHUB_ACTIONS") == "true"
+        and env.get("RUNNER_ENVIRONMENT") == "github-hosted"
+        and env.get("RUNNER_OS") == "Windows"
+        and env.get("GITHUB_REPOSITORY") == REPO
+        and (old_pr or new_dispatch),
         "DISPOSABLE_ACTIONS_ONLY",
     )
-    event = read_json(Path(os.environ["GITHUB_EVENT_PATH"]))
+
+
+def require_hosted_event(
+    env: Mapping[str, str], event: dict, checked_out_head: str | None
+) -> None:
+    if env.get("GITHUB_EVENT_NAME") == "pull_request":
+        # Preserve the original exact PR event criteria unchanged.
+        require(
+            event.get("number") == 371
+            and event["pull_request"]["head"]["repo"]["full_name"] == REPO
+            and event["pull_request"]["head"]["sha"] == env["PICOTOO_SOURCE_HEAD_SHA"],
+            "ISOLATED_CANDIDATE_ONLY",
+        )
+        return
+    sha = env.get("GITHUB_SHA", "")
+    repository = event.get("repository")
     require(
-        event.get("number") == 371
-        and event["pull_request"]["head"]["repo"]["full_name"] == REPO
-        and event["pull_request"]["head"]["sha"] == os.environ["PICOTOO_SOURCE_HEAD_SHA"],
+        env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+        and isinstance(repository, dict)
+        and repository.get("full_name") == REPO
+        and event.get("ref") in (CANDIDATE_BRANCH, CANDIDATE_REF)
+        and "pull_request" not in event
+        and re.fullmatch(r"[0-9a-f]{40}", sha) is not None
+        and env.get("PICOTOO_SOURCE_HEAD_SHA") == sha
+        and env.get("GITHUB_WORKFLOW_SHA") == sha
+        and checked_out_head == sha,
         "ISOLATED_CANDIDATE_ONLY",
     )
+
+
+def hosted() -> None:
+    require_hosted_context(sys.platform, os.environ)
+    event = read_json(Path(os.environ["GITHUB_EVENT_PATH"]))
+    actual_head = None
+    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+        # Probe the actual disposable checkout rather than trusting a caller-supplied SHA.
+        actual_head = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], text=True, encoding="ascii", timeout=10
+        ).strip()
+    require_hosted_event(os.environ, event, actual_head)
 
 
 def fixture_draft(pid: int, *, add: bool) -> None:
