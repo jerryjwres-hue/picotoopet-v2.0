@@ -164,8 +164,9 @@ jobs:
           exit 0
 
 
-      # Test-only native baseline: success requires the exact unsupported-family failure.
-      - name: Native repair receipt exact RED (hosted only)
+      # Exact repaired native profile plus all prior local review tests; hosted validation only.
+      - name: Native repair receipt exact GREEN (hosted only)
+        id: repair_green
         if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/validation/local-editorial-repair-r4-20261224' && inputs.runner_target == 'windows-2025'
         shell: pwsh
         run: |
@@ -178,11 +179,9 @@ jobs:
             --local-editorial-review-only 2>&1 | ForEach-Object { $_.ToString() })
           $code = $LASTEXITCODE
           $lines | Write-Host
-          $top = @($lines | Where-Object { $_ -match "PHASE2_CORE_SMOKE=FAIL \| System\.InvalidOperationException: LOCAL_EDITORIAL_REPAIR_READER_RED: native receipt family unsupported" })
-          $cause = @($lines | Where-Object { $_ -match "System\.IO\.InvalidDataException: LOCAL_EDITORIAL_ASSEMBLY_RECEIPT_REQUIRED" })
-          if ($code -ne 1 -or $top.Count -ne 1 -or $cause.Count -lt 1) { throw "Exact repair baseline RED failed: exit=$code" }
-          Write-Host "LOCAL_EDITORIAL_REPAIR_BASELINE_RED_CONFIRMED; EXIT=1; FORMAL_RELEASE=NO"
-          $global:LASTEXITCODE = 0
+          $exact = @($lines | Where-Object { $_ -ceq "LOCAL_EDITORIAL_REVIEW_SYNTHETIC_CONTRACT=PASS; FORMAL_RELEASE=NO" })
+          if ($code -ne 0 -or $exact.Count -ne 1) { throw "Exact repair GREEN failed: exit=$code" }
+          Write-Host "LOCAL_EDITORIAL_REPAIR_GREEN_CONFIRMED; EXIT=0; FORMAL_RELEASE=NO"
           exit 0
 
       - name: Verify native diagnostics EXE never transmits Bearer over plaintext LAN
@@ -242,24 +241,19 @@ jobs:
 
       # Non-release, branch-only engineering evaluation. Publish no production launcher or install files.
       - name: Build and verify restricted prebuilt local editorial evaluation
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/validation/local-editorial-review-r3-20261224' && inputs.runner_target == 'windows-2025'
+        if: success() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/validation/local-editorial-repair-r4-20261224' && inputs.runner_target == 'windows-2025' && steps.repair_green.outcome == 'success'
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
-          $verifiedSource = '64850b91a10e04cfb269637477da49bd8431e8dc'
+          $verifiedSource = '6198e2bd9416a56cdbec997eee397cdfd2a1a9ad'
           $buildCommit = (git rev-parse HEAD).Trim()
           if ($buildCommit -cne $env:GITHUB_SHA) { throw 'EVALUATION_BUILD_HEAD_MISMATCH' }
-          $allowedChanges = @(
-            '.github/workflows/windows-control-center-ci.yml',
-            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj',
-            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/LocalEditorialReviewSmokeTests.cs',
-            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/LocalEditorialEvaluationEntry.cs'
-          )
+          $allowedChanges = @('.github/workflows/windows-control-center-ci.yml')
           $changes = @(git diff --name-only "$verifiedSource..HEAD")
           if ($LASTEXITCODE -ne 0 -or @(Compare-Object $allowedChanges $changes).Count -ne 0) { throw 'EVALUATION_PRODUCT_SOURCE_CHANGED' }
           $sourceTree = (git rev-parse ($verifiedSource + ':windows/desktop/src')).Trim()
           $actualTree = (git rev-parse 'HEAD:windows/desktop/src').Trim()
-          if ($sourceTree -cne $actualTree) { throw 'EVALUATION_PRODUCT_TREE_MISMATCH' }
+          if ($sourceTree -cne '841c21a6ce6b52f66c5abdc7c722e4cdf3590104' -or $sourceTree -cne $actualTree) { throw 'EVALUATION_PRODUCT_TREE_MISMATCH' }
           Write-Host "EVALUATION_FROZEN_PRODUCT_SOURCE=PASS; SOURCE=$verifiedSource; PRODUCT_TREE=$sourceTree; BUILD=$buildCommit"
 
           $root = Join-Path $env:RUNNER_TEMP 'local-editorial-evaluation'
@@ -372,7 +366,7 @@ jobs:
           exit 0
 
       - name: Upload unsigned local editorial engineering evaluation
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/validation/local-editorial-review-r3-20261224' && inputs.runner_target == 'windows-2025'
+        if: success() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/validation/local-editorial-repair-r4-20261224' && inputs.runner_target == 'windows-2025' && steps.repair_green.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: PicotooPet-Local-Editorial-Engineering-Evaluation
