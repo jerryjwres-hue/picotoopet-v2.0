@@ -86,6 +86,63 @@ jobs:
         with:
           fetch-depth: 2
 
+      # R6 *test-only* operating-system feasibility check. No packaging, installation,
+      # private assets, credentials, Core, renderer Worker, GPU, network service, or audio.
+      - name: R6 fixed Microsoft Media Foundation MP4 and H264 feasibility
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/local-editorial-playback-r6-proof-20261224' && inputs.runner_target == 'windows-2025'
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          if ($env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
+              $env:GITHUB_REPOSITORY -cne 'jerryjwres-hue/picotoopet-v2.0' -or
+              $env:GITHUB_REF -cne 'refs/heads/validation/local-editorial-playback-r6-proof-20261224' -or
+              $env:GITHUB_WORKFLOW_REF -cne 'jerryjwres-hue/picotoopet-v2.0/.github/workflows/windows-control-center-ci.yml@refs/heads/validation/local-editorial-playback-r6-proof-20261224' -or
+              $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or (git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or
+              $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or
+              (git rev-parse 'HEAD:windows/desktop/src').Trim() -cne '66cc21772dd0a5f51bdb4e1e2d3e5c53b3d2a8a7' -or
+              (git rev-parse 'HEAD:src').Trim() -cne '7f43e929dad43db2842694ae9547d8bd3e96b95c') {
+            throw 'R6_PROOF_EXACT_HOSTED_BASE_ONLY'
+          }
+          $fixtureRoot = (Resolve-Path 'windows/desktop/tests/fixtures/local-editorial-playback').Path
+          $fixture = Join-Path $fixtureRoot 'r6-synthetic-silent-h264.mp4'
+          if ((Get-Item -LiteralPath $fixture).Length -ne 12996 -or
+              (Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash -cne '2707C00D4C477AAC3D8A3F8A9D9C165292F564B33124F97FCD6878ECE3312DE2') {
+            throw 'R6_FIXED_SYNTHETIC_SILENT_FIXTURE_MISMATCH'
+          }
+          foreach ($module in @('mfmp4srcsnk.dll','msmpeg2vdec.dll','mfplat.dll','mfreadwrite.dll','mf.dll')) {
+            $path = Join-Path $env:SystemRoot ('System32' + $module)
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "R6_FIXED_MF_COMPONENT_UNAVAILABLE: $module" }
+            $sig = Get-AuthenticodeSignature -LiteralPath $path
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(,|$)') {
+              throw "R6_FIXED_MF_COMPONENT_NOT_MICROSOFT_VERIFIED: $module"
+            }
+          }
+          Write-Host 'R6_FIXED_SYSTEM_MEDIA_DLLS_VERIFIED=PASS'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($vs)) { throw 'R6_EXISTING_HOSTED_VC_TOOLCHAIN_UNAVAILABLE' }
+          $dev = Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1'
+          & $dev -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $cl = (Get-Command cl.exe -ErrorAction Stop).Source
+          if (-not $cl.StartsWith($vs + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'R6_WRONG_HOSTED_COMPILER' }
+          $out = Join-Path $env:RUNNER_TEMP 'r6-fixed-mf-feasibility'
+          New-Item -ItemType Directory -Path $out -ErrorAction Stop | Out-Null
+          $exe = Join-Path $out 'fixed_mf_byte_stream_probe.exe'
+          $obj = Join-Path $out 'fixed_mf_byte_stream_probe.obj'
+          $cpp = Join-Path $fixtureRoot 'fixed_mf_byte_stream_probe.cpp'
+          & $cl /nologo /std:c++17 /EHsc /W4 /WX /DUNICODE /D_UNICODE "/Fe:$exe" "/Fo:$obj" $cpp /link mfplat.lib mfreadwrite.lib mf.lib mfuuid.lib ole32.lib uuid.lib
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'R6_TEST_ONLY_NATIVE_PROBE_BUILD_FAILED' }
+          $PSNativeCommandUseErrorActionPreference = $false
+          $lines = @(& $exe $fixture 2>&1 | ForEach-Object { $_.ToString() })
+          $code = $LASTEXITCODE
+          $lines | Write-Host
+          if ($code -ne 0 -or @($lines | Where-Object { $_ -ceq 'R6_FIXED_MICROSOFT_H264_REAL_DECODE=PASS; NV12_FRAMES=2; TIMESTAMPS_INCREASING=PASS; FIXED_HANDLER_NULL_URL=TRUE; MF_LITE=TRUE; DISPLAY=UNVERIFIED; AUDIO=UNVERIFIED' }).Count -ne 1) {
+            throw 'R6_FIXED_NATIVE_MEDIA_FEASIBILITY_NOT_PROVEN'
+          }
+          Write-Host 'R6_TEST_ONLY_FIXED_NATIVE_DECODE_PROOF=PASS; NO_PRODUCT_BUILD; NO_AUDIO_OR_DISPLAY_CLAIM'
+          exit 0
+
       - name: Set up Python 3.12
         uses: actions/setup-python@v6
         with:
