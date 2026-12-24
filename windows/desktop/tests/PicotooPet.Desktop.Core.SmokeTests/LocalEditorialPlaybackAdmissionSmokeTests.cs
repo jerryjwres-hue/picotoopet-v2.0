@@ -38,14 +38,15 @@ internal static class LocalEditorialPlaybackAdmissionSmokeTests
         return bytes;
     }
     private static byte[] Descriptor(byte tag, byte[] bytes) =>
-        Cat([tag, checked((byte)bytes.Length)], bytes);
+        Cat([tag, 0x80, 0x80, 0x80, checked((byte)bytes.Length)], bytes);
     private static byte[] AvcEntry()
     {
         var header = Fixed(78, (4, 1), (24, 320u << 16 | 640u), (28, 0x00480000),
             (32, 0x00480000), (40, 0x00010000), (74, 0x0018ffff));
         // Shape-valid test-only SPS/PPS bytes; no encoded visual content.
-        var config = Convert.FromHexString("0142001EFFE100046742001E0100026801");
-        return Box("avc1", header, Box("avcC", config), Box("pasp", N(1), N(1)));
+        var config = Convert.FromHexString("01640028FFE10004676400280100026801FDF8F800");
+        return Box("avc1", header, Box("avcC", config), Box("pasp", N(1), N(1)),
+            Box("colr", Four("nclx"), [0, 1, 0, 13, 0, 1, 0]), Box("btrt", new byte[12]));
     }
 
     private static byte[] AacEntry()
@@ -53,9 +54,9 @@ internal static class LocalEditorialPlaybackAdmissionSmokeTests
         var header = Fixed(28, (4, 1), (16, 0x00010010), (24, 48000u << 16));
         // Decoder config and AudioSpecificConfig: AAC-LC 48kHz mono, NOT audio samples.
         var decoder = Descriptor(4, Cat([0x40, 0x15, 0, 0, 0], N(128000), N(128000),
-            Descriptor(5, [0x11, 0x88])));
+            Descriptor(5, [0x11, 0x88, 0x56, 0xe5, 0x00])));
         var es = Descriptor(3, Cat([0, 2, 0], decoder, Descriptor(6, [2])));
-        return Box("mp4a", header, Full("esds", 0, es));
+        return Box("mp4a", header, Full("esds", 0, es), Box("btrt", new byte[12]));
     }
 
     private static byte[] Track(bool audio, uint offset)
@@ -64,12 +65,15 @@ internal static class LocalEditorialPlaybackAdmissionSmokeTests
         uint timescale = audio ? 48000u : 24u;
         uint delta = audio ? 1024u : 12u;
         var tkhd = Box("tkhd", Fixed(84, (0, 3), (12, audio ? 2u : 1u), (20, 1000),
+            (36, audio ? 0x01000000u : 0u), (40, 0x00010000), (56, 0x00010000), (72, 0x40000000),
             (76, audio ? 0u : 320u << 16), (80, audio ? 0u : 640u << 16)));
         var elst = Box("edts", Full("elst", 0, N(1), N(1000), N(0), N(0x00010000)));
-        var mdhd = Box("mdhd", Fixed(24, (12, timescale), (16, samples * delta)));
+        var mdhd = Box("mdhd", Fixed(24, (12, timescale), (16, audio ? 48000u : samples * delta)));
         var hdlr = Full("hdlr", 0, N(0), Four(audio ? "soun" : "vide"), new byte[12], [0]);
         var stsd = Full("stsd", 0, N(1), audio ? AacEntry() : AvcEntry());
-        var stts = Full("stts", 0, N(1), N(samples), N(delta));
+        var stts = audio
+            ? Full("stts", 0, N(2), N(samples - 1), N(delta), N(1), N(896))
+            : Full("stts", 0, N(1), N(samples), N(delta));
         var stsc = Full("stsc", 0, N(1), N(1), N(samples), N(1));
         var stsz = Full("stsz", 0, N(4), N(samples));
         var stco = Full("stco", 0, N(1), N(offset));
@@ -87,7 +91,8 @@ internal static class LocalEditorialPlaybackAdmissionSmokeTests
     private static byte[] Fixture()
     {
         var ftyp = Box("ftyp", Four("isom"), N(0x200), Four("isom"), Four("iso2"), Four("avc1"), Four("mp41"));
-        var mvhd = Box("mvhd", Fixed(100, (12, 1000), (16, 1000), (20, 0x00010000), (96, 3)));
+        var mvhd = Box("mvhd", Fixed(100, (12, 1000), (16, 1000), (20, 0x00010000), (24, 0x01000000),
+            (36, 0x00010000), (52, 0x00010000), (68, 0x40000000), (96, 3)));
         var meta = Box("udta", Full("meta", 0,
             Full("hdlr", 0, N(0), Four("mdir"), Four("appl"), new byte[8], [0]),
             Box("ilst", Box("©too", Box("data", N(1), N(0), Four("Lavf"))))));
@@ -150,7 +155,19 @@ internal static class LocalEditorialPlaybackAdmissionSmokeTests
         SmokeAssert.Equal(48000, (int)Get(facts, "AudioSampleRate"), "AAC-LC rate");
         SmokeAssert.Equal(1, (int)Get(facts, "AudioChannels"), "AAC-LC channels");
 
+        var shifted = Mutation(Mutation(Mutation(data, "ctts", 16, 12), "ctts", 24, 12), "elst", 16, 12);
+        SmokeAssert.Equal(2, (int)Get(Inspect(shifted), "VideoFrames"), "Nonzero composition offsets trimmed by explicit edit");
+        var overlap = (byte[])data.Clone();
+        int firstOffset = Find(data, "stco");
+        int audioOffset = Find(data, "stco", firstOffset + 4);
+        BinaryPrimitives.WriteUInt32BigEndian(overlap.AsSpan(audioOffset + 12, 4),
+            BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(firstOffset + 12, 4)));
         foreach (var (name, bytes) in new (string, byte[])[] {
+            ("overlapping chunk ranges", overlap),
+            ("unsupported track transform", Mutation(data, "tkhd", 44, 0)),
+            ("AAC header disagrees with ASC", Mutation(data, "mp4a", 28, 44100u << 16)),
+            ("unknown codec metadata", Mutation(data, "colr", 0, 0x73696e66)),
+            ("unexpected nested data", Mutation(data, "data", 0, 0x70737368)),
             ("external data reference", Mutation(data, "url ", 4, 0)),
             ("unrecognized data entry", Mutation(data, "url ", 0, 0x75726e20)),
             ("foreign ref index", Mutation(data, "avc1", 8, 2)),
