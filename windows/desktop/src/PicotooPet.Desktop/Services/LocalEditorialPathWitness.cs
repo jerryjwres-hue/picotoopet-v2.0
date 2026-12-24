@@ -74,7 +74,11 @@ internal sealed record LocalEditorialIdentity(string FinalPath, uint Volume, uin
     internal static SafeFileHandle OpenDirectory(string path)
     {
         var full = Path.GetFullPath(path);
-        var h = CreateFileW(@"\\?\" + full, 0x80u, 3u, IntPtr.Zero, 3,
+        // A metadata-only directory open did not block the hosted synthetic rename.
+        // Request genuine read access to participate in sharing checks, without enumerating entries.
+        // FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES; FILE_SHARE_READ | FILE_SHARE_WRITE, never DELETE.
+        const uint directoryRead = 0x1u | 0x80u;
+        var h = CreateFileW(@"\\?\" + full, directoryRead, 3u, IntPtr.Zero, 3,
             0x00200000u | 0x02000000u, IntPtr.Zero);
         if (h.IsInvalid)
         {
