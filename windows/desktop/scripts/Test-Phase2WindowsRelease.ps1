@@ -438,21 +438,28 @@ function Test-R7NativeFixture {
     param($DataRoot, $DesktopDirectory, $EvidenceRoot, $Name, $VersionA, $VersionB, $Manifest, $Verify, $Rollback)
     if ($env:GITHUB_REF -cne 'refs/heads/validation/r7-offline-editorial-player-20261224') { return }
     & (Join-Path $PSScriptRoot '..\..\..\scripts\ci\Assert-R7HostedCheckout.ps1')
-    # Only these two disposable subdirectories created by this test, never the installed user's data.
-    $base = [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\') + '\'
-    $resolved = (Resolve-Path -LiteralPath $DataRoot).Path
-    if (!$resolved.StartsWith($base,[StringComparison]::OrdinalIgnoreCase) -or
-        $resolved.Substring($base.Length) -cnotmatch '^picotoo-release-test-[0-9a-f]{32}\\fixtures\\(normal|redirected-OneDrive)\\data$' -or
-        $Name -cnotin @('normal','redirected-OneDrive') -or $VersionA -cne "fixture-$Name-a" -or $VersionB -cne "fixture-$Name-b") {
-        throw 'R7_DISPOSABLE_LIFECYCLE_FIXTURE_ONLY'
+    # The script minted exactly one GUID root for this run. Do not compare a DOS 8.3 alias with a provider spelling.
+    if ($Name -cnotin @('normal','redirected-OneDrive') -or $VersionA -cne "fixture-$Name-a" -or $VersionB -cne "fixture-$Name-b") {
+        throw 'R7_DISPOSABLE_FIXTURE_NAME_OR_VERSIONS_INVALID'
     }
+    if (-not ('R7FixtureWitness' -as [type])) {
+        Add-Type -Path (Join-Path $PSScriptRoot '..\..\..\scripts\ci\R7FixtureWitness.cs') -ErrorAction Stop
+    }
+    # Non-writing negative control: an existing real directory in the very same fixture is not the admitted data root.
+    $wrong=$null; $wrongRejected=$false
+    try { $wrong=[R7FixtureWitness]::Open($env:TEMP,$script:tempRoot,$DesktopDirectory,$Name,$VersionA) }
+    catch { if ($_.Exception.GetBaseException().Message -cne 'R7_FIXTURE_CANONICAL_ROOT_MISMATCH: data') { throw }; $wrongRejected=$true }
+    finally { if ($null -ne $wrong) { $wrong.Dispose() } }
+    if (!$wrongRejected) { throw 'R7_DISPOSABLE_SIBLING_WAS_NOT_REFUSED' }
     $leaf='media-native/PicotooPet.LocalEditorialMedia.v1.dll'
     $entry=@($Manifest.files | Where-Object path -ceq $leaf)
     if($entry.Count -ne 1 -or [long]$entry[0].size_bytes -le 0 -or [long]$entry[0].size_bytes -gt 8MB) {
         throw 'R7_NATIVE_FIXTURE_MANIFEST_ABSENT'
     }
     foreach($v in @($VersionB,$VersionA)) {
-        $p=Join-Path $DataRoot ("versions\"+$v+"\"+$leaf)
+        $held=[R7FixtureWitness]::Open($env:TEMP,$script:tempRoot,$DataRoot,$Name,$v)
+        try {
+        $p=$held.LeafPath
         $orig=[IO.File]::ReadAllBytes($p)
         if ($orig.Length -ne [long]$entry[0].size_bytes -or (Get-FileHash -LiteralPath $p).Hash -ne $entry[0].sha256) {
             throw 'R7_INSTALLED_NATIVE_NOT_IDENTICAL'
@@ -476,6 +483,7 @@ function Test-R7NativeFixture {
             [IO.File]::WriteAllBytes($p,$orig)
             if ((Get-FileHash -LiteralPath $p).Hash -ne $entry[0].sha256) { throw 'R7_DISPOSABLE_LEAF_RESTORE_FAILED' }
         }
+        } finally { $held.Dispose() }
     }
     Write-Host "R7_ACTUAL_INSTALL_VERIFY_ROLLBACK_NATIVE_TAMPER_REJECTED=PASS; FIXTURE=$Name"
 }
