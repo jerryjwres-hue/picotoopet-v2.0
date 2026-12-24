@@ -83,11 +83,35 @@ internal static class LocalEditorialReviewSmokeTests
             "Exact production Application source copied at native build");
         var children = source.Element(wpf + "Application.Resources")
             ?? throw new InvalidDataException("Production resources missing");
+        var qualified = source.Attributes().Where(a => a.IsNamespaceDeclaration
+            && a.Value.StartsWith("clr-namespace:PicotooPet.Desktop", StringComparison.Ordinal)
+            && !a.Value.Contains(";assembly=", StringComparison.Ordinal))
+            .ToDictionary(a => a.Value, a => a.Value + ";assembly=" + desktop.GetName().Name, StringComparer.Ordinal);
         var names = source.Attributes().Where(a => a.IsNamespaceDeclaration).Select(a =>
-            new XAttribute(a.Name, a.Value.StartsWith("clr-namespace:PicotooPet.Desktop", StringComparison.Ordinal)
-                && !a.Value.Contains(";assembly=", StringComparison.Ordinal)
-                ? a.Value + ";assembly=" + desktop.GetName().Name : a.Value));
+            new XAttribute(a.Name, qualified.GetValueOrDefault(a.Value, a.Value)));
         var dictionary = new XElement(wpf + "ResourceDictionary", names, children.Elements());
+        // LINQ to XML preserves each expanded XName, not just textual prefixes. If only the xmlns
+        // declarations are changed, serialization silently reintroduces the old unqualified CLR
+        // namespace for deferred template children. Rebase those actual names without changing
+        // the checked-in template structure, values, binding expressions or any other namespaces.
+        foreach (var element in dictionary.Descendants())
+        {
+            if (qualified.TryGetValue(element.Name.NamespaceName, out var ns))
+                element.Name = XName.Get(element.Name.LocalName, ns);
+            foreach (var attribute in element.Attributes().ToArray())
+            {
+                if (attribute.IsNamespaceDeclaration && qualified.TryGetValue(attribute.Value, out var declaration))
+                    attribute.Value = declaration;
+                else if (qualified.TryGetValue(attribute.Name.NamespaceName, out var attributeNamespace))
+                {
+                    var replacement = new XAttribute(XName.Get(attribute.Name.LocalName, attributeNamespace), attribute.Value);
+                    attribute.Remove();
+                    element.Add(replacement);
+                }
+            }
+        }
+        SmokeAssert.True(dictionary.Descendants().All(e => !qualified.ContainsKey(e.Name.NamespaceName)),
+            "All actual native template element names are assembly-qualified for the inert smoke assembly");
         return (ResourceDictionary)XamlReader.Parse(dictionary.ToString(SaveOptions.DisableFormatting));
     }
 
