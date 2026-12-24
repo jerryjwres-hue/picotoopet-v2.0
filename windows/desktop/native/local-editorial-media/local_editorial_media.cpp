@@ -348,10 +348,13 @@ void copyVideo(IMFSample* sample,const R7Facts& f,const VideoLayout& layout,Deco
 }
 void copyPcm(IMFSample* sample,const R7Facts& f,PcmPacket& packet){
     DWORD length{};hr(sample->GetTotalLength(&length));const auto align=f.channels*2;
+    // Preserve the real whole-frame count even when the strict packet bound
+    // rejects it. A non-integral packet has no valid frame count.
+    packet.count=align&&length%align==0?length/align:0;
     need(length>0&&length%align==0&&length/align<=8192&&validPcmQueue(f.rate,length/align));
     packet.count=length/align;
     LONGLONG duration{};
-    if(SUCCEEDED(sample->GetSampleDuration(&duration))){need(duration>=0&&duration<=2*kTicks,kTimeline);packet.declaredDuration=duration;}
+    if(SUCCEEDED(sample->GetSampleDuration(&duration))){packet.declaredDuration=duration;need(duration>=0&&duration<=2*kTicks,kTimeline);}
     packet.pcm.resize(length);
     ComPtr<IMFMediaBuffer> buffer;hr(sample->ConvertToContiguousBuffer(buffer.GetAddressOf()));
     BYTE* src{};DWORD capacity{},actual{};hr(buffer->Lock(&src,&capacity,&actual));
@@ -369,6 +372,10 @@ class Decoder {
     DWORD index_=UINT32_MAX;
     unsigned reads_=0,outputs_=0,acceptedInputs_=0,stalled_=0;
     std::int64_t minVideoInputPts_=-1;
+    std::int64_t lastVideoInputPts_=-1;
+    std::int64_t lastAudioOutputPts_=-1,lastAudioOutputDuration_=-1;
+    std::uint32_t lastAudioOutputCount_=0;
+    std::uint32_t stage_=0,lastReaderFlags_=0;
     bool sourceEof_=false,draining_=false,done_=false;
     void setOutput(){
         for(DWORD i=0;i<32;++i){
@@ -393,6 +400,7 @@ class Decoder {
     }
     bool takeOutput(DecodedFrame& frame,PcmPacket& packet){
         for(unsigned change=0;change<3;++change){
+            stage_=R7_DECODER_OUTPUT_SETUP;
             MFT_OUTPUT_STREAM_INFO info{};hr(mft_->GetOutputStreamInfo(0,&info));
             ComPtr<IMFSample> storage;
             if((info.dwFlags&MFT_OUTPUT_STREAM_PROVIDES_SAMPLES)==0){
@@ -407,15 +415,26 @@ class Decoder {
                 hr(storage->AddBuffer(buffer.Get()));
             }
             MFT_OUTPUT_DATA_BUFFER out{};out.pSample=storage.Get();DWORD flags{};
+            stage_=R7_DECODER_OUTPUT_PROCESS;
             const auto status=mft_->ProcessOutput(0,1,&out,&flags);
             if(out.pEvents)out.pEvents->Release();
             ComPtr<IMFSample> provided;
             if(out.pSample&&out.pSample!=storage.Get())provided.Attach(out.pSample);
             if(status==MF_E_TRANSFORM_NEED_MORE_INPUT)return false;
-            if(status==MF_E_TRANSFORM_STREAM_CHANGE){setOutput();continue;}
+            if(status==MF_E_TRANSFORM_STREAM_CHANGE){stage_=R7_DECODER_OUTPUT_CHANGE;setOutput();continue;}
             hr(status);need(out.pSample!=nullptr);
+            stage_=R7_DECODER_PTS_COPY;
+            if(audio_){lastAudioOutputPts_=lastAudioOutputDuration_=-1;lastAudioOutputCount_=0;}
             LONGLONG pts{};hr(out.pSample->GetSampleTime(&pts));
-            if(audio_){need(pts>=-2*kTicks&&pts<=f_.duration100ns,kTimeline);packet.pts=pts;copyPcm(out.pSample,f_,packet);}
+            if(audio_){
+                // Cache actual latest decoder output, including an output
+                // rejected before recordPcm. Do not query the decoder twice.
+                lastAudioOutputPts_=pts;
+                need(pts>=-2*kTicks&&pts<=f_.duration100ns,kTimeline);packet.pts=pts;
+                try{copyPcm(out.pSample,f_,packet);}
+                catch(...){lastAudioOutputCount_=packet.count;lastAudioOutputDuration_=packet.declaredDuration;throw;}
+                lastAudioOutputCount_=packet.count;lastAudioOutputDuration_=packet.declaredDuration;
+            }
             else{need(pts>=0&&pts<=f_.duration100ns+2*kTicks,kTimeline);frame.pts=pts;copyVideo(out.pSample,f_,layout_,frame);}
             ++outputs_;need(outputs_<=(audio_?100000u:12000u));return true;
         }
@@ -433,24 +452,39 @@ public:
     bool done()const{return done_;}
     unsigned acceptedInputs()const{return acceptedInputs_;}
     std::int64_t minVideoInputPts()const{return minVideoInputPts_;}
+    std::int64_t lastVideoInputPts()const{return lastVideoInputPts_;}
+    std::int64_t lastAudioOutputPts()const{return lastAudioOutputPts_;}
+    std::int64_t lastAudioOutputDuration()const{return lastAudioOutputDuration_;}
+    std::uint32_t lastAudioOutputCount()const{return lastAudioOutputCount_;}
+    std::uint32_t stage()const{return stage_;}
+    std::uint32_t lastReaderFlags()const{return lastReaderFlags_;}
+    unsigned reads()const{return reads_;}
+    unsigned outputs()const{return outputs_;}
+    bool sourceEof()const{return sourceEof_;}
+    bool draining()const{return draining_;}
     // Pump exactly one output or one input/drain advance (no unbounded loop).
     bool step(IMFSourceReader* reader,DecodedFrame& frame,PcmPacket& packet){
         if(done_)return false;
         if(takeOutput(frame,packet)){stalled_=0;return true;}
         if(draining_){done_=true;return false;}
         if(!pending_&&!sourceEof_){
+            stage_=R7_DECODER_READ;
             need(reads_<(audio_?100001u:12001u));++reads_;
             DWORD index{},flags{};LONGLONG pts{};
             hr(reader->ReadSample(index_,0,&index,&flags,&pts,pending_.GetAddressOf()));
+            lastReaderFlags_=static_cast<std::uint32_t>(flags);
+            stage_=R7_DECODER_READ_FLAGS;
             need((flags&(MF_SOURCE_READERF_ERROR|MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED|
                          MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED|MF_SOURCE_READERF_STREAMTICK|
                          MF_SOURCE_READERF_NEWSTREAM))==0);
             sourceEof_=(flags&MF_SOURCE_READERF_ENDOFSTREAM)!=0;
             need(index==index_);
             if(pending_){
+                stage_=R7_DECODER_SAMPLE;
                 DWORD length{};hr(pending_->GetTotalLength(&length));need(length>0&&length<=(audio_?65536u:8u*1024u*1024u));
                 if(!audio_){
                     LONGLONG samplePts{};hr(pending_->GetSampleTime(&samplePts));
+                    lastVideoInputPts_=samplePts;
                     need(samplePts>=0&&samplePts<=f_.duration100ns+2*kTicks&&pts>=0&&pts<=f_.duration100ns+2*kTicks&&
                          discrepancy(pts,samplePts)<=2,kTimeline);
                     if(minVideoInputPts_<0||samplePts<minVideoInputPts_){
@@ -461,12 +495,15 @@ public:
             }
         }
         if(pending_){
+            stage_=R7_DECODER_INPUT;
             const auto status=mft_->ProcessInput(0,pending_.Get(),0);
             if(status==MF_E_NOTACCEPTING){need(++stalled_<=16);return false;}
             hr(status);++acceptedInputs_;pending_.Reset();stalled_=0;return false;
         }
         if(sourceEof_){
+            stage_=R7_DECODER_NOTIFY_END;
             hr(mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM,0));
+            stage_=R7_DECODER_DRAIN;
             hr(mft_->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN,0));draining_=true;return false;
         }
         need(++stalled_<=16);return false;
@@ -490,6 +527,8 @@ class LocalAudio {
     ComPtr<ISimpleAudioVolume> volume_;
     UINT32 capacity_=0,rate_=0,align_=0;
     UINT64 frequency_=0;
+    UINT32 lastPadding_=UINT32_MAX;
+    DeviceClock measured_{};
     bool initialized_=false,running_=false,started_=false,muted_=true;
 public:
     void init(const R7Facts& f){
@@ -525,6 +564,8 @@ public:
     bool running()const{return running_;}
     bool muted()const{return muted_;}
     UINT32 capacity()const{return capacity_;}
+    UINT32 lastPadding()const{return lastPadding_;}
+    DeviceClock measured()const{return measured_;}
     void checkMute(){
         BOOL actual{};hr(volume_->GetMute(&actual));need((actual!=FALSE)==muted_,E_ACCESSDENIED);
     }
@@ -533,7 +574,8 @@ public:
         muted_=mute;checkMute();
     }
     UINT32 padding(){
-        UINT32 p{};hr(client_->GetCurrentPadding(&p));need(p<=capacity_);return p;
+        lastPadding_=UINT32_MAX;
+        UINT32 p{};hr(client_->GetCurrentPadding(&p));lastPadding_=p;need(p<=capacity_);return p;
     }
     UINT32 submit(const std::uint8_t* data,UINT32 frames){
         need(data&&frames>0&&validPcmQueue(rate_,frames));checkMute();
@@ -556,13 +598,16 @@ public:
         if(running_){hr(client_->Stop());running_=false;}
     }
     DeviceClock measure(){
+        measured_={};
         if(!started_)return {};
         UINT64 frequency{},position{};
-        hr(clock_->GetFrequency(&frequency));need(frequency==frequency_,kTimeline);
+        hr(clock_->GetFrequency(&frequency));measured_.frequency=frequency;need(frequency==frequency_,kTimeline);
         const auto status=clock_->GetPosition(&position,nullptr);hr(status);
+        measured_.position=position;
         // S_FALSE is an imprecise measurement: do not advance video on it.
         if(status!=S_OK)return {};
-        const auto ticks=clockTicks(position,frequency);need(ticks>=0,kTimeline);
+        const auto ticks=clockTicks(position,frequency);measured_.ticks=ticks;need(ticks>=0,kTimeline);
+        measured_.valid=true;
         return {true,position,frequency,ticks};
     }
     HRESULT close() noexcept{
@@ -602,6 +647,9 @@ class Session {
     unsigned noClockTicks_=0;
     std::int64_t pausedPosition_=-1;
     std::uint64_t idleSince_=0;
+    std::uint32_t stage_=0,returnedVideoFrames_=0;
+    FailureSnapshotStore failure_;
+    HRESULT faultCleanup_=S_OK;
     void openSource(){
         openingHandler_=fixedClass<IMFByteStreamHandler>(L"mfmp4srcsnk.dll",kMp4Handler);
         openingCallback_.Attach(new Callback(openingHandler_.Get()));
@@ -654,6 +702,7 @@ class Session {
     }
     bool hasPendingPcm()const{return pendingAt_<pendingEnd_;}
     void recordPcm(PcmPacket&& packet){
+        stage_=R7_FAILURE_PCM_SHAPE;
         need(!hasPendingPcm()&&!trimmedPcmTail_&&packet.count>0&&validPcmQueue(f_.rate,packet.count),kTimeline);
         const auto tolerance=(kTicks+f_.rate-1)/f_.rate;
         if(!havePcmOrigin_){
@@ -664,8 +713,10 @@ class Session {
             maxPcm_=static_cast<std::uint64_t>((f_.duration100ns-mediaAudioOrigin_)*f_.rate/kTicks);
             need(maxPcm_>0,kTimeline);havePcmOrigin_=true;
         }
+        stage_=R7_FAILURE_PCM_CONTINUITY;
         const auto expected=pcmFirst_+samplesToTicks(decodedPcm_,f_.rate);
         need(discrepancy(packet.pts,expected)<=tolerance,kTimeline);
+        stage_=R7_FAILURE_PCM_BOUND;
         const auto prior=decodedPcm_;decodedPcm_+=packet.count;
         need(decodedPcm_<=static_cast<std::uint64_t>(f_.rate)*604u,kTimeline);
         // Keep only decoded samples within the admitted presentation edit.
@@ -674,7 +725,9 @@ class Session {
         const auto last=std::min(decodedPcm_,skipPcm_+maxPcm_);
         const auto kept=last>first?static_cast<std::uint32_t>(last-first):0u;
         const bool trimmedEdge=kept>0&&(first>prior||last<decodedPcm_)&&(first==skipPcm_||last==skipPcm_+maxPcm_);
+        stage_=R7_FAILURE_PCM_DURATION;
         need(pcmDeclaredDurationOk(packet.declaredDuration,packet.count,kept,trimmedEdge,f_.rate),kTimeline);
+        stage_=R7_FAILURE_PCM_RETAINED_EDGE;
         if(last<decodedPcm_&&kept>0&&last==skipPcm_+maxPcm_)trimmedPcmTail_=true;
         if(last<=first)return;
         pendingAt_=static_cast<UINT32>(first-prior);pendingEnd_=static_cast<UINT32>(last-prior);
@@ -684,13 +737,16 @@ class Session {
     void pumpAudio(){
         for(unsigned step=0;step<16;++step){
             if(hasPendingPcm()){
+                stage_=R7_FAILURE_PCM_SUBMIT;
                 const auto offset=static_cast<std::size_t>(pendingAt_)*f_.channels*2;
                 const auto n=device_.submit(pendingPcm_.pcm.data()+offset,pendingEnd_-pendingAt_);
                 pendingAt_+=n;submitted_+=n;need(submitted_<=maxPcm_,kTimeline);
                 if(!hasPendingPcm()){pendingPcm_={};pendingAt_=pendingEnd_=0;}
                 if(!n||device_.padding()==device_.capacity())return;
             }else{
+                stage_=R7_FAILURE_PCM_SUBMIT;
                 if(audio_.done()||device_.padding()==device_.capacity())return;
+                stage_=R7_FAILURE_AUDIO_DECODE;
                 DecodedFrame unused;PcmPacket packet;
                 if(audio_.step(reader_.Get(),unused,packet))recordPcm(std::move(packet));
             }
@@ -698,10 +754,13 @@ class Session {
     }
     void pumpVideo(){
         for(unsigned step=0;step<16&&pictures_.size()<kMaxBufferedVideoFrames&&!video_.done();++step){
+            stage_=R7_FAILURE_VIDEO_DECODE;
             DecodedFrame frame;PcmPacket unused;
             if(video_.step(reader_.Get(),frame,unused)){
+                stage_=R7_FAILURE_VIDEO_SHAPE;
                 need(decodedVideoFrames_<expectedVideoFrames_&&frame.pts>=0&&
                      frame.pixels.size()==frameBytes(f_.width,f_.height),kTimeline);
+                stage_=R7_FAILURE_VIDEO_ORIGIN;
                 if(decodedVideoFrames_==0){
                     // Structural admission proved a single complete rate-1 edit.
                     // Anchor to the earliest actual *compressed* input seen
@@ -711,27 +770,33 @@ class Session {
                 }
                 need(rawVideoOrigin_==video_.minVideoInputPts()&&frame.pts>=rawVideoOrigin_,kTimeline);
                 frame.pts-=rawVideoOrigin_; // measured relative presentation PTS, not an invented frame/timestamp
+                stage_=R7_FAILURE_VIDEO_CADENCE;
                 const auto expected=cfrFrameTicks(decodedVideoFrames_,videoRateNum_,videoRateDen_);
                 need(expected>=0&&discrepancy(frame.pts,expected)<=2&&frame.pts>lastVideo_,kTimeline);
                 ++decodedVideoFrames_;lastVideo_=frame.pts;pictures_.push_back(std::move(frame));
             }
         }
         if(video_.done()){
+            stage_=R7_FAILURE_VIDEO_DRAIN_COVERAGE;
             const auto lastExpected=cfrFrameTicks(expectedVideoFrames_-1,videoRateNum_,videoRateDen_);
             need(decodedVideoFrames_==expectedVideoFrames_&&video_.acceptedInputs()==expectedVideoFrames_&&
                  lastExpected>=0&&discrepancy(lastVideo_,lastExpected)<=2,kTimeline);
         }
     }
     DeviceClock updateClock(){
+        stage_=R7_FAILURE_CLOCK_SAMPLE;
         auto now=device_.measure();
         if(!now.valid){
             if(device_.started()&&!ended_&&!paused_)need(++noClockTicks_<=200,kTimeline);
             return {};
         }
         noClockTicks_=0;
+        stage_=R7_FAILURE_CLOCK_MONOTONIC;
         need(havePcmOrigin_&&now.position>=lastClock_.position,kTimeline);
         if(lastClock_.valid)need(now.frequency==lastClock_.frequency,kTimeline);
+        stage_=R7_FAILURE_PAUSED_CLOCK;
         if(paused_){if(pausedPosition_<0)pausedPosition_=now.ticks;else need(now.ticks==pausedPosition_,kTimeline);}
+        stage_=R7_FAILURE_CLOCK_BEYOND_SUBMITTED;
         const auto actualEnd=mediaAudioOrigin_+samplesToTicks(submitted_,f_.rate);
         const auto time=mediaAudioOrigin_+now.ticks;
         const auto tolerance=(kTicks+f_.rate-1)/f_.rate;
@@ -771,11 +836,15 @@ public:
         openSource();bindTracks();device_.init(f_);idleSince_=GetTickCount64();
     }
     void tick(std::uint8_t* bgra,std::uint32_t capacity,R7TickResult& result){
+        stage_=R7_FAILURE_TICK_BOUNDARY;
         need(!faulted_&&!closed_,E_ABORT);need(bgra&&capacity==frameBytes(f_.width,f_.height),E_INVALIDARG);
+        stage_=R7_FAILURE_MUTE_VERIFY;
         device_.checkMute();
         if(ended_||paused_){fillClock(result,updateClock());return;}
+        stage_=R7_FAILURE_UNDERRUN;
         if(device_.running()&&device_.padding()==0&&(!audio_.done()||hasPendingPcm()))throw Failure{kTimeline};
         pumpAudio();pumpVideo();
+        stage_=R7_FAILURE_START;
         if(!device_.started()){
             const auto minimum=std::min<UINT32>(device_.capacity(),f_.rate/10);
             if(!pictures_.empty()&&submitted_>0&&(device_.padding()>=minimum||audio_.done())){
@@ -783,27 +852,34 @@ public:
             }else need(GetTickCount64()-idleSince_<=10000,kTimeline);
         }
         const auto time=updateClock();
+        stage_=R7_FAILURE_AUDIO_COVERAGE;
         if(audio_.done()&&!hasPendingPcm())need(havePcmOrigin_&&submitted_==maxPcm_,kTimeline);
+        stage_=R7_FAILURE_VIDEO_STARVATION;
         if(time.valid&&pictures_.empty()&&!video_.done()&&lastVideo_>=0)need(clockMedia_-lastVideo_<=2*kTicks,kTimeline);
         if(time.valid&&!pictures_.empty()&&dueFrame(pictures_.front().pts,clockMedia_)){
             // If UI was delayed, render the newest actual due frame. Never
             // synthesize intermediate frames or paint a future timestamp.
             if(pictures_.size()==2&&dueFrame(pictures_[1].pts,clockMedia_))pictures_.pop_front();
             auto& frame=pictures_.front();
+            stage_=R7_FAILURE_FRAME_LATENESS;
             need(clockMedia_-frame.pts<=2*kTicks,kTimeline);
             std::memcpy(bgra,frame.pixels.data(),frame.pixels.size());
             result.flags|=R7_FRAME_READY;result.width=f_.width;result.height=f_.height;result.stride=f_.width*4;
             result.bytesWritten=static_cast<std::uint32_t>(frame.pixels.size());result.framePts100ns=frame.pts;
             pictures_.pop_front();
         }
+        stage_=R7_FAILURE_TERMINAL_BOUNDS;
         if(time.valid&&audio_.done()&&!hasPendingPcm()&&device_.padding()==0){
             const auto final=mediaAudioOrigin_+samplesToTicks(submitted_,f_.rate);
             // Stream-relative actual clock must complete submitted PCM.
             if(clockMedia_+(kTicks+f_.rate-1)/f_.rate>=final){
+                stage_=R7_FAILURE_TERMINAL_STOP;
                 device_.stop();
+                stage_=R7_FAILURE_TERMINAL_BOUNDS;
                 need(lastVideo_>=0&&submitted_>0,kTimeline);
                 if(!pictures_.empty())need(pictures_.back().pts<=final,kTimeline);
                 if(video_.done()&&pictures_.empty()){
+                    stage_=R7_FAILURE_TERMINAL_COVERAGE;
                     const auto lastExpected=cfrFrameTicks(expectedVideoFrames_-1,videoRateNum_,videoRateDen_);
                     need(decodedVideoFrames_==expectedVideoFrames_&&video_.acceptedInputs()==expectedVideoFrames_&&
                          lastExpected>=0&&discrepancy(lastVideo_,lastExpected)<=2&&lastVideo_<=final&&
@@ -815,6 +891,7 @@ public:
         fillClock(result,time);
     }
     void setPause(bool pause){
+        stage_=pause?R7_FAILURE_PAUSE:R7_FAILURE_RESUME;
         need(!faulted_&&!closed_&&!ended_,E_ABORT);if(paused_==pause)return;
         if(pause){
             device_.stop();const auto c=device_.measure();pausedPosition_=c.valid?c.ticks:-1;
@@ -824,13 +901,59 @@ public:
             if(device_.started()){if(device_.padding()>0)device_.start();else need(audio_.done()&&!hasPendingPcm(),kTimeline);}
         }
     }
-    void setMute(bool mute){need(!faulted_&&!closed_&&!ended_,E_ABORT);device_.setMuted(mute);}
-    void fail() noexcept{
-        faulted_=true;(void)device_.close();pictures_.clear();pendingPcm_={};pendingAt_=pendingEnd_=0;
+    void setMute(bool mute){
+        stage_=R7_FAILURE_SET_MUTE;
+        need(!faulted_&&!closed_&&!ended_,E_ABORT);device_.setMuted(mute);
+    }
+    void noteReturnedFrame(const R7TickResult& result) noexcept{
+        if(result.flags&R7_FRAME_READY)++returnedVideoFrames_;
+    }
+    HRESULT failureSnapshot(R7FailureSnapshot* result) const noexcept{
+        return failure_.copyTo(result);
+    }
+    void fail(HRESULT status) noexcept{
+        // Capture only cached numeric observations before original teardown.
+        // No probing, logging, allocation or untrusted strings in this path.
+        auto d=emptyFailureSnapshot();
+        d.stage=stage_;
+        d.flags=(audio_.sourceEof()?R7_DIAG_AUDIO_EOF:0u)|
+            (audio_.draining()?R7_DIAG_AUDIO_DRAINING:0u)|(audio_.done()?R7_DIAG_AUDIO_DONE:0u)|
+            (video_.sourceEof()?R7_DIAG_VIDEO_EOF:0u)|(video_.draining()?R7_DIAG_VIDEO_DRAINING:0u)|
+            (video_.done()?R7_DIAG_VIDEO_DONE:0u)|(havePcmOrigin_?R7_DIAG_PCM_ORIGIN:0u)|
+            (trimmedPcmTail_?R7_DIAG_PCM_TAIL_TRIMMED:0u)|
+            (device_.started()?R7_DIAG_DEVICE_STARTED:0u)|(device_.running()?R7_DIAG_DEVICE_RUNNING:0u)|
+            (device_.muted()?R7_DIAG_MUTED:0u)|(paused_?R7_DIAG_PAUSED:0u)|(ended_?R7_DIAG_ENDED:0u);
+        d.audioStage=audio_.stage();d.videoStage=video_.stage();
+        d.lastAudioReaderFlags=audio_.lastReaderFlags();d.lastVideoReaderFlags=video_.lastReaderFlags();
+        d.audioReads=audio_.reads();d.audioInputs=audio_.acceptedInputs();d.audioOutputs=audio_.outputs();
+        d.videoReads=video_.reads();d.videoInputs=video_.acceptedInputs();d.videoOutputs=video_.outputs();
+        d.expectedVideoFrames=expectedVideoFrames_;d.decodedVideoFrames=decodedVideoFrames_;
+        d.returnedVideoFrames=returnedVideoFrames_;
+        d.pendingPcmFrames=pendingEnd_>=pendingAt_?pendingEnd_-pendingAt_:0;
+        d.queuedVideoFrames=static_cast<std::uint32_t>(pictures_.size());
+        d.paddingFrames=device_.lastPadding();d.deviceCapacity=device_.capacity();
+        if(d.paddingFrames!=UINT32_MAX)d.flags|=R7_DIAG_PADDING_KNOWN;
+        d.lastPcmCount=audio_.lastAudioOutputCount();d.noClockTicks=noClockTicks_;
+        d.pcmFirstPts=havePcmOrigin_?pcmFirst_:-1;
+        d.lastPcmPts=audio_.lastAudioOutputPts();d.lastPcmDuration=audio_.lastAudioOutputDuration();
+        d.mediaAudioOrigin=havePcmOrigin_?mediaAudioOrigin_:-1;d.rawVideoOrigin=rawVideoOrigin_;
+        d.lastVideoPts=lastVideo_;d.lastCompressedVideoPts=video_.lastVideoInputPts();
+        d.clockPts=clockMedia_;d.duration=f_.duration100ns;
+        const auto measured=device_.measured();
+        d.devicePosition=measured.position;d.deviceFrequency=measured.frequency;d.rawClockTicks=measured.ticks;
+        if(measured.valid)d.flags|=R7_DIAG_RAW_CLOCK_VALID;
+        d.decodedPcm=decodedPcm_;d.skippedPcm=skipPcm_;d.maxPcm=maxPcm_;d.submittedPcm=submitted_;
+        failure_.remember(d,status);
+        faulted_=true;
+        const auto cleanup=device_.close();
+        if(FAILED(cleanup)&&SUCCEEDED(faultCleanup_))faultCleanup_=cleanup;
+        pictures_.clear();pendingPcm_={};pendingAt_=pendingEnd_=0;
     }
     HRESULT close() noexcept{
         if(closed_)return S_OK;
-        closed_=true;HRESULT first=S_OK;
+        // Any failure-time device cleanup already ran once. Preserve its
+        // actual HRESULT as part of Close, without replacing playback failure.
+        closed_=true;HRESULT first=faultCleanup_;
         auto remember=[&](HRESULT h){if(FAILED(h)&&SUCCEEDED(first))first=h;};
         remember(device_.close());pictures_.clear();pendingPcm_={};pendingAt_=pendingEnd_=0;
         remember(audio_.close());remember(video_.close());reader_.Reset();
@@ -898,8 +1021,8 @@ extern "C" HRESULT __stdcall R7Tick(void* token,std::uint8_t* bgra,std::uint32_t
     try{
         const std::lock_guard<std::mutex> lock(gate);
         Session* s=nullptr;const auto check=checkedSession(token,s);if(FAILED(check))return check;
-        try{s->tick(bgra,capacity,*result);return S_OK;}
-        catch(...){const auto rc=genericFailure();s->fail();initTickResult(*result);result->status=static_cast<std::uint32_t>(rc);return rc;}
+        try{s->tick(bgra,capacity,*result);s->noteReturnedFrame(*result);return S_OK;}
+        catch(...){const auto rc=genericFailure();s->fail(rc);initTickResult(*result);result->status=static_cast<std::uint32_t>(rc);return rc;}
     }catch(...){return genericFailure();}
 }
 extern "C" HRESULT __stdcall R7SetPaused(void* token,int paused) noexcept{
@@ -907,7 +1030,7 @@ extern "C" HRESULT __stdcall R7SetPaused(void* token,int paused) noexcept{
     try{
         const std::lock_guard<std::mutex> lock(gate);
         Session* s=nullptr;const auto check=checkedSession(token,s);if(FAILED(check))return check;
-        try{s->setPause(paused!=0);return S_OK;}catch(...){const auto rc=genericFailure();s->fail();return rc;}
+        try{s->setPause(paused!=0);return S_OK;}catch(...){const auto rc=genericFailure();s->fail(rc);return rc;}
     }catch(...){return genericFailure();}
 }
 extern "C" HRESULT __stdcall R7SetMuted(void* token,int muted) noexcept{
@@ -915,7 +1038,16 @@ extern "C" HRESULT __stdcall R7SetMuted(void* token,int muted) noexcept{
     try{
         const std::lock_guard<std::mutex> lock(gate);
         Session* s=nullptr;const auto check=checkedSession(token,s);if(FAILED(check))return check;
-        try{s->setMute(muted!=0);return S_OK;}catch(...){const auto rc=genericFailure();s->fail();return rc;}
+        try{s->setMute(muted!=0);return S_OK;}catch(...){const auto rc=genericFailure();s->fail(rc);return rc;}
+    }catch(...){return genericFailure();}
+}
+extern "C" HRESULT __stdcall R7GetFailureSnapshot(void* token,R7FailureSnapshot* result) noexcept{
+    if(!validFailureDestination(result))return E_INVALIDARG;
+    *result=emptyFailureSnapshot();
+    try{
+        const std::lock_guard<std::mutex> lock(gate);
+        Session* s=nullptr;const auto check=checkedSession(token,s);if(FAILED(check))return check;
+        return s->failureSnapshot(result);
     }catch(...){return genericFailure();}
 }
 extern "C" HRESULT __stdcall R7Close(void* token) noexcept{

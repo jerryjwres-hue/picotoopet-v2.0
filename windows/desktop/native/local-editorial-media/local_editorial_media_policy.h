@@ -7,6 +7,37 @@
 #include <limits>
 
 namespace r7 {
+// Pure numeric first-failure store, used by the actual Session and tests.
+// No probing or recovery here; diagnostics can never turn a failure into success.
+inline R7FailureSnapshot emptyFailureSnapshot() noexcept {
+    R7FailureSnapshot result{};
+    result.size=static_cast<std::uint32_t>(sizeof(result));result.version=R7_ABI_VERSION;
+    result.paddingFrames=UINT32_MAX;
+    result.pcmFirstPts=result.lastPcmPts=result.lastPcmDuration=result.mediaAudioOrigin=
+        result.rawVideoOrigin=result.lastVideoPts=result.lastCompressedVideoPts=
+        result.clockPts=result.rawClockTicks=result.duration=-1;
+    return result;
+}
+inline bool validFailureDestination(const R7FailureSnapshot* result) noexcept {
+    return result&&result->size==sizeof(R7FailureSnapshot)&&result->version==R7_ABI_VERSION;
+}
+class FailureSnapshotStore {
+    R7FailureSnapshot first_=emptyFailureSnapshot();
+    bool available_=false;
+public:
+    void remember(const R7FailureSnapshot& measured,HRESULT status) noexcept {
+        if(available_||SUCCEEDED(status)||!measured.stage)return;
+        first_=measured;
+        first_.size=static_cast<std::uint32_t>(sizeof(first_));first_.version=R7_ABI_VERSION;
+        first_.status=static_cast<std::uint32_t>(status);available_=true;
+    }
+    HRESULT copyTo(R7FailureSnapshot* result) const noexcept {
+        if(!validFailureDestination(result))return E_INVALIDARG;
+        *result=emptyFailureSnapshot();
+        if(!available_)return HRESULT_FROM_WIN32(ERROR_NOT_READY);
+        *result=first_;return S_OK;
+    }
+};
 constexpr std::uint64_t kMaxSnapshotBytes=128ull*1024*1024,kMaxBgraBytes=32ull*1024*1024;
 constexpr std::uint32_t kMaxBufferedVideoFrames=2u,kMaxPcmSeconds=2u;
 constexpr std::int64_t kTicks=10000000;
