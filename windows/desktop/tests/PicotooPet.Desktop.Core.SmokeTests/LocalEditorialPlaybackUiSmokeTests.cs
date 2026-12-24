@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Windows;
@@ -47,6 +48,27 @@ internal static class LocalEditorialPlaybackUiSmokeTests
 
     internal static void Run()
     {
+        // An async console Main is not proof of the apartment on the executing
+        // thread. WPF construction and the dispatcher pump must run on a real STA.
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            var previous = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+            try { RunOnSta(); }
+            catch (Exception error) { failure = error; }
+            finally { SynchronizationContext.SetSynchronizationContext(previous); }
+        }) { IsBackground = true, Name = "Local editorial playback UI smoke STA" };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        if (!thread.Join(TimeSpan.FromSeconds(120)))
+            throw new TimeoutException("Offline playback UI STA test did not complete; no forced process exit");
+        if (failure is not null) ExceptionDispatchInfo.Capture(failure).Throw();
+    }
+
+    private static void RunOnSta()
+    {
+        SmokeAssert.Equal(ApartmentState.STA, Thread.CurrentThread.GetApartmentState(), "Actual WPF test STA");
         var type = typeof(LocalEditorialReviewViewModel);
         var factory = type.GetMethod("CreateOfflinePlayback", BindingFlags.Static | BindingFlags.NonPublic)
             ?? throw new InvalidOperationException("LOCAL_EDITORIAL_PLAYBACK_UI_RED: offline player absent");
@@ -64,10 +86,7 @@ internal static class LocalEditorialPlaybackUiSmokeTests
         offline.Clear();
         CheckInitial(offline, true);
         CheckMetadataAndAbi();
-        var previousContext = SynchronizationContext.Current;
-        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
-        try { LocalEditorialPlaybackAdmissionSmokeTests.Run(ExerciseVerifiedProject); }
-        finally { SynchronizationContext.SetSynchronizationContext(previousContext); }
+        LocalEditorialPlaybackAdmissionSmokeTests.Run(ExerciseVerifiedProject);
     }
 
     private static void PumpUntil(Func<bool> done)
