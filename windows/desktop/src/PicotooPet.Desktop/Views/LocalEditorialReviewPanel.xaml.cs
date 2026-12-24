@@ -83,6 +83,27 @@ public partial class LocalEditorialReviewPanel : System.Windows.Controls.UserCon
             await model.ReadFaceFeedbackAsync(note.FileName);
     }
 
+    private async void Play_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is LocalEditorialReviewViewModel model && model.CanPlay)
+            await model.PlayAsync();
+    }
+
+    private void Pause_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is LocalEditorialReviewViewModel model && model.CanPause) model.PauseOrResume();
+    }
+
+    private async void Stop_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is LocalEditorialReviewViewModel model && model.CanStop)
+            await model.StopPlaybackAsync();
+    }
+
+    private void Sound_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is LocalEditorialReviewViewModel model && model.CanToggleSound) model.ToggleSound();
+    }
     private void Clear_Click(object sender, RoutedEventArgs e)
     {
         if (DataContext is LocalEditorialReviewViewModel model) model.Clear();

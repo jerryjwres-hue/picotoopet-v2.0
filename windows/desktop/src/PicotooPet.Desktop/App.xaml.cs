@@ -127,7 +127,7 @@ public partial class App : WpfApplication, IDisposable
     {
         // Use the compiled application resources and the exact existing FilmStudio
         // panel/model, without constructing even disabled production siblings.
-        var model = new LocalEditorialReviewViewModel();
+        var model = LocalEditorialReviewViewModel.CreateOfflinePlayback();
         var panel = new LocalEditorialReviewPanel { DataContext = model, Margin = new Thickness(16) };
         if (panel.Content is not Expander details)
             throw new InvalidOperationException("LOCAL_EDITORIAL_PANEL_STRUCTURE_UNAVAILABLE");
@@ -143,6 +143,24 @@ public partial class App : WpfApplication, IDisposable
             Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
         };
         MainWindow = window;
+        // Only the distinct offline window waits for its own native playback to retire.
+        // Do not block the dispatcher: the one in-flight bitmap copy may need it to unwind.
+        bool closing = false, drained = false;
+        window.Closing += async (_, args) =>
+        {
+            if (drained) return;
+            args.Cancel = true;
+            if (closing) return;
+            closing = true;
+            window.IsEnabled = false;
+            model.Clear();
+            await model.StopPlaybackAsync();
+            await window.Dispatcher.InvokeAsync(() =>
+            {
+                drained = true;
+                window.Close();
+            }, DispatcherPriority.Normal);
+        };
         window.Closed += (_, _) =>
         {
             // The local model cancels its pending pinned read. No normal Shell

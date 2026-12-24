@@ -1,7 +1,14 @@
+using System.Diagnostics;
+using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using PicotooPet.Desktop.Services;
 using PicotooPet.Desktop.ViewModels;
 using PicotooPet.Desktop.Views;
 
@@ -11,6 +18,8 @@ namespace PicotooPet.Desktop.Core.SmokeTests;
 // start the production application, decode any media, or output sound.
 internal static class LocalEditorialPlaybackUiSmokeTests
 {
+    private static readonly byte[] ExpectedPixel = [11, 22, 33, 255];
+
     private static object? Get(object model, string property) => (model.GetType().GetProperty(property,
         BindingFlags.Public | BindingFlags.Instance) ?? throw new InvalidOperationException("Missing playback property " + property))
         .GetValue(model);
@@ -54,5 +63,171 @@ internal static class LocalEditorialPlaybackUiSmokeTests
         ((Task)(stop.Invoke(offline, null) ?? throw new InvalidOperationException("Stop task missing"))).GetAwaiter().GetResult();
         offline.Clear();
         CheckInitial(offline, true);
+        CheckMetadataAndAbi();
+        var previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+        try { LocalEditorialPlaybackAdmissionSmokeTests.Run(ExerciseVerifiedProject); }
+        finally { SynchronizationContext.SetSynchronizationContext(previousContext); }
+    }
+
+    private static void PumpUntil(Func<bool> done)
+    {
+        if (done()) return;
+        var frame = new DispatcherFrame();
+        var watch = Stopwatch.StartNew();
+        var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(10) };
+        timer.Tick += (_, _) => { if (done() || watch.Elapsed > TimeSpan.FromSeconds(20)) frame.Continue = false; };
+        timer.Start();
+        try { Dispatcher.PushFrame(frame); }
+        finally { timer.Stop(); }
+        SmokeAssert.True(done(), "Playback UI task timed out");
+    }
+
+    private static void Finish(Task task)
+    {
+        PumpUntil(() => task.IsCompleted);
+        task.GetAwaiter().GetResult();
+    }
+
+    private static void CheckMetadataAndAbi()
+    {
+        SmokeAssert.Equal(40, Marshal.SizeOf<LocalEditorialNativeFacts>(), "Native Facts x64 size");
+        SmokeAssert.Equal(80, Marshal.SizeOf<LocalEditorialNativeTickResult>(), "Native TickResult x64 size");
+        SmokeAssert.Equal(8, Marshal.OffsetOf<LocalEditorialNativeFacts>(nameof(LocalEditorialNativeFacts.Bytes)).ToInt32(), "Exact Facts bytes offset");
+        SmokeAssert.Equal(32, Marshal.OffsetOf<LocalEditorialNativeTickResult>(nameof(LocalEditorialNativeTickResult.FramePts100ns)).ToInt32(), "Exact Tick frame PTS offset");
+        SmokeAssert.Equal(72, Marshal.OffsetOf<LocalEditorialNativeTickResult>(nameof(LocalEditorialNativeTickResult.DeviceClockFrequency)).ToInt32(), "Exact Tick final field offset");
+        const string hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        AssemblyMetadataAttribute Sha(string value) => new("LocalEditorialNativeSha256", value);
+        AssemblyMetadataAttribute Bytes(string value) => new("LocalEditorialNativeByteCount", value);
+        var identity = LocalEditorialPlaybackNative.ReadIdentity([Sha(hash), Bytes("2048")]);
+        SmokeAssert.Equal(hash, identity.Sha256, "Exact known native digest");
+        SmokeAssert.Equal(2048L, identity.ByteCount, "Exact known native size");
+        void Reject(params AssemblyMetadataAttribute[] fields)
+        {
+            try { _ = LocalEditorialPlaybackNative.ReadIdentity(fields); }
+            catch (InvalidDataException) { return; }
+            throw new InvalidOperationException("Untrusted native metadata accepted");
+        }
+        Reject();
+        Reject(Sha(hash));
+        Reject(Sha(hash.ToUpperInvariant()), Bytes("2048"));
+        Reject(Sha(hash), Sha(hash), Bytes("2048"));
+        Reject(Sha(hash), new AssemblyMetadataAttribute("localeditorialnativesha256", hash), Bytes("2048"));
+        Reject(new AssemblyMetadataAttribute("localeditorialnativesha256", hash), Bytes("2048"));
+        Reject(Sha(hash), Bytes("2048"), Bytes("2048"));
+        Reject(Sha(hash), Bytes("0"));
+        Reject(Sha(hash), Bytes("+2048"));
+        Reject(Sha(hash), Bytes("0002048"));
+        Reject(Sha(hash), Bytes("8388609"));
+        Reject(Sha(hash), Bytes("999999999999999999999"));
+        Reject(Sha(new string('0', 64)), Bytes("2048"));
+    }
+
+    private sealed class RecordingEngine : ILocalEditorialPlaybackEngine
+    {
+        private int _calls, _stops, _paused, _unmuted, _mta;
+        internal int Calls => Volatile.Read(ref _calls);
+        internal int Stops => Volatile.Read(ref _stops);
+        internal bool SawPaused => Volatile.Read(ref _paused) != 0;
+        internal bool SawUnmuted => Volatile.Read(ref _unmuted) != 0;
+        internal bool SawMta => Volatile.Read(ref _mta) != 0;
+        internal bool BadFrame { get; set; }
+        internal string? MeasuredSha { get; private set; }
+
+        public void Run(LocalEditorialPlaybackSnapshot snapshot, LocalEditorialPlaybackControl control,
+            Action<LocalEditorialPlaybackFrame> present, CancellationToken ct)
+        {
+            Interlocked.Increment(ref _calls);
+            if (Thread.CurrentThread.GetApartmentState() == ApartmentState.MTA) Volatile.Write(ref _mta, 1);
+            SmokeAssert.True(control.Muted && !control.Paused, "Native worker starts muted/unpaused");
+            using (var stream = snapshot.OpenReadStream())
+                MeasuredSha = Convert.ToHexStringLower(SHA256.HashData(stream));
+            int stride = snapshot.Facts.Width * 4;
+            var pixels = new byte[stride * snapshot.Facts.Height];
+            // Test-only flat pixels, never decoded, played, saved or output as audio.
+            for (int i = 0; i < pixels.Length; i += 4)
+            {
+                pixels[i] = 11; pixels[i + 1] = 22; pixels[i + 2] = 33; pixels[i + 3] = 255;
+            }
+            var frame = new LocalEditorialPlaybackFrame(snapshot.Facts.Width, snapshot.Facts.Height,
+                BadFrame ? stride - 4 : stride, 0, pixels);
+            try
+            {
+                present(frame);
+                while (!ct.WaitHandle.WaitOne(10))
+                {
+                    if (control.Paused) Volatile.Write(ref _paused, 1);
+                    if (!control.Muted) Volatile.Write(ref _unmuted, 1);
+                }
+                // A completion after stop must not resurrect an old image.
+                present(frame);
+            }
+            finally { Interlocked.Increment(ref _stops); }
+        }
+    }
+
+    private static void ExerciseVerifiedProject(string project, string receipt, LocalEditorialEvidence evidence,
+        LocalEditorialPlaybackSnapshot snapshot, byte[] expected)
+    {
+        LocalEditorialSnapshotComStreamAbiSmokeTests.Run(snapshot, expected);
+        var engine = new RecordingEngine();
+        var model = new LocalEditorialReviewViewModel(engine);
+        Finish(model.LoadCutAsync(project, receipt));
+        SmokeAssert.True(model.Current is not null && model.CanPlay && engine.Calls == 0, "No autoplay after actual verified receipt");
+        var first = model.PlayAsync();
+        PumpUntil(() => model.PlaybackImage is WriteableBitmap);
+        var bitmap = (WriteableBitmap)model.PlaybackImage!;
+        SmokeAssert.True(engine.Calls == 1 && engine.SawMta && engine.MeasuredSha == evidence.MediaSha256,
+            "One dedicated MTA receives exact fresh re-pinned snapshot");
+        SmokeAssert.Equal(snapshot.Facts.Width, bitmap.PixelWidth, "Actual WPF bitmap width");
+        SmokeAssert.Equal(snapshot.Facts.Height, bitmap.PixelHeight, "Actual WPF bitmap height");
+        byte[] pixel = new byte[4];
+        bitmap.CopyPixels(new Int32Rect(0, 0, 1, 1), pixel, 4, 0);
+        SmokeAssert.True(pixel.AsSpan().SequenceEqual(ExpectedPixel), "Actual WPF BGRA write");
+        SmokeAssert.True(model.IsMuted && model.CanPause && model.CanStop && model.CanToggleSound && !model.CanPlay, "Actual active state");
+        model.PauseOrResume();
+        PumpUntil(() => engine.SawPaused);
+        SmokeAssert.True(model.IsPaused, "Pause requests same worker session");
+        model.ToggleSound();
+        PumpUntil(() => engine.SawUnmuted);
+        SmokeAssert.True(!model.IsMuted, "Explicit Sound enables only this session");
+        model.PauseOrResume();
+        SmokeAssert.True(!model.IsPaused && engine.Calls == 1, "Resume keeps the same session");
+        Finish(model.StopPlaybackAsync());
+        Finish(first);
+        SmokeAssert.True(engine.Stops == 1 && model.PlaybackImage is null && model.IsMuted && model.CanPlay,
+            "Stop drains and clears even late callback");
+
+        var second = model.PlayAsync();
+        PumpUntil(() => model.PlaybackImage is not null);
+        model.Clear();
+        SmokeAssert.True(model.Current is null && model.PlaybackImage is null, "Reselect/unload clears old frame immediately");
+        Finish(second);
+        SmokeAssert.True(engine.Stops == 2 && model.PlaybackImage is null && !model.CanPlay, "Late old generation cannot reappear");
+
+        Finish(model.LoadCutAsync(project, receipt));
+        engine.BadFrame = true;
+        Finish(model.PlayAsync());
+        SmokeAssert.True(model.PlaybackImage is null && engine.Stops == 3 && model.CanPlay, "Malformed frame fails closed");
+        engine.BadFrame = false;
+
+        // Real receipt evidence is stale even when substitute file bytes match. Playback must
+        // freshly re-pin the selected root/leaf; the worker may not be entered for a replacement.
+        var selection = model.Current?.Selection ?? throw new InvalidOperationException("Missing verified project selection");
+        string path = selection.SelectedPath;
+        string backup = Path.Combine(project, "playback-synthetic-original.mp4");
+        File.Move(path, backup);
+        try
+        {
+            File.Copy(backup, path);
+            Finish(model.PlayAsync());
+            SmokeAssert.True(engine.Calls == 3 && model.PlaybackImage is null, "Stale same-byte leaf cannot reach native engine");
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+            File.Move(backup, path);
+            model.Clear();
+        }
     }
 }

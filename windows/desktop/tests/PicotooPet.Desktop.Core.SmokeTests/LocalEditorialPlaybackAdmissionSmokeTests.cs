@@ -137,7 +137,7 @@ internal static class LocalEditorialPlaybackAdmissionSmokeTests
         return Convert.ToHexStringLower(SHA256.HashData(stream));
     }
 
-    public static void Run()
+    public static void Run(Action<string, string, LocalEditorialEvidence, LocalEditorialPlaybackSnapshot, byte[]>? playbackTest = null)
     {
         var type = typeof(FilmStudioPageViewModel).Assembly.GetType("PicotooPet.Desktop.Services.LocalEditorialPlaybackAdmission")
             ?? throw new InvalidOperationException("LOCAL_EDITORIAL_PLAYBACK_ADMISSION_RED: parser absent");
@@ -192,10 +192,10 @@ internal static class LocalEditorialPlaybackAdmissionSmokeTests
             ("invalid composition offsets", Mutation(data, "ctts", 16, uint.MaxValue)),
         }) Reject(() => Inspect(bytes), name);
 
-        CheckSnapshot(capture, data);
+        CheckSnapshot(capture, data, playbackTest);
     }
 
-    private static void CheckSnapshot(MethodInfo capture, byte[] data)
+    private static void CheckSnapshot(MethodInfo capture, byte[] data, Action<string, string, LocalEditorialEvidence, LocalEditorialPlaybackSnapshot, byte[]>? playbackTest)
     {
         var root = Directory.CreateTempSubdirectory("picotoo-playback-admission-").FullName;
         var project = Path.Combine(root, "project");
@@ -260,6 +260,7 @@ internal static class LocalEditorialPlaybackAdmissionSmokeTests
             byte[] copy = new byte[data.Length];
             first.ReadExactly(copy);
             SmokeAssert.True(copy.AsSpan().SequenceEqual(data) && second.Position == 0, "Exact independent snapshot reader");
+            playbackTest?.Invoke(project, edl, prior, (LocalEditorialPlaybackSnapshot)captured, data);
             Reject(() => Capture(prior with { MediaBytes = 128L * 1024L * 1024L + 1 }), "forged declared size");
             // Actual, receipt-matching oversized file, distinct from a declared-length mismatch.
             // SetLength is confined to the temporary synthetic fixture; the file is never decoded.
