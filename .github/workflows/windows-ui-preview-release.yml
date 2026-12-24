@@ -226,7 +226,8 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $false
           foreach ($case in @(
             @('--local-editorial-playback-admission-only','LOCAL_EDITORIAL_PLAYBACK_ADMISSION_SYNTHETIC=PASS; DECODING=UNVERIFIED'),
-            @('--local-editorial-playback-ui-only','LOCAL_EDITORIAL_PLAYBACK_UI_SYNTHETIC=PASS; ACTUAL_MEDIA=NO')
+            @('--local-editorial-playback-ui-only','LOCAL_EDITORIAL_PLAYBACK_UI_SYNTHETIC=PASS; ACTUAL_MEDIA=NO'),
+            @('--local-editorial-playback-diagnostics-only','LOCAL_EDITORIAL_PLAYBACK_DIAGNOSTICS_SYNTHETIC=PASS; ACTUAL_MEDIA=NO')
           )) {
             $lines = @(dotnet run --project windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --no-build -- $case[0] 2>&1 | ForEach-Object { $_.ToString() })
             $exit = $LASTEXITCODE

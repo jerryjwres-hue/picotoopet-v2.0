@@ -62,8 +62,8 @@ try {
     $exports=@(& $dump /nologo /exports $dll)
     if ($LASTEXITCODE -ne 0) { throw 'R7_EXPORT_INSPECTION_FAILED' }
     $symbols=@(foreach ($line in $exports) { if ($line -match '^\s*\d+\s+[0-9A-F]+\s+[0-9A-F]+\s+(\S+)\s*$') { $Matches[1] } })
-    $expectedExports=@('R7Close','R7Open','R7SetMuted','R7SetPaused','R7Tick')
-    if ($symbols.Count -ne 5 -or (Compare-Object -CaseSensitive $expectedExports $symbols)) { throw 'R7_WRONG_DLL_ABI' }
+    $expectedExports=@('R7Close','R7GetFailureSnapshot','R7Open','R7SetMuted','R7SetPaused','R7Tick')
+    if ($symbols.Count -ne $expectedExports.Count -or (Compare-Object -CaseSensitive $expectedExports $symbols)) { throw 'R7_WRONG_DLL_ABI' }
     $deps=@(& $dump /nologo /dependents $dll)
     if ($LASTEXITCODE -ne 0) { throw 'R7_IMPORT_INSPECTION_FAILED' }
     $names=@(foreach ($line in $deps) { if($line -match '^\s+([A-Za-z0-9_.-]+\.dll)\s*$'){ $Matches[1].ToLowerInvariant() } })
@@ -80,6 +80,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'R7_NATIVE_CONTRACT_BUILD_FAILED' }
     $out=@(& $testExe)
     if ($LASTEXITCODE -ne 0 -or @($out | Where-Object { $_ -ceq 'R7_NATIVE_CONTRACT_TESTS=PASS; NO_MEDIA_DEVICE; NO_PRODUCT_INSTALL' }).Count -ne 1) { throw 'R7_NATIVE_CONTRACT_NOT_PROVEN' }
+    if (@($out | Where-Object { $_ -ceq 'R7_NATIVE_FAILURE_SNAPSHOT_TESTS=PASS; FIRST_FAILURE_PRESERVED; NO_MEDIA_DEVICE' }).Count -ne 1) { throw 'R7_NATIVE_FAILURE_SNAPSHOT_NOT_PROVEN' }
     $out | Write-Host
     $receipt=Join-Path $work 'receipt.json'
     $binding=[ordered]@{source_head=$env:GITHUB_SHA; run=$env:GITHUB_RUN_ID; attempt=$env:GITHUB_RUN_ATTEMPT; path="media-native/$leaf.dll"; sha256=$sha; size_bytes=$size;
