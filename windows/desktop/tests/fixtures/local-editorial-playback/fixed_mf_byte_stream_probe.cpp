@@ -27,6 +27,7 @@ using Microsoft::WRL::ComPtr;
 namespace {
 constexpr GUID kMp4Handler{0x271c3902,0x6095,0x4c45,{0xa2,0x2f,0x20,0x09,0x18,0x16,0xee,0x9e}};
 constexpr GUID kH264Decoder{0x62ce7e72,0x4c71,0x4d20,{0xb1,0x5d,0x45,0x28,0x31,0xa8,0x7d,0x9d}};
+constexpr DWORD kFirstVideoStream=static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
 constexpr size_t kFixtureBytes = 12996;  // 96x64, 10fps, one silent second.
 using Bytes = std::vector<BYTE>;
 
@@ -322,7 +323,7 @@ void prove(const wchar_t* fixture) {
     // Already-created fixed source: do NOT use MFCreateSourceReaderFromByteStream or URL.
     hr(MFCreateSourceReaderFromMediaSource(source.Get(),attrs.Get(),reader.GetAddressOf()),"FIXED_SOURCE_READER_FAILED");
     ComPtr<IMFMediaType> compressed;
-    hr(reader->GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM,0,compressed.GetAddressOf()),"NATIVE_H264_TYPE_FAILED");
+    hr(reader->GetNativeMediaType(kFirstVideoStream,0,compressed.GetAddressOf()),"NATIVE_H264_TYPE_FAILED");
     GUID major{}, subtype{};
     hr(compressed->GetGUID(MF_MT_MAJOR_TYPE,&major),"NATIVE_MAJOR_TYPE_FAILED");
     hr(compressed->GetGUID(MF_MT_SUBTYPE,&subtype),"NATIVE_SUBTYPE_FAILED");
@@ -330,9 +331,9 @@ void prove(const wchar_t* fixture) {
     UINT32 width{}, height{};
     hr(MFGetAttributeSize(compressed.Get(),MF_MT_FRAME_SIZE,&width,&height),"NATIVE_H264_GEOMETRY_FAILED");
     require(width==96 && height==64,"NATIVE_H264_GEOMETRY_MISMATCH");
-    hr(reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM,nullptr,compressed.Get()),"COMPRESSED_SOURCE_READER_TYPE_FAILED");
+    hr(reader->SetCurrentMediaType(kFirstVideoStream,nullptr,compressed.Get()),"COMPRESSED_SOURCE_READER_TYPE_FAILED");
     ComPtr<IMFMediaType> currentType;
-    hr(reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM,currentType.GetAddressOf()),"SOURCE_READER_CURRENT_TYPE_FAILED");
+    hr(reader->GetCurrentMediaType(kFirstVideoStream,currentType.GetAddressOf()),"SOURCE_READER_CURRENT_TYPE_FAILED");
     hr(currentType->GetGUID(MF_MT_SUBTYPE,&subtype),"SOURCE_READER_CURRENT_SUBTYPE_FAILED");
     require(subtype==MFVideoFormat_H264,"SOURCE_READER_IMPLICIT_DECODE_REJECTED");
     std::cout << "R6_FIXED_MP4_HANDLER_NULL_URL_READONLY_STREAM=PASS; COMPRESSED_H264=PASS; AUDIO_TRACKS=0\n";
@@ -351,7 +352,7 @@ void prove(const wchar_t* fixture) {
     for (int i=0;i<24 && decoded.size()<2;++i) {
         DWORD index{}, flags{}; LONGLONG time{};
         ComPtr<IMFSample> sample;
-        hr(reader->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM,0,&index,&flags,&time,sample.GetAddressOf()),
+        hr(reader->ReadSample(kFirstVideoStream,0,&index,&flags,&time,sample.GetAddressOf()),
            "H264_COMPRESSED_SAMPLE_READ_FAILED");
         if (sample) {
             HRESULT status=decoder->ProcessInput(0,sample.Get(),0);

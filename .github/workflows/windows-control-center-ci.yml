@@ -469,7 +469,7 @@ jobs:
               $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or
               (git rev-parse 'HEAD:windows/desktop/src').Trim() -cne '66cc21772dd0a5f51bdb4e1e2d3e5c53b3d2a8a7' -or
               (git rev-parse 'HEAD:src').Trim() -cne '7f43e929dad43db2842694ae9547d8bd3e96b95c' -or
-              (git rev-parse 'HEAD:windows/desktop/tests/fixtures/local-editorial-playback/fixed_mf_byte_stream_probe.cpp').Trim() -cne '00c75990c5655d1db10056047c3d3eeeb5073f79') {
+              (git rev-parse 'HEAD:windows/desktop/tests/fixtures/local-editorial-playback/fixed_mf_byte_stream_probe.cpp').Trim() -cne '1fe9c2a8e9afcbe8b0401bdc83e68c0c2c4f401c') {
             throw 'R6_DIAGNOSTIC_BUILD_EXACT_HOSTED_PROOF_ONLY'
           }
           $fixtureRoot = (Resolve-Path 'windows/desktop/tests/fixtures/local-editorial-playback').Path
@@ -499,7 +499,7 @@ jobs:
             source_head = $env:GITHUB_SHA
             workflow_run = $env:GITHUB_RUN_ID
             workflow_ref = $env:GITHUB_WORKFLOW_REF
-            git_cpp_blob = '00c75990c5655d1db10056047c3d3eeeb5073f79'
+            git_cpp_blob = '1fe9c2a8e9afcbe8b0401bdc83e68c0c2c4f401c'
             cpp_sha256 = (Get-FileHash -LiteralPath $cpp -Algorithm SHA256).Hash.ToLowerInvariant()
             exe_sha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
             exe_bytes = (Get-Item -LiteralPath $exe).Length
