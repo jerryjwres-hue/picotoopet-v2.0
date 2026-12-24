@@ -69,7 +69,46 @@ internal static class LocalEditorialStartupSmokeTests
         Check("ExistingCommand", "--p0-reconcile-rejected-wan", "00000000-0000-4000-8000-000000000001", new string('a', 64), "C:/synthetic/render.log");
         Check("ExistingCommand", "--p0-stage-delegated-wan-references", "00000000-0000-4000-8000-000000000001", new string('a', 64), new string('b', 64));
         Check("ExistingCommand", "--dev-broker-mock-child", "--session-id", "00000000-0000-4000-8000-000000000001");
+        CheckOfflineImeGate(program);
         return program;
+    }
+
+    private static void CheckOfflineImeGate(Type program)
+    {
+        // Real production route helper, injected operations only to prove the
+        // ordering and failure gate without changing this test thread's IME.
+        var gate = program.GetMethod("TryRunLocalEditorialReviewStartup", BindingFlags.Static | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("LOCAL_EDITORIAL_IME_ISOLATION_RED: offline entry guard absent");
+        (bool Handled, int Code, string Calls) Invoke(string[] args, bool isolationSucceeded)
+        {
+            var calls = new List<string>();
+            Func<bool> isolate = () => { calls.Add("isolate-current-ui-thread"); return isolationSucceeded; };
+            Func<int> review = () => { calls.Add("start-review-app"); return 37; };
+            object?[] invocation = [args, isolate, review, -1];
+            var handled = (bool)(gate.Invoke(null, invocation)
+                ?? throw new InvalidOperationException("Offline guard returned no route"));
+            return (handled, (int)(invocation[3] ?? -1), string.Join(",", calls));
+        }
+
+        var success = Invoke(ReviewArgs, true);
+        SmokeAssert.True(success.Handled && success.Code == 37
+            && success.Calls == "isolate-current-ui-thread,start-review-app",
+            "Only exact offline startup isolates once, before WPF, and preserves actual review exit code");
+        var failure = Invoke(ReviewArgs, false);
+        SmokeAssert.True(failure.Handled && failure.Code == 3
+            && failure.Calls == "isolate-current-ui-thread",
+            "Failure to isolate the offline UI thread rejects startup before any app is constructed");
+        foreach (string[] other in new string[][]
+        {
+            [], ["--LOCAL-EDITORIAL-REVIEW"], ["--local-editorial-review", "--local-editorial-review"],
+            ["--local-editorial-review", "C:/synthetic/file"], ["--self-test", "--local-editorial-review"],
+            ["--self-test"], ["--maintenance-exit"], ["--p0-media-worker"], ["--unrecognized"]
+        })
+        {
+            var result = Invoke(other, false);
+            SmokeAssert.True(!result.Handled && result.Code == 0 && result.Calls.Length == 0,
+                "Normal, invalid, and other recognized routes never touch the offline input-method guard");
+        }
     }
 
     private static void RunActualEntryOnSta(Type program)

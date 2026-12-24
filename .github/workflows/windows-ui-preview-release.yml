@@ -56,7 +56,23 @@ jobs:
         with:
           # Use the exact source HEAD, not the temporary pull-request merge commit.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          # Exact parent is needed only by the IME tests-only proof.
+          fetch-depth: ${{ (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r7-offline-ime-red-20261224') && '2' || '1' }}
 
+
+      - name: Install exact .NET SDK on IME tests-only ref
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r7-offline-ime-red-20261224'
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: windows/desktop/global.json
+
+      - name: Actual tests-only offline IME classification RED
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r7-offline-ime-red-20261224'
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          & ./scripts/ci/Invoke-R7ImeRed.ps1
+          throw 'R7_IME_RED_UNEXPECTED_RETURN_NEVER_PACKAGE'
 
       - name: Pin reviewed R7 product, native adapter and unchanged lifecycle before official acceptance
         if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224'
