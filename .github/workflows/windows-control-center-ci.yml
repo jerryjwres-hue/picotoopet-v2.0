@@ -3757,7 +3757,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $base = '61c08fc175422d860cafbcde7a4f26f5ad36ad02'
+          $base = 'bf1884fa0785ae2ba280219fea4c7385db0085f3'
           $branch = 'validation/r9-prepared-director-runtime-recovery-green-20261225'
           $ref = "refs/heads/$branch"
           $repo = 'jerryjwres-hue/picotoopet-v2.0'
@@ -3781,16 +3781,6 @@ jobs:
           }
           $expected = @(
             '.github/workflows/windows-control-center-ci.yml',
-            'windows/desktop/src/PicotooPet.Desktop.Core/Production/PreparedDirectorRuntimeIntent.cs',
-            'windows/desktop/src/PicotooPet.Desktop.Core/Production/ProductionSubmissionJournal.cs',
-            'windows/desktop/src/PicotooPet.Desktop/Program.cs',
-            'windows/desktop/src/PicotooPet.Desktop/Services/MasterVideoProcessRunner.cs',
-            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCandidateCommand.cs',
-            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeGuardEvidence.cs',
-            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeNetworkOwnership.cs',
-            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeRecoveryProof.cs',
-            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeSnapshot.cs',
-            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorRuntimeCandidateSmokeTests.cs',
             'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorRuntimeRecoverySmokeTests.cs'
           )
           $changes = @(git diff --name-only "$base..HEAD")
@@ -3835,7 +3825,7 @@ jobs:
             @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCandidateCommand.cs'; tree = '58fe58d6bb4e6020ef5222f5e2178552d8baeb3c' },
             @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCandidatePins.cs'; tree = 'df212a30bb20870a09b3042d44556c4a9ecb83e3' },
             @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeSnapshot.cs'; tree = '79b9712fb650abb2a180826bdab91b7f77dc3884' },
-            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorRuntimeRecoverySmokeTests.cs'; tree = '33fbfd2dc85bef6edbe99d254a4420afeefe8e9b' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorRuntimeRecoverySmokeTests.cs'; tree = '7a08ebdb95da25780c40aa2eef949a2deb7b7d5a' },
             @{ path = 'src/picotoopet_core'; tree = '707e8e8dfd7e38a4936f76f0343dcb2134555057' },
             @{ path = '.github/workflows/windows-ui-preview-release.yml'; tree = '930f6706577c23b80684d112db4febcacc1c3ea6' },
             @{ path = '.github/workflows/macos-core-slice-b-ci.yml'; tree = '7246539512d048de6631f9ed0cad6bf2f97736c1' },

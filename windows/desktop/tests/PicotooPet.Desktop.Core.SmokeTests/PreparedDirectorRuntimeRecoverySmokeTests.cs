@@ -151,7 +151,9 @@ internal static class PreparedDirectorRuntimeRecoverySmokeTests
         wrong=MakeProof(Pin("marker"));wrong.Outer["failure"]!["code"]="OTHER";Deny(()=>Parse(wrong),"unknown prior failure not recoverable");
         wrong=MakeProof(Pin("marker"));wrong.Outer["entry_failure_fixed"]!["stage"]="private_snapshot";Deny(()=>Parse(wrong),"prestart failure not this owned recovery");
         var badRaw=Raw(valid.Outer);var duplicate=System.Text.Encoding.UTF8.GetBytes(System.Text.Encoding.UTF8.GetString(badRaw).Replace("\"state\":\"HELD\"","\"state\":\"HELD\",\"state\":\"HELD\"",StringComparison.Ordinal));
-        Deny(()=>_parse!.Invoke(null,[duplicate,Hash(duplicate),Raw(valid.Parent),Hash(Raw(valid.Parent)),Raw(valid.Diagnostic),valid.MarkerSha]),"duplicate receipt field");
+        try{_parse!.Invoke(null,[duplicate,Hash(duplicate),Raw(valid.Parent),Hash(Raw(valid.Parent)),Raw(valid.Diagnostic),valid.MarkerSha]);}
+        catch(TargetInvocationException error)when(error.InnerException is System.Text.Json.JsonException){return;}
+        throw new InvalidOperationException("RUNTIME_RECOVERY_ACCEPTED_INVALID: duplicate receipt field");
     }
 
     private static void CheckJournal(string root)
