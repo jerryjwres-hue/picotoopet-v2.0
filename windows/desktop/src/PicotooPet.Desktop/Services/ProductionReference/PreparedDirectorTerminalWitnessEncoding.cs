@@ -23,6 +23,8 @@ internal static class PreparedDirectorTerminalWitnessEncoding
         "shot_mapping_sha256", "claim_witness_sha256", "lease_receipt_sha256", "lease_id",
         "project_attempt_id", "lease_token_sha256", "shot_task_id", "shot_id", "ordinal", "request_id",
         "recipe_sha256", "dispatcher_fingerprint", "graph_sha256", "frames", "shot_attempt", "run_id"];
+    private static readonly string[] PreviousFields = ["previous_terminal_receipt_sha256", "previous_reservation_receipt_sha256", "previous_run_id", "previous_prompt_id"];
+    private static readonly string[] RetryReservationFields = [.. ReservationFields, .. PreviousFields];
     private static readonly string[] CommonFields = [.. ReservationFields,
         "reservation_id", "reservation_witness_sha256", "reservation_receipt_sha256", "prompt_id",
         "submitted_journal_sha256", "history_sha256", "outcome"];
@@ -32,6 +34,10 @@ internal static class PreparedDirectorTerminalWitnessEncoding
     private static readonly string[] FailureFields = [.. CommonFields, "failure_code"];
     private static readonly string[] SuccessSignedFields = [.. SuccessFields, "signature"];
     private static readonly string[] FailureSignedFields = [.. FailureFields, "signature"];
+    private static readonly string[] RetrySuccessFields = [.. SuccessFields, .. PreviousFields];
+    private static readonly string[] RetryFailureFields = [.. FailureFields, .. PreviousFields];
+    private static readonly string[] RetrySuccessSignedFields = [.. RetrySuccessFields, "signature"];
+    private static readonly string[] RetryFailureSignedFields = [.. RetryFailureFields, "signature"];
     private static readonly string[] OperationalIds = ["project_task_id", "shot_task_id", "lease_id", "project_attempt_id", "run_id"];
 
     internal static byte[] UnsignedPayload(byte[] rawUnsigned) => Parse(rawUnsigned, false).Payload;
@@ -64,12 +70,13 @@ internal static class PreparedDirectorTerminalWitnessEncoding
         var outcome = PreparedDirectorJson.Text(root, "outcome");
         if (outcome is not ("succeeded" or "known_failure")) throw Invalid();
         var succeeded = outcome == "succeeded";
-        PreparedDirectorJson.Exact(root, succeeded
-            ? signed ? SuccessSignedFields : SuccessFields
-            : signed ? FailureSignedFields : FailureFields);
+        var attempt = PreparedDirectorJson.Integer(root, "shot_attempt", 1, 2);
+        PreparedDirectorJson.Exact(root, attempt == 1
+            ? succeeded ? signed ? SuccessSignedFields : SuccessFields : signed ? FailureSignedFields : FailureFields
+            : succeeded ? signed ? RetrySuccessSignedFields : RetrySuccessFields : signed ? RetryFailureSignedFields : RetryFailureFields);
         if (PreparedDirectorJson.Text(root, "schema") != SchemaId) throw Invalid();
 
-        // The inherited first-shot scope is exactly the previous proven codec. Project the validated
+        // The inherited exact attempt scope is exactly the previous proven codec. Project the validated
         // terminal object without coercion: JsonElement.WriteTo preserves raw JSON number spelling,
         // so the existing reservation decoder still rejects float/exponent/bool/string aliases.
         // Its synthetic domain here is solely for typed canonicalization, not verification or authority.
@@ -77,7 +84,7 @@ internal static class PreparedDirectorTerminalWitnessEncoding
         using (var writer = new Utf8JsonWriter(buffer))
         {
             writer.WriteStartObject();
-            foreach (var field in ReservationFields)
+            foreach (var field in attempt == 1 ? ReservationFields : RetryReservationFields)
             {
                 writer.WritePropertyName(field);
                 if (field == "schema") writer.WriteStringValue(PreparedDirectorReservationWitnessEncoding.SchemaId);
@@ -98,7 +105,12 @@ internal static class PreparedDirectorTerminalWitnessEncoding
         value["schema"] = SchemaId;
         value["reservation_id"] = reservationId;
         value["reservation_witness_sha256"] = NonzeroHex(root, "reservation_witness_sha256", 64);
-        value["reservation_receipt_sha256"] = NonzeroHex(root, "reservation_receipt_sha256", 64);
+        var reservationReceipt = NonzeroHex(root, "reservation_receipt_sha256", 64);
+        if (attempt == 2 && (reservationId == value["previous_run_id"]!.GetValue<string>()
+            || reservationReceipt == value["previous_terminal_receipt_sha256"]!.GetValue<string>()
+            || reservationReceipt == value["previous_reservation_receipt_sha256"]!.GetValue<string>()))
+            throw Invalid();
+        value["reservation_receipt_sha256"] = reservationReceipt;
         value["prompt_id"] = promptId;
         value["submitted_journal_sha256"] = NonzeroHex(root, "submitted_journal_sha256", 64);
         value["history_sha256"] = NonzeroHex(root, "history_sha256", 64);

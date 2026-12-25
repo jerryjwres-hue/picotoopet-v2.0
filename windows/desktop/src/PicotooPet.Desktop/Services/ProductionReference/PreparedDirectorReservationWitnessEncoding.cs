@@ -7,7 +7,7 @@ using PicotooPet.Desktop.Core.Contracts;
 
 namespace PicotooPet.Desktop.Services.ProductionReference;
 
-/// <summary>Pure first-shot reservation byte contract. Requires independently authenticated expected current
+/// <summary>Pure bounded two-attempt reservation byte contract. Requires independently authenticated expected current
 /// lease/shot metadata and registered key. No token handling, nonce consumption, signer, reservation or renderer.</summary>
 internal static class PreparedDirectorReservationWitnessEncoding
 {
@@ -23,6 +23,9 @@ internal static class PreparedDirectorReservationWitnessEncoding
         "project_attempt_id", "lease_token_sha256", "shot_task_id", "shot_id", "ordinal", "request_id",
         "recipe_sha256", "dispatcher_fingerprint", "graph_sha256", "frames", "shot_attempt", "run_id"];
     private static readonly string[] SignedFields = [.. UnsignedFields, "signature"];
+    private static readonly string[] RetryFields = [.. UnsignedFields, "previous_terminal_receipt_sha256",
+        "previous_reservation_receipt_sha256", "previous_run_id", "previous_prompt_id"];
+    private static readonly string[] RetrySignedFields = [.. RetryFields, "signature"];
 
     internal static byte[] UnsignedPayload(byte[] rawUnsigned) => Parse(rawUnsigned, false).Payload;
     internal static byte[] SignedPayload(byte[] rawSigned) => Parse(rawSigned, true).Payload;
@@ -50,7 +53,11 @@ internal static class PreparedDirectorReservationWitnessEncoding
         if (raw is null) throw Invalid();
         using var document = PreparedDirectorJson.Parse(raw, EnvelopeLimit);
         var root = document.RootElement;
-        PreparedDirectorJson.Exact(root, signed ? SignedFields : UnsignedFields);
+        if (root.ValueKind != JsonValueKind.Object) throw Invalid();
+        var shotAttempt = PreparedDirectorJson.Integer(root, "shot_attempt", 1, 2);
+        PreparedDirectorJson.Exact(root, shotAttempt == 1
+            ? signed ? SignedFields : UnsignedFields
+            : signed ? RetrySignedFields : RetryFields);
         if (PreparedDirectorJson.Text(root, "schema") != SchemaId
             || PreparedDirectorJson.Text(root, "producer_profile") != PreparedDirectorProjectRevision.ProducerProfileId)
             throw Invalid();
@@ -77,7 +84,7 @@ internal static class PreparedDirectorReservationWitnessEncoding
         if (ids.Count != 5) throw Invalid();
         var frames = PreparedDirectorJson.Integer(root, "frames", 49, 121);
         if (frames is not (49 or 65 or 97 or 121)) throw Invalid();
-        var shotAttempt = PreparedDirectorJson.Integer(root, "shot_attempt", 1, 1);
+
 
         // Only validated typed fields enter the canonical object. The accepted claim/lease and
         // exact shot/frame/graph provenance are authenticated by the independent expected request,
@@ -116,6 +123,22 @@ internal static class PreparedDirectorReservationWitnessEncoding
             ["shot_attempt"] = shotAttempt,
             ["run_id"] = runId,
         };
+        // The only permitted retry branch carries the immutable previous known-failure
+        // reservation/terminal identities. A pure signed shape does not itself prove failure;
+        // independently authenticated Core history and the retained local journal must do so.
+        if (shotAttempt == 2)
+        {
+            var previousRunId = CanonicalId(root, "previous_run_id");
+            var previousPromptId = CanonicalId(root, "previous_prompt_id");
+            var previousTerminal = NonzeroHex(root, "previous_terminal_receipt_sha256", 64);
+            var previousReservation = NonzeroHex(root, "previous_reservation_receipt_sha256", 64);
+            if (previousRunId != previousPromptId || ids.Contains(previousRunId) || previousTerminal == previousReservation)
+                throw Invalid();
+            value["previous_terminal_receipt_sha256"] = previousTerminal;
+            value["previous_reservation_receipt_sha256"] = previousReservation;
+            value["previous_run_id"] = previousRunId;
+            value["previous_prompt_id"] = previousPromptId;
+        }
         byte[]? signature = signed ? Convert.FromHexString(NonzeroHex(root, "signature", 128)) : null;
         byte[] prefix = Encoding.UTF8.GetBytes(SchemaId + "\n");
         byte[] canonical = CanonicalJson.Serialize(value);

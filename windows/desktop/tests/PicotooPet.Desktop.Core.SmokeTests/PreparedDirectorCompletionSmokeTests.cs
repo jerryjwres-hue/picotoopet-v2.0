@@ -28,7 +28,7 @@ internal static class PreparedDirectorCompletionSmokeTests
     private static readonly string[] RemovedReceiptFields=["terminal_receipt_sha256","state","hold_reason","can_continue","can_post","can_publish"];
     private static MethodInfo? _checkpoint,_settle,_recover;
 
-    internal static async Task RunAsync()
+    private static void InitializeFlow()
     {
         var type=typeof(ProductionExecutionService).Assembly.GetType("PicotooPet.Desktop.Services.ProductionReference.PreparedDirectorTerminalCompletion");
         SmokeAssert.True(type is not null,"PREPARED_DIRECTOR_COMPLETION_RED: flow absent");
@@ -38,6 +38,11 @@ internal static class PreparedDirectorCompletionSmokeTests
             ??throw new InvalidOperationException("PREPARED_DIRECTOR_COMPLETION_RED: historical read recovery absent");
         _checkpoint=typeof(ProductionSubmissionJournal).GetMethod("ReadSubmittedCheckpointSha256",BindingFlags.NonPublic|BindingFlags.Instance)
             ??throw new InvalidOperationException("PREPARED_DIRECTOR_COMPLETION_RED: checkpoint absent");
+    }
+
+    internal static async Task RunAsync()
+    {
+        InitializeFlow();
         var seed=Convert.FromHexString("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
         var key=new byte[32];Ed25519.GeneratePublicKey(seed,0,key,0);
         var temp=Path.GetFullPath(Path.GetTempPath());
@@ -142,12 +147,12 @@ internal static class PreparedDirectorCompletionSmokeTests
         return new(prepared,graph,reservation,receipt);
     }
 
-    private static JsonObject ExpectedTerminal(Fixture f,string checkpoint,byte[] history,bool success)
+    private static JsonObject ExpectedTerminal(Fixture f,string checkpoint,byte[] history,bool success,long terminalExpiry=Expiry)
     {
         var terminal=Clone(f.Reservation);terminal["schema"]=TerminalSchema;terminal["nonce"]=Pin(success?"success-nonce":"failure-nonce");
-        terminal["expires_unix_ms"]=Expiry;terminal["reservation_id"]=ReservationId;
+        terminal["expires_unix_ms"]=terminalExpiry;terminal["reservation_id"]=Text(f.ReservationReceipt,"reservation_id");
         terminal["reservation_witness_sha256"]=Text(f.ReservationReceipt,"reservation_witness_sha256");
-        terminal["reservation_receipt_sha256"]=Hash(Raw(f.ReservationReceipt));terminal["prompt_id"]=RunId;
+        terminal["reservation_receipt_sha256"]=Hash(Raw(f.ReservationReceipt));terminal["prompt_id"]=Text(f.Reservation,"run_id");
         terminal["submitted_journal_sha256"]=checkpoint;terminal["history_sha256"]=Hash(history);
         terminal["outcome"]=success?"succeeded":"known_failure";
         if(success)
@@ -170,11 +175,11 @@ internal static class PreparedDirectorCompletionSmokeTests
         immutable["schema"]=ReceiptSchema;
         receipt["terminal_receipt_sha256"]=Hash(Raw(immutable));
     }
-    private static JsonObject Receipt(JsonObject signed)
+    private static JsonObject Receipt(JsonObject signed,long acceptedAt=Now+1,string acceptedId=TerminalId)
     {
         var receipt=Clone(signed);foreach(var field in RemovedWitnessFields)receipt.Remove(field);
-        receipt.Remove("schema");receipt["terminal_id"]=TerminalId;receipt["terminal_witness_sha256"]=Hash(Raw(signed));
-        receipt["settled_at_unix_ms"]=Now+1;receipt["state"]=Text(signed,"outcome")=="succeeded"?"TERMINAL_SUCCEEDED":"TERMINAL_KNOWN_FAILURE";
+        receipt.Remove("schema");receipt["terminal_id"]=acceptedId;receipt["terminal_witness_sha256"]=Hash(Raw(signed));
+        receipt["settled_at_unix_ms"]=acceptedAt;receipt["state"]=Text(signed,"outcome")=="succeeded"?"TERMINAL_SUCCEEDED":"TERMINAL_KNOWN_FAILURE";
         receipt["hold_reason"]="LEASE_EXPIRED";receipt["can_continue"]=false;receipt["can_post"]=false;receipt["can_publish"]=false;
         RehashReceipt(receipt);return receipt;
     }
@@ -371,7 +376,7 @@ internal static class PreparedDirectorCompletionSmokeTests
         SmokeAssert.Equal(previous,historicalReads,"settled replay cannot query Core again");
     }
 
-    private static async Task KnownFailureAsync(string root,Fixture f,byte[] seed,byte[] key)
+    private static async Task<(ProductionSubmission Marker,byte[] RawMarker)> KnownFailureAsync(string root,Fixture f,byte[] seed,byte[] key)
     {
         var journal=new ProductionSubmissionJournal(root);using var gpu=journal.AcquireGpu();var prepared=f.Prepared;
         _=journal.CompareAndSavePreparedDirector(null,prepared,gpu);
@@ -406,5 +411,121 @@ internal static class PreparedDirectorCompletionSmokeTests
         SmokeAssert.True(proof.OutputSha256 is null && proof.OutputBytes is null,"no fake failed output");
         SmokeAssert.Equal(Text(receipt,"terminal_receipt_sha256"),proof.CoreReceiptSha256,"accepted failure receipt");
         Same(journal,settled,"durable failure retained");SmokeAssert.Equal(1,sends,"no retry during historical reconciliation");SmokeAssert.Equal(1,calls,"one accepted exact failure");
+        return (settled,File.ReadAllBytes(PathFor(root,settled)));
+    }
+
+    internal static async Task RunRetryBindingAsync()
+    {
+        InitializeFlow();
+        var seed=Convert.FromHexString("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
+        var key=new byte[32];Ed25519.GeneratePublicKey(seed,0,key,0);
+        var temp=Path.GetFullPath(Path.GetTempPath());
+        var root=Path.GetFullPath(Path.Combine(temp,"PicotooPet-R9-retry-binding-synthetic-"+Guid.NewGuid().ToString("N")));
+        SmokeAssert.True(Path.GetDirectoryName(root)==Path.TrimEndingDirectorySeparator(temp)&&!Directory.Exists(root),"isolated synthetic retry binding journal");
+        Directory.CreateDirectory(root);
+        try
+        {
+            var initial=Make(seed,key);
+            // Obtain actual persisted first known-failure marker through previous verified mock completion.
+            var (previous,bytes)=await KnownFailureAsync(Path.Combine(root,"prior"),initial,seed,key).ConfigureAwait(false);
+            // Each isolated copied synthetic marker is deliberately identical. No product journal, live
+            // lease or renderer. First mismatch is the genuine RED for the old local completion gate.
+            await RetryBindingCaseAsync(Path.Combine(root,"wrong-terminal"),initial,previous,bytes,seed,key,"terminal").ConfigureAwait(false);
+            await RetryBindingCaseAsync(Path.Combine(root,"wrong-reservation"),initial,previous,bytes,seed,key,"reservation").ConfigureAwait(false);
+            await RetryBindingCaseAsync(Path.Combine(root,"wrong-run"),initial,previous,bytes,seed,key,"run").ConfigureAwait(false);
+            await RetryBindingCaseAsync(Path.Combine(root,"exact"),initial,previous,bytes,seed,key,"exact").ConfigureAwait(false);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(seed);
+            if(Directory.Exists(root)&&Path.GetDirectoryName(Path.GetFullPath(root))==Path.TrimEndingDirectorySeparator(temp)
+                &&Path.GetFileName(root).StartsWith("PicotooPet-R9-retry-binding-synthetic-",StringComparison.Ordinal)
+                &&(File.GetAttributes(root)&FileAttributes.ReparsePoint)==0)Directory.Delete(root,recursive:true);
+        }
+    }
+
+    private static async Task RetryBindingCaseAsync(string root,Fixture initial,ProductionSubmission previous,byte[] previousBytes,
+        byte[] seed,byte[] key,string variant)
+    {
+        const long retrySubmit=1798157035000L,retryCutoff=retrySubmit+120000L,retryNow=retryCutoff+10000L,retryExpiry=retryNow+10000L;
+        const string newRun="30000000-0000-4000-8000-000000000009",newReservationId="30000000-0000-4000-8000-00000000000a";
+        const string newTerminalId="30000000-0000-4000-8000-00000000000b";
+        var prior=previous.PreparedDirector!;
+        SmokeAssert.Equal("known_failure",prior.Terminal!.Outcome,"actual retained positive previous failure");
+        var reservation=Clone(initial.Reservation);reservation["shot_attempt"]=2;
+        reservation["nonce"]=Pin("retry-reservation-nonce");reservation["expires_unix_ms"]=retrySubmit+10000L;
+        reservation["run_id"]=newRun;reservation["lease_id"]="30000000-0000-4000-8000-000000000008";
+        reservation["lease_token_sha256"]=Pin("retry-effective-token");reservation["lease_receipt_sha256"]=Pin("retry-effective-receipt");
+        reservation["previous_terminal_receipt_sha256"]=variant=="terminal"?Pin("foreign-prior-terminal"):prior.Terminal!.CoreReceiptSha256;
+        reservation["previous_reservation_receipt_sha256"]=variant=="reservation"?Pin("foreign-prior-reservation"):prior.ReservationSha256;
+        reservation["previous_run_id"]=variant=="run"?"40000000-0000-4000-8000-000000000099":prior.RunId;
+        reservation["previous_prompt_id"]=reservation["previous_run_id"]!.DeepClone();
+        var signedReserve=Sign(reservation,PreparedDirectorReservationWitnessEncoding.UnsignedPayload(Raw(reservation)),seed);
+        PreparedDirectorReservationWitnessEncoding.VerifyExact(Raw(signedReserve),Raw(reservation),key,retrySubmit);
+        var reserveReceipt=Clone(reservation);reserveReceipt.Remove("nonce");reserveReceipt.Remove("expires_unix_ms");
+        reserveReceipt["schema"]="picotoopet.prepared-director-shot-reservation/1";reserveReceipt["reservation_id"]=newReservationId;
+        reserveReceipt["reservation_witness_sha256"]=Hash(Raw(signedReserve));reserveReceipt["reserved_at_unix_ms"]=retrySubmit-1;
+        reserveReceipt["reservation_expires_unix_ms"]=retryCutoff;
+        // Current reservation is strictly self-consistent, but negative cases do not describe the
+        // exact previous failure actually retained in the local journal. A mere current receipt/signature
+        // is not sufficient to permit terminal acceptance of such a mismatched historical marker.
+        var state=prior with{Attempt=2,RunId=newRun,ReservationSha256=Hash(Raw(reserveReceipt)),
+            LeaseSha256=Text(reservation,"lease_token_sha256"),ExpiresAtUtc=DateTimeOffset.FromUnixTimeMilliseconds(retryCutoff),
+            Terminal=null,PreviousFailure=new PreparedDirectorPreviousFailure(previous.PromptId!,prior)};
+        var prepared=previous with{Phase="Prepared",PromptId=null,PreparedDirector=state};
+        var fixture=new Fixture(prepared,initial.Graph,reservation,reserveReceipt);
+        var journal=new ProductionSubmissionJournal(root);using var gpu=journal.AcquireGpu();
+        var file=PathFor(root,previous);SmokeAssert.True(!File.Exists(file),"fresh temp journal copy only");
+        File.WriteAllBytes(file,previousBytes);Same(journal,previous,"prior failed terminal raw marker re-opened intact");
+        _=journal.CompareAndSavePreparedDirector(previous,prepared,gpu);
+        var sends=0;
+        var submitted=await PreparedDirectorSubmissionFlow.SubmitOnceAsync(journal,gpu,prepared,initial.Graph,(m,_)=>Task.FromResult(m),
+            (m,g,_)=>{sends++;var envelope=PreparedDirectorRendererWire.BuildPromptEnvelope(m,g);SmokeAssert.Equal(newRun,Text(envelope,"prompt_id"),"retry uses a distinct mock run");
+                var ack=new JsonObject{["prompt_id"]=newRun,["number"]=0,["node_errors"]=new JsonObject()};
+                return Task.FromResult(PreparedDirectorRendererWire.ReadPromptId(m,Raw(ack)));},
+            ()=>DateTimeOffset.FromUnixTimeMilliseconds(retrySubmit),CancellationToken.None).ConfigureAwait(false);
+        SmokeAssert.Equal(1,sends,"one mock retry only; no real POST");
+        SmokeAssert.Equal(prior,submitted.PreparedDirector!.PreviousFailure!.State,"exact previous local failure retained");
+        var before=File.ReadAllBytes(file);var checkpoint=Checkpoint(journal,submitted,gpu);
+        SmokeAssert.Equal(Hash(before),checkpoint,"retry actual local Submitted checkpoint");
+        var oldHistory=PreparedDirectorRendererWireSmokeTests.History(initial.Graph.CopyGraph(),true);
+        var record=oldHistory[RunId]!.DeepClone().AsObject();
+        record["prompt"]![1]=newRun;record["prompt"]![3]!["client_id"]=newRun;record["prompt"]![3]!["create_time"]=retrySubmit;
+        var events=record["status"]!["messages"]!.AsArray();
+        for(var index=0;index<events.Count;index++)
+        {events[index]![1]!["prompt_id"]=newRun;events[index]![1]!["timestamp"]=retrySubmit+1000+index;}
+        var history=Raw(new JsonObject{[newRun]=record});var empty=Raw(PreparedDirectorRendererWireSmokeTests.Queue());
+        var expected=ExpectedTerminal(fixture,checkpoint,history,true,retryExpiry);var signed=SignTerminal(expected,seed);
+        PreparedDirectorTerminalWitnessEncoding.VerifyExact(Raw(signed),Raw(expected),key,retryNow);
+        var measured=Measured(expected);var receipt=Receipt(signed,retryNow+1,newTerminalId);var calls=0;
+        Task<byte[]> Accept(byte[] witness,CancellationToken _)
+        {
+            calls++;Same(journal,submitted,"exact durable retry Submitted before mock terminal acceptance");
+            SmokeAssert.True(witness.AsSpan().SequenceEqual(Raw(signed)),"exact signed retry witness");
+            return Task.FromResult(Raw(receipt));
+        }
+        if(variant=="exact")
+        {
+            var settled=await Settle(journal,gpu,fixture,submitted,empty,history,signed,expected,key,measured,Accept,()=>retryNow).ConfigureAwait(false);
+            SmokeAssert.Equal("Settled",settled.Phase,"exact prior failure scope permits mock second terminal acceptance");
+            SmokeAssert.Equal(prior,settled.PreparedDirector!.PreviousFailure!.State,"original prior proof remains immutable");
+            SmokeAssert.Equal(Text(receipt,"terminal_receipt_sha256"),settled.PreparedDirector!.Terminal!.CoreReceiptSha256,"exact accepted second terminal");
+            SmokeAssert.Equal(1,calls,"only exact second terminal reaches Core");
+            return;
+        }
+        // Old gate currently accepts this fully signed but locally mismatched previous scope.
+        // The strict completion fix must reject before the callback and preserve raw Submitted.
+        try
+        {
+            _=await Settle(journal,gpu,fixture,submitted,empty,history,signed,expected,key,measured,Accept,()=>retryNow).ConfigureAwait(false);
+        }
+        catch(InvalidDataException)
+        {
+            SmokeAssert.Equal(0,calls,"mismatched previous failure never reaches mock Core");
+            Same(journal,submitted,"mismatched prior remains original retry Submitted");
+            SmokeAssert.True(File.ReadAllBytes(file).AsSpan().SequenceEqual(before),"mismatched prior never rewrites exact marker");
+            return;
+        }
+        throw new InvalidOperationException("PREPARED_DIRECTOR_RETRY_COMPLETION_RED: previous failure mismatch accepted");
     }
 }

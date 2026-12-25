@@ -27,6 +27,12 @@ internal static class Program
                 Console.WriteLine("PREPARED_DIRECTOR_CONTINUATION_CODEC=PASS; SYNTHETIC_ED25519; NO_LIVE_AUTHORITY");
                 return 0;
             }
+            if (args.Contains("--prepared-director-retry-completion-only", StringComparer.Ordinal))
+            {
+                await PreparedDirectorCompletionSmokeTests.RunRetryBindingAsync().ConfigureAwait(false);
+                Console.WriteLine("PREPARED_DIRECTOR_RETRY_COMPLETION=PASS; SYNTHETIC_MOCK_CORE; NO_RENDERER");
+                return 0;
+            }
             if (args.Contains("--prepared-director-retry-codec-only", StringComparer.Ordinal))
             {
                 PreparedDirectorRetryWitnessSmokeTests.Run();
@@ -321,6 +327,7 @@ internal static class Program
             PreparedDirectorRetryWitnessSmokeTests.Run();
             PreparedDirectorLeaseContinuationSmokeTests.Run();
             await PreparedDirectorCompletionSmokeTests.RunAsync().ConfigureAwait(false);
+            await PreparedDirectorCompletionSmokeTests.RunRetryBindingAsync().ConfigureAwait(false);
             await VerifyEmergencyLoggerAsync().ConfigureAwait(false);
             await BusinessPipelineClientSmokeTests.RunAsync().ConfigureAwait(false);
             await StudioAssetRegistryClientSmokeTests.RunAsync().ConfigureAwait(false);
