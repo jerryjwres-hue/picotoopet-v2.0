@@ -79,7 +79,7 @@ internal static class PreparedDirectorReservationWitnessSmokeTests
         var result=Clone(unsigned);result["signature"]=Signature(alternate??Unsigned(unsigned),seed);return result;
     }
 
-    private static JsonObject Fixture(byte[] seed)
+    internal static JsonObject Fixture(byte[] seed)
     {
         // Real prior pure claim codec constructs public-synthetic claim bytes; its complete signed
         // canonical envelope, not its domain-prefixed unsigned payload hash, identifies accepted history.

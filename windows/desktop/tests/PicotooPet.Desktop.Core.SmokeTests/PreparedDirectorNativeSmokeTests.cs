@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using PicotooPet.Desktop.Core.Contracts;
+using PicotooPet.Desktop.Core.Production;
 
 namespace PicotooPet.Desktop.Core.SmokeTests;
 
@@ -184,6 +185,14 @@ internal static class PreparedDirectorNativeSmokeTests
         BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(32),2); BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(34),16);
         "data"u8.CopyTo(bytes.AsSpan(36)); BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(40),130000);
         return bytes;
+    }
+
+    // Test-only reuse of the exact closed synthetic stock fixture for prepared wire mocks.
+    internal static (PreparedDirectorProjectRevision Revision, PreparedDirectorBoundGraph Graph) MakeRendererFixture(string mode,int frames,Guid task)
+    {
+        var fixture=MakeBinding(mode,frames);
+        var revision=PreparedDirectorProjectRevision.Parse(CanonicalJson.Serialize(fixture.Project));
+        return (revision,PreparedDirectorGraphBinding.Bind(revision.Shots[0].Recipe,fixture.Original,fixture.Materials,task));
     }
 
     private sealed record BindingCase(JsonObject Project, byte[] Original, Dictionary<string, byte[]> Materials);

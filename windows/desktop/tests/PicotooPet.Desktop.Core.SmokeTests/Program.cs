@@ -15,6 +15,18 @@ internal static class Program
     {
         try
         {
+            if (args.Contains("--prepared-director-renderer-wire-only", StringComparer.Ordinal))
+            {
+                await PreparedDirectorRendererWireSmokeTests.RunAsync().ConfigureAwait(false);
+                Console.WriteLine("PREPARED_DIRECTOR_RENDERER_WIRE=PASS; SYNTHETIC_MOCK_TRANSPORT; NO_RENDERER");
+                return 0;
+            }
+            if (args.Contains("--prepared-director-terminal-only", StringComparer.Ordinal))
+            {
+                PreparedDirectorTerminalWitnessSmokeTests.Run();
+                Console.WriteLine("PREPARED_DIRECTOR_TERMINAL_CODEC=PASS; SYNTHETIC_ED25519; NO_LIVE_AUTHORITY");
+                return 0;
+            }
             if (args.Contains("--prepared-director-reservation-only", StringComparer.Ordinal))
             {
                 PreparedDirectorReservationWitnessSmokeTests.Run();
@@ -286,6 +298,8 @@ internal static class Program
             PreparedDirectorAvailabilitySmokeTests.Run();
             PreparedDirectorClaimWitnessSmokeTests.Run();
             PreparedDirectorReservationWitnessSmokeTests.Run();
+            await PreparedDirectorRendererWireSmokeTests.RunAsync().ConfigureAwait(false);
+            PreparedDirectorTerminalWitnessSmokeTests.Run();
             await VerifyEmergencyLoggerAsync().ConfigureAwait(false);
             await BusinessPipelineClientSmokeTests.RunAsync().ConfigureAwait(false);
             await StudioAssetRegistryClientSmokeTests.RunAsync().ConfigureAwait(false);
