@@ -15,6 +15,12 @@ internal static class Program
     {
         try
         {
+            if (args.Contains("--prepared-director-journal-only", StringComparer.Ordinal))
+            {
+                await PreparedDirectorJournalSmokeTests.RunAsync().ConfigureAwait(false);
+                Console.WriteLine("PREPARED_DIRECTOR_JOURNAL=PASS; SYNTHETIC_ONLY; NO_RENDERER");
+                return 0;
+            }
             if (args.Contains("--prepared-director-native-only", StringComparer.Ordinal))
             {
                 PreparedDirectorNativeSmokeTests.Run();
@@ -258,6 +264,7 @@ internal static class Program
             await GoalFinalVideoCoordinatorSmokeTests.RunAsync().ConfigureAwait(false);
             ComfyWorkflowTemplateSmokeTests.Run();
             PreparedDirectorNativeSmokeTests.Run();
+            await PreparedDirectorJournalSmokeTests.RunAsync().ConfigureAwait(false);
             await VerifyEmergencyLoggerAsync().ConfigureAwait(false);
             await BusinessPipelineClientSmokeTests.RunAsync().ConfigureAwait(false);
             await StudioAssetRegistryClientSmokeTests.RunAsync().ConfigureAwait(false);
