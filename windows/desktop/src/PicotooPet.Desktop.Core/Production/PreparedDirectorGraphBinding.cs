@@ -117,7 +117,7 @@ internal static class PreparedDirectorGraphBinding
     {
         PreparedDirectorJson.Require(path.Length is >=4 and <=1024 && char.IsAsciiLetter(path[0])
             && path[1]==':' && path[2] is '/' or '\\'
-            && !path.AsSpan(2).Contains(':') && !path.Any(static c=>c<' ' || c is '<' or '>' or '"' or '|' or '?' or '*'),
+            && !path.AsSpan(2).Contains(':') && !path.Any(static c=>c<' ' || c is '<' or '>' or '\u0022' or '|' or '?' or '*'),
             "PREPARED_DIRECTOR_LOCAL_PATH_INVALID");
         var parts=path[3..].Replace('\\','/').Split('/');
         PreparedDirectorJson.Require(parts.All(static p=>p.Length>0 && p is not ("." or "..")

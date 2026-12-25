@@ -41,7 +41,7 @@ internal static class PreparedDirectorRuntimeCandidatePaths
         foreach(var part in parts)
         {
             if(part.Length==0 || part is "." or ".." || part[^1] is '.' or ' '
-                || part.Any(static c=>c<' '||c is ':' or '<' or '>' or '"' or '|' or '?' or '*'))return false;
+                || part.Any(static c=>c<' '||c is ':' or '<' or '>' or '\u0022' or '|' or '?' or '*'))return false;
             var stem=part.Split('.')[0].TrimEnd(' ');
             if(stem.Equals("CON",StringComparison.OrdinalIgnoreCase)||stem.Equals("PRN",StringComparison.OrdinalIgnoreCase)
                 ||stem.Equals("AUX",StringComparison.OrdinalIgnoreCase)||stem.Equals("NUL",StringComparison.OrdinalIgnoreCase)

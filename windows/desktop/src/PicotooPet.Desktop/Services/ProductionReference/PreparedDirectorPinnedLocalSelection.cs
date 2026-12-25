@@ -246,7 +246,7 @@ internal sealed class PreparedDirectorPinnedLocalSelection : IDisposable
         foreach(var part in path.Split('/','\\'))
         {
             Require(part.Length>0 && part is not "." and not ".." && part[^1] is not '.' and not ' '
-                && !part.Any(static c=>c<' ' || c is ':' or '<' or '>' or '"' or '|' or '?' or '*'));
+                && !part.Any(static c=>c<' ' || c is ':' or '<' or '>' or '\u0022' or '|' or '?' or '*'));
             var stem=part.Split('.')[0].TrimEnd(' ');
             // Win32 also reserves superscript digits for its COM/LPT device names.
             Require(!(stem.Length==4 && (stem.StartsWith("COM",StringComparison.OrdinalIgnoreCase)
