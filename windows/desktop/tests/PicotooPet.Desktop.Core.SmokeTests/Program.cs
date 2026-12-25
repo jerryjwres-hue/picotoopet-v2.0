@@ -56,6 +56,12 @@ internal static class Program
                 Console.WriteLine("PREPARED_DIRECTOR_RUNTIME_RECOVERY=PASS; SYNTHETIC_FIRST_FAILURE_AND_TEMP_ARCHIVE_CAS; NO_RUNTIME_OR_REAL_MARKER");
                 return 0;
             }
+            if (args.Contains("--prepared-director-clean-stop-successor-only", StringComparer.Ordinal))
+            {
+                PreparedDirectorCleanStopSuccessorSmokeTests.Run();
+                Console.WriteLine("PREPARED_DIRECTOR_CLEAN_STOP_SUCCESSOR=PASS; SYNTHETIC_CROSS_BUILD_AND_TEMP_CUSTODY; NO_RUNTIME_OR_AUTHORITY");
+                return 0;
+            }
             if (args.Contains("--prepared-director-startup-progress-only", StringComparer.Ordinal))
             {
                 await PreparedDirectorStartupProgressSmokeTests.RunAsync().ConfigureAwait(false);
@@ -401,6 +407,7 @@ internal static class Program
             PreparedDirectorRuntimeRecoverySmokeTests.Run();
             await PreparedDirectorReviewedHostSecuritySmokeTests.RunAsync().ConfigureAwait(false);
             PreparedDirectorRuntimeRecoverySmokeTests.RunReuseRecovery();
+            PreparedDirectorCleanStopSuccessorSmokeTests.Run();
             // The actual OS fixture must run in its dedicated hosted GUI PE build. Keep
             // the normal console suite intact; the dedicated target remains mandatory.
             if (PreparedDirectorOwnedRuntimeSmokeTests.IsHostedGuiFixture())
