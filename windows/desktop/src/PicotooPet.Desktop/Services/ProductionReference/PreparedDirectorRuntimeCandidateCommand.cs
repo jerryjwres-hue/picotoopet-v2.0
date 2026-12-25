@@ -28,8 +28,12 @@ internal static class PreparedDirectorRuntimeCandidateCommand
         string successorPin,string successorPinSha,CancellationToken ct)
         =>RunCoreAsync(manifest,expectedSha,snapshotRoot,root,successorPin,successorPinSha,ct,cleanStopSuccessor:true);
 
+    internal static Task<int> RunDiagnosticHistoryAsync(string manifest,string expectedSha,string snapshotRoot,string root,
+        string historyPin,string historyPinSha,CancellationToken ct)
+        =>RunCoreAsync(manifest,expectedSha,snapshotRoot,root,historyPin,historyPinSha,ct,diagnosticHistory:true);
+
     private static async Task<int> RunCoreAsync(string manifest,string expectedSha,string? snapshotRoot,string root,
-        string? reviewedPin,string? reviewedPinSha,CancellationToken ct,bool cleanStopSuccessor=false)
+        string? reviewedPin,string? reviewedPinSha,CancellationToken ct,bool cleanStopSuccessor=false,bool diagnosticHistory=false)
     {
         using var overall=CancellationTokenSource.CreateLinkedTokenSource(ct);overall.CancelAfter(TimeSpan.FromMinutes(20));
         ct=overall.Token;string stage="process_image";
@@ -42,7 +46,10 @@ internal static class PreparedDirectorRuntimeCandidateCommand
             using var hold=P0ThreeShotAcceptanceGate.RequireRecoveryHoldAtPath(P0ThreeShotAcceptanceGate.DefaultPath);
             var journal=new ProductionSubmissionJournal(ProductionSubmissionJournal.DefaultRoot);
             using var gpu=journal.AcquireGpu();
-            using var security=cleanStopSuccessor
+            using var security=diagnosticHistory
+                ? await PreparedDirectorReviewedHostSecurityLease.OpenDiagnosticHistoryAsync(reviewedPin!,reviewedPinSha!,expectedSha,executable.Sha256,
+                    snapshotRoot!,root,journal,gpu,ct).ConfigureAwait(false)
+                : cleanStopSuccessor
                 ? await PreparedDirectorReviewedHostSecurityLease.OpenSuccessorAsync(reviewedPin!,reviewedPinSha!,expectedSha,executable.Sha256,
                     snapshotRoot!,root,journal,gpu,ct).ConfigureAwait(false)
                 : reviewedPin is null?null:await PreparedDirectorReviewedHostSecurityLease.OpenReviewedAsync(
@@ -50,9 +57,11 @@ internal static class PreparedDirectorRuntimeCandidateCommand
             using var pins=await PreparedDirectorRuntimeCandidatePins.OpenAsync(manifest,expectedSha,ct).ConfigureAwait(false);
             stage="private_snapshot";
             root=PreparedDirectorRuntimeCandidatePaths.Local(root);
-            using var snapshot=snapshotRoot is null
-                ? await pins.PrepareSnapshotAsync(root,ct).ConfigureAwait(false)
-                : await pins.ReopenSnapshotAsync(snapshotRoot,ct).ConfigureAwait(false);
+            using var snapshot=diagnosticHistory
+                ? await pins.ReopenDiagnosticSnapshotAsync(snapshotRoot!,ct).ConfigureAwait(false)
+                : snapshotRoot is null
+                    ? await pins.PrepareSnapshotAsync(root,ct).ConfigureAwait(false)
+                    : await pins.ReopenSnapshotAsync(snapshotRoot,ct).ConfigureAwait(false);
             var start=snapshotRoot is null?snapshot.CreateStartInfo()
                 :await snapshot.CreateFreshRunAsync(root,ct).ConfigureAwait(false);
             stage="owned_runtime";
@@ -271,6 +280,14 @@ internal static class PreparedDirectorOwnedRuntime
             }
             catch(Exception error)when(error is not OutOfMemoryException and not StackOverflowException){failure??=error;}
             _=await progress.TryWriteFrozenAsync(runRoot,WritePrivateAsync).ConfigureAwait(false);
+            if(snapshot.DiagnosticOnly)
+            {
+                // Do not read the mutable capture until the actual stderr task
+                // ended. Any unjoined/truncated/faulted stream is invalid evidence.
+                var captured=errorTask is not null&&errorTask.IsCompleted&&errorJoined;
+                await PreparedDirectorBootstrapMilestones.TryWriteAsync(runRoot,captured?stderr.Text():string.Empty,
+                    !captured||!errorClean||stderr.Truncated,WritePrivateAsync).ConfigureAwait(false);
+            }
         }
         if(failure is not null || result is null)throw new InvalidDataException("PREPARED_DIRECTOR_RUNTIME_CANDIDATE_HELD",failure);
         return result;
@@ -350,6 +367,7 @@ internal static class PreparedDirectorOwnedRuntime
             }
         }
         internal byte[] Bytes()=>Encoding.UTF8.GetBytes(_value.ToString());
+        internal string Text()=>_value.ToString();
     }
 
     // Only observations from the retained owned PID. Windows/driver files are measured

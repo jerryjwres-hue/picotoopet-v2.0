@@ -19,6 +19,9 @@ internal static class Program
         if (launch == LaunchMode.PreparedRuntimeReuseRecovery)
             return Services.ProductionReference.PreparedDirectorRuntimeRecoveryCommand.RunReuseAsync(
                 args[1],args[2],args[3],args[4],args[5],args[6],CancellationToken.None).GetAwaiter().GetResult();
+        if (launch == LaunchMode.PreparedRuntimeCandidateCleanStopDiagnostics)
+            return Services.ProductionReference.PreparedDirectorRuntimeCandidateCommand.RunDiagnosticHistoryAsync(
+                args[1],args[2],args[3],args[4],args[5],args[6],CancellationToken.None).GetAwaiter().GetResult();
         if (launch == LaunchMode.PreparedRuntimeCandidateCleanStopSuccessor)
             return Services.ProductionReference.PreparedDirectorRuntimeCandidateCommand.RunCleanStopSuccessorAsync(
                 args[1],args[2],args[3],args[4],args[5],args[6],CancellationToken.None).GetAwaiter().GetResult();
@@ -124,6 +127,7 @@ internal static class Program
     private const string PreparedReuseMode="--p0-prepared-runtime-candidate-reuse";
     private const string PreparedReviewedReuseMode="--p0-prepared-runtime-candidate-reuse-with-reviewed-host-security";
     private const string PreparedCleanStopSuccessorMode="--p0-prepared-runtime-candidate-reuse-with-reviewed-host-security-clean-stop-successor";
+    private const string PreparedDiagnosticHistoryMode="--p0-prepared-runtime-candidate-reuse-with-reviewed-host-security-clean-stop-diagnostics";
     private const string PreparedReuseRecoveryMode="--p0-reconcile-prepared-runtime-candidate-reuse";
     private static bool TryRunPreparedDirectorRuntimeRecoveryStartup(string[] args,
         Func<string,string,string,string,int> start,out int exitCode)
@@ -158,13 +162,20 @@ internal static class Program
     }
     private const string ReviewMode = "--local-editorial-review";
     private enum LaunchMode { Production, ReviewOnly, PreparedRuntimeCandidate, PreparedRuntimeCandidateReuse, PreparedRuntimeRecovery,
-        PreparedRuntimeCandidateReuseWithReviewedHostSecurity, PreparedRuntimeReuseRecovery, ExistingCommand, Invalid, PreparedRuntimeCandidateCleanStopSuccessor }
+        PreparedRuntimeCandidateReuseWithReviewedHostSecurity, PreparedRuntimeReuseRecovery, ExistingCommand, Invalid, PreparedRuntimeCandidateCleanStopSuccessor, PreparedRuntimeCandidateCleanStopDiagnostics }
 
     // The no-argument production entry and explicitly recognized prior commands remain
     // intact. No unknown switch or file can accidentally start the production GUI/Worker.
     private static LaunchMode ClassifyLaunch(string[] args)
     {
         if (args.Length == 0) return LaunchMode.Production;
+        if(args.Any(argument=>string.Equals(argument,PreparedDiagnosticHistoryMode,StringComparison.OrdinalIgnoreCase)))
+            return args.Length==7 && args[0]==PreparedDiagnosticHistoryMode
+                && Services.ProductionReference.PreparedDirectorRuntimeCandidatePaths.IsSafeSyntax(args[1])
+                && Services.ProductionReference.PreparedDirectorRuntimeCandidatePins.IsHash(args[2])
+                && DistinctLocalTrees(args[3],args[4])&&DistinctLocalTrees(args[3],args[5])&&DistinctLocalTrees(args[4],args[5])
+                && Services.ProductionReference.PreparedDirectorRuntimeCandidatePins.IsHash(args[6])
+                ? LaunchMode.PreparedRuntimeCandidateCleanStopDiagnostics : LaunchMode.Invalid;
         if(args.Any(argument=>string.Equals(argument,PreparedCleanStopSuccessorMode,StringComparison.OrdinalIgnoreCase)))
             return args.Length==7 && args[0]==PreparedCleanStopSuccessorMode
                 && Services.ProductionReference.PreparedDirectorRuntimeCandidatePaths.IsSafeSyntax(args[1])

@@ -299,7 +299,9 @@ jobs:
             @('--prepared-director-reviewed-host-security-only','PREPARED_DIRECTOR_REVIEWED_HOST_SECURITY=PASS; SYNTHETIC_PIN_AND_TEMP_FILE_CUSTODY; NO_PROVIDER_LOADED'),
             @('--prepared-director-reuse-recovery-only','PREPARED_DIRECTOR_REUSE_RECOVERY=PASS; SYNTHETIC_EXACT_PROOF_AND_TEMP_ARCHIVE_CAS; NO_REAL_MARKER'),
             @('--prepared-director-startup-progress-only','PREPARED_DIRECTOR_STARTUP_PROGRESS=PASS; SYNTHETIC_MONOTONIC_AND_TEMP_SIDECAR; NO_RUNTIME'),
-            @('--prepared-director-clean-stop-successor-only','PREPARED_DIRECTOR_CLEAN_STOP_SUCCESSOR=PASS; SYNTHETIC_CROSS_BUILD_AND_TEMP_CUSTODY; NO_RUNTIME_OR_AUTHORITY')
+            @('--prepared-director-clean-stop-successor-only','PREPARED_DIRECTOR_CLEAN_STOP_SUCCESSOR=PASS; SYNTHETIC_CROSS_BUILD_AND_TEMP_CUSTODY; NO_RUNTIME_OR_AUTHORITY'),
+            @('--prepared-director-diagnostic-history-only','PREPARED_DIRECTOR_DIAGNOSTIC_HISTORY=PASS; SYNTHETIC_BOUNDED_CHAIN_AND_TEMP_CUSTODY; NO_RUNTIME_OR_AUTHORITY'),
+            @('--prepared-director-bootstrap-milestones-only','PREPARED_DIRECTOR_BOOTSTRAP_MILESTONES=PASS; SYNTHETIC_CLOSED_BOUNDED_MARKERS; NO_RUNTIME')
           )) {
             $lines = @(dotnet run --project windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --no-build -- $case[0] 2>&1 | ForEach-Object { $_.ToString() })
             $code = $LASTEXITCODE
@@ -307,6 +309,42 @@ jobs:
             if ($code -ne 0 -or @($lines | Where-Object { $_ -ceq $case[1] }).Count -ne 1) { throw "R9_NATIVE_TARGET_NOT_PROVEN: $($case[0]); EXIT=$code" }
           }
           Write-Host 'R9_PREPARED_DIRECTOR_NATIVE_SYNTHETIC_TARGETS=PASS; NO_REAL_RENDERER; NO_LIVE_AUTHORITY'
+          $global:LASTEXITCODE = 0
+          exit 0
+
+      - name: R9 set up isolated exact hosted Python 3.13.12 for harmless monitor fixture
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r9-prepared-director-integrated-candidate-20261225'
+        id: r9_bootstrap_fixture_python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13.12'
+          update-environment: false
+
+      - name: R9 mandatory exact CPython first-party bounded bootstrap monitor fixture
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r9-prepared-director-integrated-candidate-20261225'
+        shell: pwsh
+        timeout-minutes: 3
+        env:
+          R9_BOOTSTRAP_FIXTURE_PYTHON: ${{ steps.r9_bootstrap_fixture_python.outputs.python-path }}
+          R9_BOOTSTRAP_FIXTURE_VERSION: ${{ steps.r9_bootstrap_fixture_python.outputs.python-version }}
+        run: |
+          & ./scripts/ci/Assert-R7HostedCheckout.ps1
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          if ($env:R9_BOOTSTRAP_FIXTURE_VERSION -cne '3.13.12' -or -not [IO.Path]::IsPathFullyQualified($env:R9_BOOTSTRAP_FIXTURE_PYTHON)) {
+            throw 'R9_EXACT_BOOTSTRAP_PYTHON_NOT_PROVEN'
+          }
+          $python = Get-Item -LiteralPath $env:R9_BOOTSTRAP_FIXTURE_PYTHON
+          if ($python.PSIsContainer -or ($python.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $python.Name -cne 'python.exe') {
+            throw 'R9_BOOTSTRAP_PYTHON_IMAGE_NOT_ORDINARY'
+          }
+          $lines = @(& $python.FullName -I -S -B windows/desktop/tests/fixtures/Test-PreparedDirectorBootstrapMilestones.py 2>&1 | ForEach-Object { $_.ToString() })
+          $code = $LASTEXITCODE
+          $lines | Write-Host
+          if ($code -ne 0 -or @($lines | Where-Object { $_ -ceq 'PREPARED_DIRECTOR_BOOTSTRAP_MONITOR=PASS; HOSTED_PYTHON_3_13_12; SYNTHETIC_BOUNDED_MONITOR; NO_RENDERER' }).Count -ne 1) {
+            throw "R9_BOOTSTRAP_MONITOR_NOT_PROVEN; EXIT=$code"
+          }
+          Write-Host 'R9_BOOTSTRAP_MONITOR_ACTUAL_SYNTHETIC=PASS; EXACT_CPYTHON_3_13_12; NO_RENDERER'
           $global:LASTEXITCODE = 0
           exit 0
 
