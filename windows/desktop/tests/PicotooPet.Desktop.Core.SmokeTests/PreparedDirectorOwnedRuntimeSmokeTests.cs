@@ -4,6 +4,7 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Reflection.PortableExecutable;
 using PicotooPet.Desktop.Core.Production;
 using PicotooPet.Desktop.Services;
 
@@ -39,6 +40,7 @@ internal static class PreparedDirectorOwnedRuntimeSmokeTests
         SmokeAssert.True(_adopt is not null && _active is not null && _limits is not null && _terminated is not null && _phase is not null && _idle is not null && _ownership is not null && _endpoint is not null
             && _readMarker is not null,"PREPARED_DIRECTOR_OWNED_RUNTIME_RED: actual owner/pipe guard absent");
         RequireHosted();
+        Console.WriteLine("OWNED_RUNTIME_GUI_PE_SUBSYSTEM=WINDOWS_GUI");
         await CheckBoundedPipeAsync().ConfigureAwait(false);
         // Pure shape negatives for addresses the fixture never binds or contacts.
         Endpoint(IPAddress.Loopback,Port,IPAddress.Any,0,2u);
@@ -134,13 +136,22 @@ internal static class PreparedDirectorOwnedRuntimeSmokeTests
         }
     }
 
-    private static void RequireHosted()
+    // The exact hosted test build must actually be a Windows GUI PE, not merely
+    // CreateNoWindow on a console PE. The actual prior fixture had a real conhost
+    // child; strict production child denial remains unchanged, with no allowlist.
+    internal static bool IsHostedGuiFixture()
     {
         if(!OperatingSystem.IsWindows() || Environment.GetEnvironmentVariable("CI")!="true"
             || Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true"
             || Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted"
-            || Path.GetFileName(Environment.ProcessPath)!="PicotooPet.Desktop.Core.SmokeTests.exe")
-            throw new InvalidOperationException("OWNED_RUNTIME_FIXTURE_REQUIRES_DISPOSABLE_WINDOWS_CI");
+            || Path.GetFileName(Environment.ProcessPath)!="PicotooPet.Desktop.Core.SmokeTests.exe")return false;
+        using var file=new FileStream(Environment.ProcessPath!,FileMode.Open,FileAccess.Read,FileShare.Read);
+        using var image=new PEReader(file);
+        return image.PEHeaders.PEHeader?.Subsystem==Subsystem.WindowsGui;
+    }
+    private static void RequireHosted()
+    {
+        if(!IsHostedGuiFixture())throw new InvalidOperationException("OWNED_RUNTIME_FIXTURE_REQUIRES_DISPOSABLE_WINDOWS_GUI_PE");
     }
     private static ProcessStartInfo Start(string arg)
     {
