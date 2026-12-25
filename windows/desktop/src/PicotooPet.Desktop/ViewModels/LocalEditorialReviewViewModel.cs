@@ -14,6 +14,7 @@ public sealed class LocalEditorialReviewViewModel : ObservableObject
     private CancellationTokenSource? _active;
     private int _generation;
     private LocalEditorialEvidence? _current;
+    private LocalEditorialProjectWorklist? _currentWorklist;
     private string _status = "选择本地剪辑工程及回执，或选择影片与兼容诊断回执。不会提交任务。";
     private string _feedback = "";
     private bool _busy;
@@ -60,6 +61,7 @@ public sealed class LocalEditorialReviewViewModel : ObservableObject
 
     public string Authority { get; } = "NONE";
     public bool CanSelect => !_busy;
+    public bool CanLoadProjectWorklist => IsOfflinePlaybackEnabled && CanSelect;
     public bool CanReadFeedback => !_busy && Current is not null && _playback is null;
     public bool IsOfflinePlaybackEnabled => _playbackEngine is not null;
     public bool CanPlay => IsOfflinePlaybackEnabled && !_busy && _playback is null
@@ -87,6 +89,11 @@ public sealed class LocalEditorialReviewViewModel : ObservableObject
             }
         }
     }
+    public LocalEditorialProjectWorklist? CurrentWorklist
+    {
+        get => _currentWorklist;
+        private set => SetProperty(ref _currentWorklist, value);
+    }
     public string Status { get => _status; private set => SetProperty(ref _status, value); }
     public string Feedback { get => _feedback; private set => SetProperty(ref _feedback, value); }
     public bool IsBusy
@@ -97,6 +104,7 @@ public sealed class LocalEditorialReviewViewModel : ObservableObject
             if (SetProperty(ref _busy, value))
             {
                 RaisePropertyChanged(nameof(CanSelect));
+                RaisePropertyChanged(nameof(CanLoadProjectWorklist));
                 RefreshPlaybackActions();
             }
         }
@@ -112,6 +120,7 @@ public sealed class LocalEditorialReviewViewModel : ObservableObject
         _active?.Cancel();
         _active = null;
         Current = null;
+        CurrentWorklist = null;
         Feedback = "";
         IsBusy = false;
         Status = "已清除本地证据；没有修改原片。";
@@ -164,6 +173,47 @@ public sealed class LocalEditorialReviewViewModel : ObservableObject
             if (marker == _generation) { _active = null; IsBusy = false; }
         }
     }
+
+    public Task LoadProjectWorklistAsync(string root, string planFile, string? cutReceipt) =>
+        LoadProjectWorklistCoreAsync(ct => LocalEditorialReviewReader.ReadProjectWorklistAsync(root, planFile, cutReceipt, ct));
+
+    internal Task LoadPinnedProjectWorklistAsync(LocalEditorialProjectSelection project, string planFile, string? cutReceipt) =>
+        LoadProjectWorklistCoreAsync(ct => LocalEditorialReviewReader.ReadPinnedProjectWorklistAsync(project, planFile, cutReceipt, ct));
+
+    private async Task LoadProjectWorklistCoreAsync(Func<CancellationToken, Task<LocalEditorialProjectWorklist>> read)
+    {
+        // Ordinary production FilmStudio never acquires this offline authoring surface, even via direct method call.
+        if (!IsOfflinePlaybackEnabled) return;
+        Clear();
+        var marker = _generation;
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        _active = cancellation;
+        IsBusy = true;
+        Status = "正在核验项目计划及明确选定的对照回执（只读）…";
+        try
+        {
+            var result = await Task.Run(() => read(cancellation.Token), cancellation.Token);
+            if (marker == _generation && !cancellation.IsCancellationRequested)
+            {
+                CurrentWorklist = result;
+                Status = "已核验本地项目计划 · 无生产或发布权限。";
+            }
+            else if (marker == _generation) Status = "核验取消或超时，未显示计划。";
+        }
+        catch (OperationCanceledException)
+        {
+            if (marker == _generation) Status = "核验取消或超时，未显示计划。";
+        }
+        catch (Exception e) when (ExpectedFileError(e))
+        {
+            if (marker == _generation) Status = "所选计划或对照回执未通过核验，未保留旧计划。";
+        }
+        finally
+        {
+            if (marker == _generation) { _active = null; IsBusy = false; }
+        }
+    }
+
 
     public async Task ReadFaceFeedbackAsync(string note)
     {

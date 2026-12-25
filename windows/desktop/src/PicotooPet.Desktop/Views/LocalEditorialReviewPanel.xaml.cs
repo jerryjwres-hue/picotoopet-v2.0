@@ -33,6 +33,8 @@ public partial class LocalEditorialReviewPanel : System.Windows.Controls.UserCon
         bool enabled = model?.IsOfflinePlaybackEnabled == true;
         OfflinePlaybackControls.IsEnabled = enabled;
         OfflinePlaybackControls.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        ProjectWorklistControls.IsEnabled = enabled;
+        ProjectWorklistControls.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private bool StillBound(LocalEditorialReviewViewModel model) =>
@@ -65,6 +67,43 @@ public partial class LocalEditorialReviewPanel : System.Windows.Controls.UserCon
             if (StillBound(model)) model.ReportSelectionInvalid();
         }
     }
+
+    private async void OpenProjectWorklist_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is not LocalEditorialReviewViewModel model || !model.CanLoadProjectWorklist) return;
+        model.Clear();
+        var folder = new Microsoft.Win32.OpenFolderDialog
+        {
+            Title = "选择本地项目目录（只读取明确选择的计划及对照回执）", Multiselect = false,
+        };
+        if (folder.ShowDialog(Window.GetWindow(this)) != true || !StillBound(model)) return;
+        try
+        {
+            using var project = LocalEditorialReviewReader.PinSelectedProject(folder.FolderName);
+            var plan = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "选择该项目的作者分镜计划 JSON", InitialDirectory = folder.FolderName,
+                Filter = "项目计划|*.json", CheckFileExists = true, Multiselect = false,
+            };
+            if (plan.ShowDialog(Window.GetWindow(this)) != true || !StillBound(model)) return;
+            var comparison = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "可选：选择同一项目的已完成剪辑回执；取消则仅查看计划",
+                InitialDirectory = folder.FolderName, Filter = "剪辑回执|*.json",
+                CheckFileExists = true, Multiselect = false,
+            };
+            string? receipt = comparison.ShowDialog(Window.GetWindow(this)) == true ? comparison.FileName : null;
+            if (StillBound(model))
+                await model.LoadPinnedProjectWorklistAsync(project, plan.FileName, receipt);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException
+            or ArgumentException or InvalidOperationException
+            or PicotooPet.Desktop.Services.QualityObservation.VisualObservationException)
+        {
+            if (StillBound(model)) model.ReportSelectionInvalid();
+        }
+    }
+
 
     private async void OpenCompatibility_Click(object sender, RoutedEventArgs e)
     {

@@ -267,6 +267,23 @@ public static partial class LocalEditorialReviewReader
         internal async Task<(JsonDocument Doc, string Sha)> JsonAsync(string path, ReceiptKind kind,
             CancellationToken ct)
         {
+            var (doc, digest) = await ReadPinnedJsonAsync(path, ct).ConfigureAwait(false);
+            try
+            {
+                ValidateEnvelope(doc.RootElement, kind);
+                return (doc, digest);
+            }
+            catch { doc.Dispose(); throw; }
+        }
+
+        // Only the new strict authoring-plan parser consumes this reader. The legacy receipt envelope
+        // validation above stays mandatory for every existing receipt kind.
+        internal Task<(JsonDocument Doc, string Sha)> ProjectPlanJsonAsync(string path, CancellationToken ct) =>
+            ReadPinnedJsonAsync(path, ct);
+
+        private async Task<(JsonDocument Doc, string Sha)> ReadPinnedJsonAsync(string path, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
             var file = Pin(path, [".json"], MaxReceiptBytes);
             var raw = new byte[checked((int)file.Stream.Length)];
             await file.Stream.ReadExactlyAsync(raw, ct).ConfigureAwait(false);
@@ -276,7 +293,6 @@ public static partial class LocalEditorialReviewReader
             try
             {
                 FinalVideoQaMediaProbe.RejectDuplicates(doc.RootElement);
-                ValidateEnvelope(doc.RootElement, kind);
                 return (doc, Convert.ToHexStringLower(SHA256.HashData(raw)));
             }
             catch { doc.Dispose(); throw; }
@@ -385,6 +401,13 @@ public static partial class LocalEditorialReviewReader
     internal static async Task<LocalEditorialEvidence> ReadPinnedCutAsync(LocalEditorialProjectSelection project,
         string assemblyReceipt, CancellationToken ct)
     {
+        using var scope = new ReadScope(project);
+        return await ReadCutWithinScopeAsync(project, assemblyReceipt, scope, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<LocalEditorialEvidence> ReadCutWithinScopeAsync(LocalEditorialProjectSelection project,
+        string assemblyReceipt, ReadScope scope, CancellationToken ct)
+    {
         var root = project.SelectedDirectory;
         var path = SafePath(assemblyReceipt);
         InsidePrefilter(root, path);
@@ -392,7 +415,6 @@ public static partial class LocalEditorialReviewReader
         Require(repair || Path.GetFileName(path) == "assembly-receipt.json", "LOCAL_EDITORIAL_ASSEMBLY_RECEIPT_REQUIRED");
         var peer = Path.Combine(Path.GetDirectoryName(path)!, "preview-receipt.json");
 
-        using var scope = new ReadScope(project);
         var (sourceDoc, receiptSha) = await scope.JsonAsync(path, repair ? ReceiptKind.NativeRepair : ReceiptKind.Assembly, ct).ConfigureAwait(false);
         using var assembly = sourceDoc;
         var (previewDoc, relatedSha) = await scope.JsonAsync(peer, repair ? ReceiptKind.RepairPreview : ReceiptKind.Preview, ct).ConfigureAwait(false);

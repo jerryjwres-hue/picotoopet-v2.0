@@ -47,6 +47,7 @@ internal static class LocalEditorialProjectWorklistSmokeTests
             // Deliberately not a reproduction of any private EDL. Several durations, including a prop insert.
             int frames = (budget ? 39 : count > 14 ? 47 : 79) + i % 4 * 7;
             int sourceFrames = frames > 97 ? 121 : frames > 49 ? 97 : 49;
+            if ((rich || budget) && i == 0) sourceFrames = 65;
             var row = new JsonObject { ["id"] = $"Q{i + 1:D2}" };
             if (budget)
             {
@@ -78,9 +79,10 @@ internal static class LocalEditorialProjectWorklistSmokeTests
                     row["start_state"] = "Initial pose";
                     row["planned_source"] = new JsonObject
                     {
-                        ["actual_source"] = null, ["approval"] = "PLANNED_ONLY", ["audio_wav"] = null,
+                        ["actual_source"] = null, ["approval"] = "PLANNED_ONLY",
+                        ["audio_wav"] = i == 0 ? JsonValue.Create(@"Z:\unavailable\opaque.wav") : null,
                         ["edit_in"] = 0, ["edit_out"] = frames, ["input_anchor"] = @"Z:\unavailable\opaque.png",
-                        ["mode"] = "I2V", ["request_frames"] = sourceFrames
+                        ["mode"] = i == 0 ? "A2V" : "I2V", ["request_frames"] = sourceFrames
                     };
                 }
             }
@@ -244,6 +246,9 @@ internal static class LocalEditorialProjectWorklistSmokeTests
             MutateAndReject(rich, j => j["cuts"]![0]!["planned_source"]!["approval"] = "APPROVED", "draft cannot claim approval");
             MutateAndReject(rich, j => j["cuts"]![0]!["planned_source"]!["gpu_authorized"] = true, "nested authority injection");
             MutateAndReject(rich, j => j["cuts"]![0]!["planned_source"]!["actual_source"] = "not a planned hint", "not a draft");
+            MutateAndReject(rich, j => j["cuts"]![0]!["planned_source"]!["audio_wav"] = null, "declared A2V mode missing source hint");
+            MutateAndReject(rich, j => j["cuts"]![0]!["planned_source"]!["edit_out"] = 100, "declared cut outside source budget");
+            MutateAndReject(budget, j => j["original_candidate_frames"] = 123, "source frame total mismatch");
             MutateAndReject(budget, j => j["plan_frames"] = 10, "budget coverage mismatch");
             MutateAndReject(budget, j => j["cuts"]![0]!["source"] = "runtime source", "not a draft");
             MutateAndReject(budget, j => j["total_frames"] = 100, "hybrid profile");
@@ -252,6 +257,14 @@ internal static class LocalEditorialProjectWorklistSmokeTests
             Reject(() => Read(reader, project, planFile), "duplicate JSON key");
             Write(planFile, Plan(101));
             Reject(() => Read(reader, project, planFile), "too many shots");
+            // Valid JSON plus trailing whitespace proves the byte cap independently of parser validity.
+            File.WriteAllText(planFile, simple.ToJsonString() + new string(' ', (1024 * 1024) + 1));
+            try
+            {
+                _ = Read(reader, project, planFile);
+                throw new InvalidOperationException("Oversized valid draft falsely accepted");
+            }
+            catch (InvalidDataException error) when (error.Message == "LOCAL_EDITORIAL_READ_LIMIT") { }
             Write(planFile, simple);
             var outsidePlan = Path.Combine(outside, "same-plan.json");
             Write(outsidePlan, simple);
@@ -292,6 +305,11 @@ internal static class LocalEditorialProjectWorklistSmokeTests
             SmokeAssert.Equal("RangeMismatch", Field<string>(Rows(shifted)[1], "State"),
                 "Equal selected length but shifted start/end does not match");
             SmokeAssert.Equal(0, Field<int>(shifted, "MatchedFrames"), "No shifted receipt coverage");
+            (string Id, int Length)[] caseSpans = [("q01", 79), ("Q02", 86)];
+            var caseDifferent = Read(reader, project, planFile, CutReceipt(project, "case-different", caseSpans));
+            SmokeAssert.Equal("Planned", Field<string>(Rows(caseDifferent)[0], "State"), "Stable receipt IDs compare ordinally");
+            SmokeAssert.Equal(86, Field<int>(caseDifferent, "MatchedFrames"), "Exact second ID and coordinates count only");
+            SmokeAssert.Equal(1, Field<int>(caseDifferent, "UnmatchedReceiptRows"), "Case-different receipt remains unmatched");
             SmokeAssert.True(Field<string>(shifted, "ReceiptSha256") != Field<string>(compared, "ReceiptSha256"),
                 "Different receipt cannot retain prior receipt identity");
             var titleEdit = (JsonObject)simple.DeepClone();
@@ -358,6 +376,9 @@ internal static class LocalEditorialProjectWorklistSmokeTests
                 var table = (DataGrid?)panel.FindName("ProjectWorklistRows")
                     ?? throw new InvalidOperationException("Missing actual worklist table");
                 SmokeAssert.True(body.Visibility == Visibility.Collapsed && !body.IsEnabled, "Unbound panel fails closed");
+                SmokeAssert.True(table.IsReadOnly && !table.CanUserAddRows && !table.CanUserDeleteRows &&
+                    !table.CanUserSortColumns && table.ClipboardCopyMode == DataGridClipboardCopyMode.None,
+                    "Actual worklist is read-only, authored order preserved, and no new clipboard action");
                 var window = new Window { Content = panel, ShowActivated = false, ShowInTaskbar = false, Width = 640, Height = 480 };
                 void Idle() => Finish(Dispatcher.CurrentDispatcher.InvokeAsync(static () => { }, DispatcherPriority.ApplicationIdle).Task);
                 void Load(LocalEditorialReviewViewModel vm, string input, string? receipt) =>
