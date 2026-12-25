@@ -394,21 +394,6 @@ internal sealed class RuntimeFilePin(FileStream stream,LocalEditorialIdentity id
         catch(BadImageFormatException error){throw new InvalidDataException("PREPARED_DIRECTOR_GUI_IMAGE_UNVERIFIED",error);}
         Recheck();
     }
-    internal void RequireConsoleExecutable()
-    {
-        Recheck();stream.Position=0;
-        try
-        {
-            using var image=new PEReader(stream,PEStreamOptions.LeaveOpen);
-            var headers=image.PEHeaders;var header=headers.PEHeader;
-            PreparedDirectorRuntimeCandidatePins.Require(header is not null && header.Subsystem==Subsystem.WindowsCui
-                && header.AddressOfEntryPoint>0 && headers.CoffHeader.Machine==Machine.Amd64
-                && (headers.CoffHeader.Characteristics&Characteristics.Dll)==0);
-        }
-        catch(BadImageFormatException error){throw new InvalidDataException("PREPARED_DIRECTOR_CUI_IMAGE_UNVERIFIED",error);}
-        Recheck();
-    }
-
     internal async Task RequireHashAsync(string expected,CancellationToken ct)
     {
         Recheck();stream.Position=0;

@@ -51,7 +51,7 @@ internal sealed class PreparedDirectorRuntimeSnapshot : IDisposable
     private string PythonDirectory=>Path.Combine(Root,_installedLayout?"standalone-env":"python");
     private string SourceDirectory=>Path.Combine(Root,_installedLayout?"ComfyUI":"source");
     private string PrimarySiteDirectory=>_installedLayout?Path.Combine(SourceDirectory,".venv","Lib","site-packages"):Path.Combine(Root,"site-packages");
-    internal string PythonExecutable=>Path.Combine(PythonDirectory,_installedLayout?"python.exe":"pythonw.exe");
+    internal string PythonExecutable=>Path.Combine(PythonDirectory,"pythonw.exe");
     internal string PythonNativeDll=>Path.Combine(PythonDirectory,"python313.dll");
     internal bool InstalledLayout=>_installedLayout;
     internal string ManifestSha256=>_manifestSha;
@@ -259,11 +259,7 @@ internal sealed class PreparedDirectorRuntimeSnapshot : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed,this);_code[PythonExecutable].RequireGuiExecutable();
     }
-    internal void RequireExpectedInterpreterImage()
-    {
-        if(!_installedLayout){RequireGuiInterpreterImage();return;}
-        ObjectDisposedException.ThrowIf(_disposed,this);_code[PythonExecutable].RequireConsoleExecutable();
-    }
+    internal void RequireExpectedInterpreterImage()=>RequireGuiInterpreterImage();
     internal void RequireInstalledPythonPath(IEnumerable<string> paths)
     {
         if(!_installedLayout)return;
@@ -379,7 +375,8 @@ sys.argv = [source+r'\main.py']+sys.argv[5:]
 runpy.run_path(sys.argv[0],run_name='__main__')
 """;
 
-    // Deliberately distinct measured CUI launch. Keep the builtin-only WAIT/G boundary,
+    // Deliberately distinct measured private layout with the proven GUI interpreter.
+    // The historical CUI process is not reproduced. Keep the builtin-only WAIT/G boundary,
     // then bind only selected mirror roots in the reviewed source-first order.
     internal const string InstalledBootstrap="""
 import sys

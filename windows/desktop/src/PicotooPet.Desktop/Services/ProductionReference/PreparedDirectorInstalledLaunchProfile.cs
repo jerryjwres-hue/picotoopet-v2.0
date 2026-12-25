@@ -8,6 +8,7 @@ namespace PicotooPet.Desktop.Services.ProductionReference;
 // A distinct candidate-only launch descriptor, never a registration or a
 // substitute for the observed historical launch. No new files are admitted:
 // the original measured runtime pins supply the entire selected code closure.
+// This exact GUI interpreter profile intentionally does not reproduce the historical CUI process.
 internal sealed class PreparedDirectorInstalledLaunchProfile : IDisposable
 {
     private const int Limit=64<<10;
@@ -37,7 +38,7 @@ internal sealed class PreparedDirectorInstalledLaunchProfile : IDisposable
             var value=doc.RootElement;PreparedDirectorJson.Exact(value,Fields);
             Require(PreparedDirectorJson.Text(value,"schema")=="picotoopet.prepared-director-installed-launch-profile/1"
                 && PreparedDirectorJson.Text(value,"state")=="MEASURED_INSTALLED_LAYOUT_CANDIDATE_ONLY"
-                && PreparedDirectorJson.Text(value,"launch_profile")=="standalone-cui-closed-selected-layout-v1"
+                && PreparedDirectorJson.Text(value,"launch_profile")=="standalone-gui-closed-selected-layout-v1"
                 && PreparedDirectorJson.Text(value,"site_policy")=="NO_SITE_USER_OR_PTH"
                 && PreparedDirectorJson.Text(value,"base_site_policy")=="EMPTY_NO_FALLBACK");
             Require(value.GetProperty("candidate_only").ValueKind==JsonValueKind.True

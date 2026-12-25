@@ -29,14 +29,17 @@ def main():
     bootstrap=match.group(1)
     py=Path(sys.executable).parent
     gui=py/"pythonw.exe"
-    require(gui.is_file() and not (gui.stat().st_file_attributes&stat.FILE_ATTRIBUTE_REPARSE_POINT),
+    gui_info=gui.lstat()
+    require(stat.S_ISREG(gui_info.st_mode) and not (gui_info.st_file_attributes&stat.FILE_ATTRIBUTE_REPARSE_POINT),
             "exact hosted GUI companion image is ordinary")
     with gui.open("rb") as image:
         require(image.read(2)==b"MZ","actual GUI interpreter DOS header")
         image.seek(0x3c);offset=struct.unpack("<I",image.read(4))[0]
-        require(64<=offset<=gui.stat().st_size-94,"actual GUI interpreter PE offset")
+        require(64<=offset<=gui_info.st_size-94,"actual GUI interpreter PE offset")
         image.seek(offset);require(image.read(6)==b"PE\0\0\x64\x86","actual GUI interpreter AMD64 PE")
+        image.seek(offset+22);require(not (struct.unpack("<H",image.read(2))[0]&0x2000),"actual GUI executable not DLL")
         image.seek(offset+24);require(struct.unpack("<H",image.read(2))[0]==0x20b,"actual GUI PE32+")
+        image.seek(offset+24+16);require(struct.unpack("<I",image.read(4))[0]>0,"actual GUI PE entrypoint")
         image.seek(offset+24+68);require(struct.unpack("<H",image.read(2))[0]==2,"actual Windows GUI subsystem")
     with tempfile.TemporaryDirectory(prefix="installed-bootstrap-fixture-") as tmp:
         run=Path(tmp)

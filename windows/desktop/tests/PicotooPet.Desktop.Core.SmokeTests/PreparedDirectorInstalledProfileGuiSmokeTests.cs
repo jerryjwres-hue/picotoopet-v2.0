@@ -23,7 +23,8 @@ internal static class PreparedDirectorInstalledProfileGuiSmokeTests
     {
         using var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
         using var pe=new PEReader(file);
-        SmokeAssert.True(pe.PEHeaders.PEHeader?.Subsystem==expected&&pe.PEHeaders.CoffHeader.Machine==Machine.Amd64
+        var header=pe.PEHeaders.PEHeader;
+        SmokeAssert.True(header is not null&&header.Subsystem==expected&&header.AddressOfEntryPoint>0&&pe.PEHeaders.CoffHeader.Machine==Machine.Amd64
             &&(pe.PEHeaders.CoffHeader.Characteristics&Characteristics.Dll)==0,"actual dedicated fixture PE subsystem");
     }
     private static MethodInfo Method(string name,BindingFlags flags)

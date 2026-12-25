@@ -56,7 +56,8 @@ internal static class PreparedDirectorRuntimeCandidateCommand
             await executable.RequireCurrentAsync(ct).ConfigureAwait(false);result["build_sha256"]=executable.Sha256;
             result["schema"]="picotoopet.prepared-director-installed-runtime-observation/1";
             result["original_runtime_manifest_sha256"]=profile.OriginalManifestSha256;
-            result["launch_profile"]="standalone-cui-closed-selected-layout-v1";
+            result["launch_profile"]="standalone-gui-closed-selected-layout-v1";
+            result["historical_cui_equivalence_claimed"]=false;
             result["site_policy"]="NO_SITE_USER_OR_PTH";result["base_site_policy"]="EMPTY_NO_FALLBACK";
             result["sampling_not_sandbox"]=true;result["snapshot_reused"]=false;
             result["reviewed_host_security_pin_sha256"]=security.PinSha256;
