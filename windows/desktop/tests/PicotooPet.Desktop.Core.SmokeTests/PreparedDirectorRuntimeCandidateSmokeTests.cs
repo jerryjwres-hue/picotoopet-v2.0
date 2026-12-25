@@ -274,6 +274,20 @@ internal static class PreparedDirectorRuntimeCandidateSmokeTests
             SmokeAssert.True(fresh.ArgumentList.Contains(Path.Combine(snapshotRoot,"source"))
                 && fresh.ArgumentList.Contains(Path.Combine(snapshotRoot,"site-packages")),"same verified private source and package roots");
             RequireArgument(fresh,"--input-directory",Path.Combine(nextRoot,"input"));RequireArgument(fresh,"--output-directory",Path.Combine(nextRoot,"output"));
+            var bind=reopened.GetType().GetMethod("RequireRunBinding",BindingFlags.NonPublic|BindingFlags.Instance)!;
+            bind.Invoke(reopened,[fresh,nextRoot,CancellationToken.None]);
+            var outputIndex=fresh.ArgumentList.IndexOf("--output-directory")+1;
+            fresh.ArgumentList[outputIndex]=Path.Combine(snapshotRoot,"output");
+            await RejectAsync(()=>{bind.Invoke(reopened,[fresh,nextRoot,CancellationToken.None]);return Task.CompletedTask;},"mutable reused descriptor cannot target old media").ConfigureAwait(false);
+            fresh.ArgumentList[outputIndex]=Path.Combine(nextRoot,"output");
+            bind.Invoke(reopened,[fresh,nextRoot,CancellationToken.None]);
+            var image=fresh.FileName;fresh.FileName=Path.Combine(f.Python,"pythonw.exe");
+            await RejectAsync(()=>{bind.Invoke(reopened,[fresh,nextRoot,CancellationToken.None]);return Task.CompletedTask;},"mutable reused descriptor cannot target original interpreter").ConfigureAwait(false);
+            fresh.FileName=image;
+            var nestedOldRun=Path.Combine(nextRoot,"nested-new-run");
+            await RejectAsync(()=> (Task)_freshRun!.Invoke(reopened,[nestedOldRun,CancellationToken.None])!,
+                "actual held previous run ancestry cannot contain a new run").ConfigureAwait(false);
+            SmokeAssert.True(!Directory.Exists(nestedOldRun),"no new directory inside earlier held run");
             SmokeAssert.True(!fresh.ArgumentList.Contains(Path.Combine(snapshotRoot,"input")) && !fresh.ArgumentList.Contains(Path.Combine(snapshotRoot,"output"))
                 && !Directory.EnumerateFileSystemEntries(Path.Combine(nextRoot,"input")).Any()
                 && !Directory.EnumerateFileSystemEntries(Path.Combine(nextRoot,"output")).Any(),"fresh per-run empty media directories only");

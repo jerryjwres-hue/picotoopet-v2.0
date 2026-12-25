@@ -31,6 +31,12 @@ internal static class Program
                 return await PreparedDirectorOwnedRuntimeSmokeTests.ChildAsync().ConfigureAwait(false);
             if (args is ["--prepared-director-owned-runtime-fixture-grandchild"])
                 return PreparedDirectorOwnedRuntimeSmokeTests.Grandchild();
+            if (args.Contains("--prepared-director-runtime-recovery-only", StringComparer.Ordinal))
+            {
+                PreparedDirectorRuntimeRecoverySmokeTests.Run();
+                Console.WriteLine("PREPARED_DIRECTOR_RUNTIME_RECOVERY=PASS; SYNTHETIC_FIRST_FAILURE_AND_TEMP_ARCHIVE_CAS; NO_RUNTIME_OR_REAL_MARKER");
+                return 0;
+            }
             if (args.Contains("--prepared-director-runtime-candidate-only", StringComparer.Ordinal))
             {
                 await PreparedDirectorRuntimeCandidateSmokeTests.RunAsync().ConfigureAwait(false);
@@ -366,6 +372,7 @@ internal static class Program
             await PreparedDirectorHostBridgeSmokeTests.RunAsync().ConfigureAwait(false);
             await PreparedDirectorLocalSelectionSmokeTests.RunAsync().ConfigureAwait(false);
             await PreparedDirectorRuntimeCandidateSmokeTests.RunAsync().ConfigureAwait(false);
+            PreparedDirectorRuntimeRecoverySmokeTests.Run();
             // The actual OS fixture must run in its dedicated hosted GUI PE build. Keep
             // the normal console suite intact; the dedicated target remains mandatory.
             if (PreparedDirectorOwnedRuntimeSmokeTests.IsHostedGuiFixture())

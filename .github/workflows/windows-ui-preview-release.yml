@@ -294,7 +294,8 @@ jobs:
             @('--prepared-director-core-transport-only','PREPARED_DIRECTOR_CORE_TRANSPORT=PASS; FAKE_HTTP_HANDLER_ONLY; NO_LIVE_AUTHORITY'),
             @('--prepared-director-host-bridge-only','PREPARED_DIRECTOR_HOST_BRIDGE=PASS; FAKE_CORE_AND_RENDERER; TEMP_ONLY; NO_LIVE_AUTHORITY'),
             @('--prepared-director-local-selection-only','PREPARED_DIRECTOR_LOCAL_SELECTION=PASS; PINNED_TEMP_ONLY; NO_RUNTIME_OR_AUTHORITY'),
-            @('--prepared-director-runtime-candidate-only','PREPARED_DIRECTOR_RUNTIME_CANDIDATE=PASS; PINNED_TEMP_SNAPSHOT_AND_MARKER; NO_RUNTIME_EXECUTED')
+            @('--prepared-director-runtime-candidate-only','PREPARED_DIRECTOR_RUNTIME_CANDIDATE=PASS; PINNED_TEMP_SNAPSHOT_AND_MARKER; NO_RUNTIME_EXECUTED'),
+            @('--prepared-director-runtime-recovery-only','PREPARED_DIRECTOR_RUNTIME_RECOVERY=PASS; SYNTHETIC_FIRST_FAILURE_AND_TEMP_ARCHIVE_CAS; NO_RUNTIME_OR_REAL_MARKER')
           )) {
             $lines = @(dotnet run --project windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --no-build -- $case[0] 2>&1 | ForEach-Object { $_.ToString() })
             $code = $LASTEXITCODE

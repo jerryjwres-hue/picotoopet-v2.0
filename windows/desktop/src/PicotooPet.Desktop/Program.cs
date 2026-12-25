@@ -16,6 +16,16 @@ internal static class Program
             Console.Out.WriteLine("PICOTOOPET_STARTUP=INVALID_ARGUMENTS");
             return 2;
         }
+        if (launch == LaunchMode.PreparedRuntimeRecovery)
+            return TryRunPreparedDirectorRuntimeRecoveryStartup(args,
+                (receipt,sha,parentSha,markerSha)=>Services.ProductionReference.PreparedDirectorRuntimeRecoveryCommand.RunAsync(
+                    receipt,sha,parentSha,markerSha,CancellationToken.None).GetAwaiter().GetResult(),
+                out var recoveryExitCode) ? recoveryExitCode : 2;
+        if (launch == LaunchMode.PreparedRuntimeCandidateReuse)
+            return TryRunPreparedDirectorRuntimeCandidateReuseStartup(args,
+                (manifest,sha,snapshot,root)=>Services.ProductionReference.PreparedDirectorRuntimeCandidateCommand.RunReuseAsync(
+                    manifest,sha,snapshot,root,CancellationToken.None).GetAwaiter().GetResult(),
+                out var reuseExitCode) ? reuseExitCode : 2;
         if (launch == LaunchMode.PreparedRuntimeCandidate)
             return TryRunPreparedDirectorRuntimeCandidateStartup(args,
                 (manifest,sha,root)=>Services.ProductionReference.PreparedDirectorRuntimeCandidateCommand.RunAsync(
@@ -101,6 +111,31 @@ internal static class Program
         return reviewApplication.Run();
     }
 
+    private const string PreparedRecoveryMode="--p0-reconcile-prepared-runtime-candidate";
+    private const string PreparedReuseMode="--p0-prepared-runtime-candidate-reuse";
+    private static bool TryRunPreparedDirectorRuntimeRecoveryStartup(string[] args,
+        Func<string,string,string,string,int> start,out int exitCode)
+    {
+        exitCode=0;
+        if(ClassifyLaunch(args)!=LaunchMode.PreparedRuntimeRecovery)return false;
+        exitCode=start(args[1],args[2],args[3],args[4]);return true;
+    }
+    private static bool TryRunPreparedDirectorRuntimeCandidateReuseStartup(string[] args,
+        Func<string,string,string,string,int> start,out int exitCode)
+    {
+        exitCode=0;
+        if(ClassifyLaunch(args)!=LaunchMode.PreparedRuntimeCandidateReuse)return false;
+        exitCode=start(args[1],args[2],args[3],args[4]);return true;
+    }
+    private static bool DistinctLocalTrees(string first,string second)
+    {
+        if(!Services.ProductionReference.PreparedDirectorRuntimeCandidatePaths.IsSafeSyntax(first)
+            || !Services.ProductionReference.PreparedDirectorRuntimeCandidatePaths.IsSafeSyntax(second))return false;
+        first=first.Replace('/','\\');second=second.Replace('/','\\');
+        return !string.Equals(first,second,StringComparison.OrdinalIgnoreCase)
+            && !first.StartsWith(second+"\\",StringComparison.OrdinalIgnoreCase)
+            && !second.StartsWith(first+"\\",StringComparison.OrdinalIgnoreCase);
+    }
     private const string PreparedCandidateMode="--p0-prepared-runtime-candidate";
     private static bool TryRunPreparedDirectorRuntimeCandidateStartup(string[] args,
         Func<string,string,string,int> start,out int exitCode)
@@ -110,13 +145,24 @@ internal static class Program
         exitCode=start(args[1],args[2],args[3]);return true;
     }
     private const string ReviewMode = "--local-editorial-review";
-    private enum LaunchMode { Production, ReviewOnly, PreparedRuntimeCandidate, ExistingCommand, Invalid }
+    private enum LaunchMode { Production, ReviewOnly, PreparedRuntimeCandidate, PreparedRuntimeCandidateReuse, PreparedRuntimeRecovery, ExistingCommand, Invalid }
 
     // The no-argument production entry and explicitly recognized prior commands remain
     // intact. No unknown switch or file can accidentally start the production GUI/Worker.
     private static LaunchMode ClassifyLaunch(string[] args)
     {
         if (args.Length == 0) return LaunchMode.Production;
+        if(args.Any(argument=>string.Equals(argument,PreparedRecoveryMode,StringComparison.OrdinalIgnoreCase)))
+            return args.Length==5 && args[0]==PreparedRecoveryMode
+                && Services.ProductionReference.PreparedDirectorRuntimeCandidatePaths.IsSafeSyntax(args[1])
+                && args.Skip(2).All(Services.ProductionReference.PreparedDirectorRuntimeCandidatePins.IsHash)
+                ? LaunchMode.PreparedRuntimeRecovery : LaunchMode.Invalid;
+        if(args.Any(argument=>string.Equals(argument,PreparedReuseMode,StringComparison.OrdinalIgnoreCase)))
+            return args.Length==5 && args[0]==PreparedReuseMode
+                && Services.ProductionReference.PreparedDirectorRuntimeCandidatePaths.IsSafeSyntax(args[1])
+                && Services.ProductionReference.PreparedDirectorRuntimeCandidatePins.IsHash(args[2])
+                && DistinctLocalTrees(args[3],args[4])
+                ? LaunchMode.PreparedRuntimeCandidateReuse : LaunchMode.Invalid;
         if(args.Any(argument=>string.Equals(argument,PreparedCandidateMode,StringComparison.OrdinalIgnoreCase)))
             return args.Length==4 && args[0]==PreparedCandidateMode
                 && Services.ProductionReference.PreparedDirectorRuntimeCandidatePaths.IsSafeSyntax(args[1])

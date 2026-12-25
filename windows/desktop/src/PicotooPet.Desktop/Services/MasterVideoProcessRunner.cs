@@ -349,13 +349,14 @@ internal sealed class WindowsProcessJob : IDisposable
 
     // The child is already at its fixed wait-before-import permit. Do not adopt any
     // unknown descendants, permit breakaway, or report a failed accounting read as empty.
-    internal bool AdoptSingle(Process root)
+    internal bool AdoptSingle(Process root)=>AdoptSingleObserved(root,null);
+    internal bool AdoptSingleObserved(Process root,Action<uint,uint,string?>? observedChild)
     {
         if (!_singleProcess || root.HasExited) return false;
         _=RequireSingleProcessLimits();
-        RequireNoObservedChild(root.Id);
+        RequireNoObservedChildWithEvidence(root.Id,observedChild);
         if (!AssignProcessToJobObject(_job,root.SafeHandle)) return false;
-        RequireNoObservedChild(root.Id);
+        RequireNoObservedChildWithEvidence(root.Id,observedChild);
         return !root.HasExited && RequireActiveProcessCount()==1;
     }
 
@@ -378,6 +379,11 @@ internal sealed class WindowsProcessJob : IDisposable
     internal uint RequireActiveProcessCount()=>RequireAccounting().ActiveProcesses;
     internal uint RequireTerminatedProcessCount()=>RequireAccounting().TotalTerminatedProcesses;
     internal uint RequireTotalProcessCount()=>RequireAccounting().TotalProcesses;
+    internal (uint Active,uint Total,uint LimitTerminated) RequireSingleProcessAccounting()
+    {
+        var actual=RequireAccounting();
+        return(actual.ActiveProcesses,actual.TotalProcesses,actual.TotalTerminatedProcesses);
+    }
 
     private BasicAccounting RequireAccounting()
     {
@@ -392,7 +398,8 @@ internal sealed class WindowsProcessJob : IDisposable
         finally{Marshal.FreeHGlobal(buffer);}
     }
 
-    internal static void RequireNoObservedChild(int rootPid)
+    internal static void RequireNoObservedChild(int rootPid)=>RequireNoObservedChildWithEvidence(rootPid,null);
+    internal static void RequireNoObservedChildWithEvidence(int rootPid,Action<uint,uint,string?>? observedChild)
     {
         if(rootPid<=0)throw new InvalidDataException("PREPARED_DIRECTOR_JOB_SCOPE_INVALID");
         var snapshot=CreateToolhelp32Snapshot(Th32csSnapProcess,0);
@@ -406,11 +413,38 @@ internal sealed class WindowsProcessJob : IDisposable
             do
             {
                 if(entry.ProcessId==(uint)rootPid)seen=true;
-                else if(entry.ParentProcessId==(uint)rootPid)throw new InvalidDataException("PREPARED_DIRECTOR_UNEXPECTED_CHILD");
+                else if(entry.ParentProcessId==(uint)rootPid)
+                {
+                    observedChild?.Invoke(entry.ProcessId,entry.ParentProcessId,entry.ExeFile);
+                    throw new InvalidDataException("PREPARED_DIRECTOR_UNEXPECTED_CHILD");
+                }
             }while(Process32Next(snapshot,ref entry));
             if(!seen || Marshal.GetLastWin32Error()!=18)throw new InvalidDataException("PREPARED_DIRECTOR_PROCESS_TABLE_UNVERIFIED");
         }
         finally{CloseHandle(snapshot);}
+    }
+    // Explicit candidate-only recovery, never kill/adopt or infer absence from failed queries.
+    // A reused PID or a remaining process reporting either old PID as parent is ambiguous/HOLD.
+    internal static void RequireCandidateRecoveryProcessesAbsent(int parentPid,int childPid)
+    {
+        if(parentPid<=0||childPid<=0||parentPid==childPid)
+            throw new InvalidDataException("PREPARED_DIRECTOR_RECOVERY_PROCESS_SCOPE_INVALID");
+        var table=CreateToolhelp32Snapshot(Th32csSnapProcess,0);
+        if(table==IntPtr.Zero||table==new IntPtr(-1))
+            throw new InvalidDataException("PREPARED_DIRECTOR_PROCESS_TABLE_UNVERIFIED");
+        try
+        {
+            var entry=new ProcessEntry{Size=(uint)Marshal.SizeOf<ProcessEntry>()};var count=0;
+            if(!Process32First(table,ref entry))throw new InvalidDataException("PREPARED_DIRECTOR_PROCESS_TABLE_UNVERIFIED");
+            do
+            {
+                if(++count>100000 || entry.ProcessId==(uint)parentPid || entry.ProcessId==(uint)childPid
+                    || entry.ParentProcessId==(uint)parentPid || entry.ParentProcessId==(uint)childPid)
+                    throw new InvalidDataException("PREPARED_DIRECTOR_RECOVERY_PROCESS_PRESENT");
+            }while(Process32Next(table,ref entry));
+            if(Marshal.GetLastWin32Error()!=18)throw new InvalidDataException("PREPARED_DIRECTOR_PROCESS_TABLE_UNVERIFIED");
+        }
+        finally{CloseHandle(table);}
     }
     public void Terminate()
     {

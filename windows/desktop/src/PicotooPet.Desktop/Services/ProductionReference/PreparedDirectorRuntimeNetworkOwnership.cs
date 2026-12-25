@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json.Nodes;
 
 namespace PicotooPet.Desktop.Services.ProductionReference;
 
@@ -25,55 +26,83 @@ internal static class PreparedDirectorRuntimeNetworkOwnership
             Require(row.State!=Listen || row.Port is not (Port or LegacyPort));
     }
 
-    internal static void RequireOwned(int pid,PreparedDirectorRuntimePhase phase)
+    internal static void RequireOwned(int pid,PreparedDirectorRuntimePhase phase)=>RequireOwnedObserved(pid,phase,null);
+    internal static void RequireOwnedObserved(int pid,PreparedDirectorRuntimePhase phase,Action<string,JsonObject>? rejected)
     {
         Require(pid>0 && phase is PreparedDirectorRuntimePhase.BeforePermit or PreparedDirectorRuntimePhase.Startup or PreparedDirectorRuntimePhase.Ready);
         var listenerCount=0;
         foreach(var row in TcpRows())
         {
-            // Existing 8188/8190 listeners cannot be adopted or allowed to coexist with
-            // this owned fixed renderer, even on another address family/interface.
+            // Same strict fixed listener and owned endpoint checks; record actual rejected
+            // row shape privately, never an arbitrary IP address or a permission.
             if(row.State==Listen && row.Port is Port or LegacyPort)
-                Require(row.Owner==(uint)pid && row.Port==Port);
+                Check(row.Owner==(uint)pid && row.Port==Port,"endpoint_listener",row,rejected);
             if(row.Owner!=(uint)pid)continue;
-            Require(phase!=PreparedDirectorRuntimePhase.BeforePermit);
-            RequireTcpEndpoint(row.Local,row.Port,row.Remote,row.RemotePort,row.State);
+            Check(phase!=PreparedDirectorRuntimePhase.BeforePermit,"endpoint_tcp",row,rejected);
+            Check(ValidTcpEndpoint(row.Local,row.Port,row.Remote,row.RemotePort,row.State),"endpoint_tcp",row,rejected);
             if(row.State==Listen)listenerCount++;
         }
-        Require(listenerCount<=1 && (phase!=PreparedDirectorRuntimePhase.Ready || listenerCount==1));
-        foreach(var row in UdpRows())Require(row.Owner!=(uint)pid);
+        if(listenerCount>1 || phase==PreparedDirectorRuntimePhase.Ready && listenerCount!=1)
+        {
+            rejected?.Invoke("endpoint_listener",new JsonObject{["listener_count"]=listenerCount});throw Invalid();
+        }
+        foreach(var row in UdpRows())
+            if(row.Owner==(uint)pid)
+            {
+                rejected?.Invoke("endpoint_udp",new JsonObject{["endpoint_owner"]=row.Owner,["endpoint_local_port"]=row.Port});
+                throw Invalid();
+            }
     }
 
-    // Candidate readiness only: a connected peer must be the exact retained parent
-    // process, not an unrelated local caller. This remains a sampled endpoint observation.
-    internal static bool HasOwnedListener(int pid)
+    // Candidate readiness only: a connected peer must be the exact retained parent.
+    internal static bool HasOwnedListener(int pid)=>HasOwnedListenerObserved(pid,null);
+    internal static bool HasOwnedListenerObserved(int pid,Action<string,JsonObject>? rejected)
     {
-        RequireOwned(pid,PreparedDirectorRuntimePhase.Startup);
+        RequireOwnedObserved(pid,PreparedDirectorRuntimePhase.Startup,rejected);
         return TcpRows().Any(row=>row.Owner==(uint)pid && row.Port==Port && row.State==Listen && row.Local.Equals(IPAddress.Loopback));
     }
-    internal static void RequireCandidateParentPeer(int pid,int parentPid)
+    internal static void RequireCandidateParentPeer(int pid,int parentPid)=>RequireCandidateParentPeerObserved(pid,parentPid,null);
+    internal static void RequireCandidateParentPeerObserved(int pid,int parentPid,Action<string,JsonObject>? rejected)
     {
         Require(pid>0 && parentPid>0 && pid!=parentPid);
         var rows=TcpRows().ToArray();
         foreach(var row in rows)
         {
             if(row.Owner!=(uint)pid || row.State==Listen || row.State is 11 or 12)continue;
-            Require(rows.Any(peer=>peer.Owner==(uint)parentPid && peer.Local.Equals(row.Remote)
+            if(!rows.Any(peer=>peer.Owner==(uint)parentPid && peer.Local.Equals(row.Remote)
                 && peer.Remote.Equals(row.Local) && peer.Port==row.RemotePort && peer.RemotePort==row.Port
-                && peer.State is >=4 and <=10));
+                && peer.State is >=4 and <=10))
+            {
+                var facts=Facts(row);facts["expected_parent_pid"]=parentPid;rejected?.Invoke("endpoint_peer",facts);throw Invalid();
+            }
         }
     }
-    // Direct real row validation is reused by the bounded byte-table parser and the
-    // pure isolated address-shape negatives. No external peer is ever dialed for testing.
-    internal static void RequireTcpEndpoint(IPAddress local,int localPort,IPAddress remote,int remotePort,uint state)
+    private static JsonObject Facts(TcpRow row)=>new(){["endpoint_owner"]=row.Owner,["endpoint_local_port"]=row.Port,
+        ["endpoint_remote_port"]=row.RemotePort,["endpoint_state"]=row.State,
+        ["endpoint_local_loopback"]=row.Local.Equals(IPAddress.Loopback),["endpoint_remote_loopback"]=row.Remote.Equals(IPAddress.Loopback)};
+    private static void Check(bool valid,string stage,TcpRow row,Action<string,JsonObject>? rejected)
     {
-        Require(local.Equals(IPAddress.Loopback) && localPort==Port);
-        if(state==Listen)
-            Require(remote.Equals(IPAddress.Any) && remotePort==0);
-        else
-            Require(state is >=4 and <=12 && remote.Equals(IPAddress.Loopback) && remotePort is >0 and <=65535);
+        if(valid)return;rejected?.Invoke(stage,Facts(row));throw Invalid();
     }
+    internal static void RequireTcpEndpoint(IPAddress local,int localPort,IPAddress remote,int remotePort,uint state)
+        =>Require(ValidTcpEndpoint(local,localPort,remote,remotePort,state));
+    private static bool ValidTcpEndpoint(IPAddress local,int localPort,IPAddress remote,int remotePort,uint state)
+        =>local.Equals(IPAddress.Loopback) && localPort==Port
+            && (state==Listen?remote.Equals(IPAddress.Any)&&remotePort==0:state is >=4 and <=12 && remote.Equals(IPAddress.Loopback)
+                && remotePort is >0 and <=65535);
 
+    // Historical candidate recovery requires observed fixed endpoints idle, no active
+    // rows owned by either retained old PID, and no UDP on those owners or fixed ports.
+    internal static void RequireCandidateRecoveryPortsIdle(int parentPid,int childPid)
+    {
+        Require(parentPid>0&&childPid>0&&parentPid!=childPid);
+        foreach(var row in TcpRows())
+            if(row.Owner==(uint)parentPid || row.Owner==(uint)childPid || row.Port is Port or LegacyPort
+                || (row.Remote.Equals(IPAddress.Loopback) && row.RemotePort is (Port or LegacyPort)))
+                Require(row.State is 1 or 11 or 12);
+        foreach(var row in UdpRows())
+            Require(row.Owner!=(uint)parentPid && row.Owner!=(uint)childPid && row.Port is not (Port or LegacyPort));
+    }
     private static IEnumerable<TcpRow> TcpRows()
     {
         var table=ReadTable(true,false);
@@ -97,9 +126,9 @@ internal static class PreparedDirectorRuntimeNetworkOwnership
     private static IEnumerable<UdpRow> UdpRows()
     {
         var table=ReadTable(false,false);
-        foreach(var index in Rows(table,12))yield return new(UIntAt(table,4+index*12+8));
+        foreach(var index in Rows(table,12))yield return new(UIntAt(table,4+index*12+8),PortAt(table,4+index*12+4));
         table=ReadTable(false,true);
-        foreach(var index in Rows(table,28))yield return new(UIntAt(table,4+index*28+24));
+        foreach(var index in Rows(table,28))yield return new(UIntAt(table,4+index*28+24),PortAt(table,4+index*28+20));
     }
 
     private static IEnumerable<int> Rows(byte[] table,int rowSize)
@@ -144,7 +173,7 @@ internal static class PreparedDirectorRuntimeNetworkOwnership
     private static void Require(bool predicate){if(!predicate)throw Invalid();}
     private static InvalidDataException Invalid()=>new("PREPARED_DIRECTOR_RUNTIME_NETWORK_UNVERIFIED");
     private sealed record TcpRow(IPAddress Local,int Port,IPAddress Remote,int RemotePort,uint State,uint Owner);
-    private sealed record UdpRow(uint Owner);
+    private sealed record UdpRow(uint Owner,int Port);
 
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("iphlpapi.dll",ExactSpelling=true)]
