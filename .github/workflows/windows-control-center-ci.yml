@@ -33,7 +33,7 @@ concurrency:
 
 jobs:
   impact:
-    if: github.ref != 'refs/heads/validation/local-editorial-playback-admission-r6-red-retry1-20261224' && github.ref != 'refs/heads/validation/local-editorial-playback-admission-r6-green-retry1-20261224' && github.ref != 'refs/heads/validation/r9-prepared-director-native-red-20261225'
+    if: github.ref != 'refs/heads/validation/local-editorial-playback-admission-r6-red-retry1-20261224' && github.ref != 'refs/heads/validation/local-editorial-playback-admission-r6-green-retry1-20261224' && github.ref != 'refs/heads/validation/r9-prepared-director-native-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-native-green-20261225'
     name: Detect Windows impact
     runs-on: ubuntu-22.04
     timeout-minutes: 5
@@ -469,6 +469,97 @@ jobs:
           $exact = @($lines | Where-Object { $_ -ceq 'PHASE2_CORE_SMOKE=FAIL | System.InvalidOperationException: PREPARED_DIRECTOR_NATIVE_RED: contract absent' })
           if ($code -ne 1 -or $exact.Count -ne 1) { throw "PREPARED_DIRECTOR_NATIVE_BASELINE_RED_WRONG_FAILURE; EXIT=$code" }
           Write-Host 'PREPARED_DIRECTOR_NATIVE_BASELINE_RED_CONFIRMED; EXIT=1; PRODUCT_UNCHANGED=TRUE; FORMAL_RELEASE=NO; NO_RENDERER; NO_MEDIA'
+          $global:LASTEXITCODE = 0
+          exit 0
+
+  # Pure R9 native contract and exact graph parity against genuine RED, no product launch or package.
+  prepared-director-native-r9-green:
+    if: github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/validation/r9-prepared-director-native-green-20261225' && inputs.runner_target == 'windows-2025'
+    name: Prepared director exact pure native contract GREEN
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      CI: "true"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+      - name: Verify exact hosted manual ref and reviewed pure contract and test trees
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = '697d0a321f8e88310332fe2f7cf812ae20770c48'
+          $branch = 'validation/r9-prepared-director-native-green-20261225'
+          $ref = "refs/heads/$branch"
+          $repo = 'jerryjwres-hue/picotoopet-v2.0'
+          $head = (git rev-parse HEAD).Trim()
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_REPOSITORY -cne $repo -or
+              $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REF -cne $ref -or
+              $env:GITHUB_REF_NAME -cne $branch -or $env:GITHUB_WORKFLOW_REF -cne "$repo/.github/workflows/windows-control-center-ci.yml@$ref" -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:GITHUB_HEAD_REF -or $head -cnotmatch '^[a-f0-9]{40}$' -or
+              $head -cne $env:GITHUB_SHA -or $head -cne $env:GITHUB_WORKFLOW_SHA) {
+            throw 'PREPARED_DIRECTOR_NATIVE_GREEN_CONTEXT_MISMATCH'
+          }
+          $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          if ($event.repository.full_name -cne $repo -or $event.ref -cnotin @($branch,$ref) -or
+              $event.PSObject.Properties.Name -contains 'pull_request' -or $event.inputs.runner_target -cne 'windows-2025') {
+            throw 'PREPARED_DIRECTOR_NATIVE_GREEN_WRONG_EVENT'
+          }
+          $parent = @(git cat-file -p HEAD | Select-String -Pattern '^parent ([a-f0-9]{40})$')
+          if ($parent.Count -ne 1 -or $parent[0].Matches[0].Groups[1].Value -cne $base) {
+            throw 'PREPARED_DIRECTOR_NATIVE_GREEN_SOURCE_MISMATCH'
+          }
+          $expected = @(
+            '.github/workflows/windows-control-center-ci.yml',
+            'windows/desktop/src/PicotooPet.Desktop.Core/Contracts/PreparedDirectorProjectContracts.cs',
+            'windows/desktop/src/PicotooPet.Desktop.Core/Production/PreparedDirectorGraphBinding.cs',
+            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorNativeSmokeTests.cs'
+          )
+          $changes = @(git diff --name-only "$base..HEAD")
+          if ($LASTEXITCODE -ne 0 -or @(Compare-Object $expected $changes -CaseSensitive).Count -ne 0) {
+            throw 'PREPARED_DIRECTOR_NATIVE_GREEN_EXTRA_CHANGE'
+          }
+          foreach ($pair in @(
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop.Core/Contracts/PreparedDirectorProjectContracts.cs'; tree = '32cbe7309206f678e3e02c8948dd4c2d03dd4d7a' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop.Core/Production/PreparedDirectorGraphBinding.cs'; tree = '3090571d025fa7c22781849d92ecb85e3fb68b11' },
+            @{ path = 'windows/desktop/src'; tree = 'b3875d7018bdf28f753d2218ecc00828f4c26c53' },
+            @{ path = 'windows/desktop/native'; tree = '4aaab6018ba125700a6207e0e84c3b357f5f5108' },
+            @{ path = 'windows/desktop/release'; tree = '5f4f2ae79a283b3ee2b65a55f069e52133d3d3b9' },
+            @{ path = 'src'; tree = '7f43e929dad43db2842694ae9547d8bd3e96b95c' },
+            @{ path = 'contracts'; tree = 'b13814015a3367d4c5aa30b7917aeeac275a9dfe' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/Program.cs'; tree = '2ff94b6389efc1be227c38b0664c9b4aa1256df8' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorNativeSmokeTests.cs'; tree = '745b71bb913389872c882a412ec789a8ae5412e8' }
+          )) {
+            if ((git rev-parse ("HEAD:" + $pair.path)).Trim() -cne $pair.tree) {
+              throw 'PREPARED_DIRECTOR_NATIVE_GREEN_TREE_OR_TEST_MISMATCH'
+            }
+          }
+          git diff --quiet HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'PREPARED_DIRECTOR_NATIVE_GREEN_DIRTY' }
+          Write-Host 'PREPARED_DIRECTOR_NATIVE_CANDIDATE_PIN=PASS; CORE_CONTRACT_NATIVE_RUNTIME_UNCHANGED=TRUE'
+      - name: Set up exact .NET SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: windows/desktop/global.json
+      - name: Build native smoke harness with warnings as errors
+        shell: pwsh
+        run: |
+          dotnet build windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --nologo -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'PREPARED_DIRECTOR_NATIVE_GREEN_HARNESS_BUILD_FAILED' }
+      - name: Confirm pure contract and five technical graph golden SHA parity, no renderer
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $lines = @(dotnet run --project windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --no-build -- --prepared-director-native-only 2>&1 | ForEach-Object { $_.ToString() })
+          $code = $LASTEXITCODE
+          $lines | Write-Host
+          $exact = @($lines | Where-Object { $_ -ceq 'PREPARED_DIRECTOR_NATIVE_CONTRACT=PASS; SYNTHETIC_ONLY; NO_RENDERER' })
+          if ($code -ne 0 -or $exact.Count -ne 1) { throw "PREPARED_DIRECTOR_NATIVE_TARGETED_GREEN_NOT_PROVEN; EXIT=$code" }
+          Write-Host 'PREPARED_DIRECTOR_NATIVE_TARGETED_GREEN_CONFIRMED; FIVE_GOLDEN_GRAPHS_AND_PROJECT_CANONICAL_SHA; FORMAL_RELEASE=NO; NO_RENDERER; NO_MEDIA'
           $global:LASTEXITCODE = 0
           exit 0
 

@@ -104,6 +104,13 @@ internal static class PreparedDirectorNativeSmokeTests
         }
         SmokeAssert.Equal("148fddacdf5a232a32124cff02726c4ff03773b8963edca48408c86782e57d01",
             (string)Property(Parse(Revision()), "CanonicalDigest"), "independent Python golden project SHA");
+        // Python strict JSON accepts lexical -0 as value zero; the typed canonical identity normalizes it.
+        var zero = Revision(1); RecipeOf(zero)["seed"] = 0UL;
+        var zeroCanonical = (string)Property(Parse(zero), "CanonicalDigest");
+        var negativeZero = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(Raw(zero))
+            .Replace("\"seed\":0", "\"seed\":-0", StringComparison.Ordinal)
+            .Replace("\"start_frame\":0", "\"start_frame\":-0", StringComparison.Ordinal));
+        SmokeAssert.Equal(zeroCanonical,(string)Property(Parse(negativeZero),"CanonicalDigest"),"negative-zero value parity with Python");
         var baseline = (string)Property(Parse(Revision()), "CanonicalDigest");
         Action<JsonObject>[] identityChanges =
         [ p=>p["plan_sha256"]=Hash("new plan"), p=>RecipeOf(p)["recipe_sha256"]=Hash("new recipe"),
