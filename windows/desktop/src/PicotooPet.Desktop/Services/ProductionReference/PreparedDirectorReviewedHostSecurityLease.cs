@@ -140,6 +140,46 @@ internal sealed class PreparedDirectorReviewedHostSecurityLease:IDisposable
         catch{scope.Dispose();throw;}
     }
 
+    // Only the explicit bounded /2 diagnostic route opens this history context.
+    // Current process, port, pending, flux and module checks are the same held
+    // candidate safeguards, without requiring absence of our own later marker.
+    internal static Task<PreparedDirectorReviewedHostSecurityLease> OpenDiagnosticHistoryAsync(string pinPath,string pinSha,
+        string manifestSha,string buildSha,string snapshotRoot,string freshRoot,ProductionSubmissionJournal journal,
+        ProductionSubmissionJournal.GpuLease gpu,CancellationToken ct)
+        =>OpenDiagnosticHistoryCoreAsync(pinPath,pinSha,manifestSha,buildSha,snapshotRoot,freshRoot,ProductionSubmissionJournal.DefaultRoot,
+            journal,gpu,VerifyAuthenticodePinned,ReadRegistration,ReadHeldNtName,WindowsProcessJob.RequireCandidateRecoveryProcessesAbsent,
+            PreparedDirectorRuntimeNetworkOwnership.RequireCandidateRecoveryPortsIdle,ct);
+
+    private static async Task<PreparedDirectorReviewedHostSecurityLease> OpenDiagnosticHistoryCoreAsync(string pinPath,string pinSha,
+        string manifestSha,string buildSha,string snapshotRoot,string freshRoot,string journalRoot,ProductionSubmissionJournal journal,
+        ProductionSubmissionJournal.GpuLease gpu,Func<string,SafeFileHandle,JsonObject> verify,Func<string,JsonObject> registry,
+        Func<SafeFileHandle,string> heldName,Action<int,int> requireProcessesAbsent,Action<int,int> requirePortsIdle,CancellationToken ct)
+    {
+        gpu.RequireOwnedBy(journal);ct.ThrowIfCancellationRequested();Require(journal.Pending(pruneSettled:false).Count==0);
+        var scope=new RuntimeFileScope();
+        try
+        {
+            var proof=await PreparedDirectorRuntimeDiagnosticHistoryProof.ReadAsync(scope,pinPath,pinSha,manifestSha,buildSha,
+                snapshotRoot,freshRoot,journalRoot,ct).ConfigureAwait(false);
+            void Current(CancellationToken token)
+            {
+                token.ThrowIfCancellationRequested();gpu.RequireOwnedBy(journal);scope.Recheck(token);
+                Require(journal.Pending(pruneSettled:false).Count==0);
+                Require(!PreparedDirectorRuntimeCandidatePins.PathExists(Path.Combine(proof.JournalRoot,"flux-draft-in-progress.json")));
+                foreach(var pair in proof.Pairs)requireProcessesAbsent(pair.Parent,pair.Child);
+                foreach(var pair in proof.Pairs)requirePortsIdle(pair.Parent,pair.Child);
+                scope.Recheck(token);PreparedDirectorRuntimeDiagnosticHistoryProof.RequireMembership(proof.ProofRoot,proof.ProofLeaves,token);
+                token.ThrowIfCancellationRequested();
+            }
+            Current(ct);
+            var lease=await OpenModuleLeaseAsync(scope,proof.FutureParent,proof.FreshRoot,pinSha,proof.Module,
+                verify,registry,heldName,ct).ConfigureAwait(false);
+            try{Current(ct);lease._successorPreStart=Current;return lease;}
+            catch{lease.Dispose();throw;}
+        }
+        catch{scope.Dispose();throw;}
+    }
+
     // One private deterministic boundary. Only OpenReviewedAsync is called by the
     // candidate route with hardwired actual measurement; synthetic fixtures use
     // reflection and owned temporary files, never live registry or a provider.

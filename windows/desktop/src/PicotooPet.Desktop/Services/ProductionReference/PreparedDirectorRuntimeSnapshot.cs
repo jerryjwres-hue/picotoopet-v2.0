@@ -18,7 +18,7 @@ internal sealed class PreparedDirectorRuntimeSnapshot : IDisposable
     private readonly string _manifestSha,_models;
     private readonly PreparedDirectorRuntimeCandidatePins.RuntimeEntry[] _entries;
     private readonly LocalEditorialIdentity[] _originalRoots;
-    private readonly bool _fresh;
+    private readonly bool _fresh,_diagnostic;
     private readonly RuntimeFileScope _scope=new();
     private readonly Dictionary<string,RuntimeFilePin> _code=new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string,PreparedDirectorRuntimeCandidatePins.RuntimeEntry> _codeEntries=new(StringComparer.OrdinalIgnoreCase);
@@ -30,11 +30,15 @@ internal sealed class PreparedDirectorRuntimeSnapshot : IDisposable
 
     internal PreparedDirectorRuntimeSnapshot(string manifestSha,string models,
         PreparedDirectorRuntimeCandidatePins.RuntimeEntry[] entries,LocalEditorialIdentity[] originalRoots,bool fresh)
-    {_manifestSha=manifestSha;_models=models;_entries=entries;_originalRoots=originalRoots;_fresh=fresh;}
+        :this(manifestSha,models,entries,originalRoots,fresh,diagnostic:false){}
+    internal PreparedDirectorRuntimeSnapshot(string manifestSha,string models,
+        PreparedDirectorRuntimeCandidatePins.RuntimeEntry[] entries,LocalEditorialIdentity[] originalRoots,bool fresh,bool diagnostic)
+    {_manifestSha=manifestSha;_models=models;_entries=entries;_originalRoots=originalRoots;_fresh=fresh;_diagnostic=diagnostic;Require(!diagnostic||!fresh);}
 
     internal string Root=>_root??throw new InvalidOperationException("PREPARED_DIRECTOR_RUNTIME_SNAPSHOT_ABSENT");
     internal string PythonExecutable=>Path.Combine(Root,"python","pythonw.exe");
     internal string ManifestSha256=>_manifestSha;
+    internal bool DiagnosticOnly=>_diagnostic;
 
     internal async Task CreateAsync(string root,IReadOnlyDictionary<string,RuntimeFilePin> sources,CancellationToken ct)
     {
@@ -68,6 +72,24 @@ internal sealed class PreparedDirectorRuntimeSnapshot : IDisposable
             await pin.RequireHashAsync(item.Sha256,ct).ConfigureAwait(false);_code.Add(destination,pin);_codeEntries.Add(destination,item);
         }
         RequireExactMembership(ct);
+        if(_diagnostic)RequireDiagnosticCodeMap();
+    }
+
+    // These exact measured public code identities are the only line-map admission.
+    // The existing snapshot read/hash already holds each leaf. No new source file,
+    // import path, dependency, manifest, registry or cache entry is admitted.
+    private void RequireDiagnosticCodeMap()
+    {
+        void Code(string relative,string expected)
+        {
+            var path=Relative(Root,relative);
+            Require(TryRequirePrivateModule(path,out var actual)&&actual==expected);
+        }
+        Code("source/main.py","baaa16d69ee78e08c490eeec20bf27c56b746c070f76cc05b4aa13cbc616bcef");
+        Code("source/utils/mime_types.py","79924df98bc7283d8688e4a8304b7f0780c1c77eb9b16f62f61bbb207d06fa18");
+        Code("python/Lib/mimetypes.py","a6074f9516d69b046c97f75392ad0cc5eb3ab1b9c17ef3ba6731e2d9db12dd43");
+        Code("site-packages/torch/__init__.py","51f02753e29e0fcedd4250bc54c66435a7f9903b0603778b585d4b2ffa79f6be");
+        Code("source/comfy/utils.py","9a37b484d66f03a2f33e7c4bf1d6a38d6944a77cf09b6b8b149a26c179d69abd");
     }
 
     private byte[] SnapshotMarker()=>CanonicalJson.Serialize(new JsonObject{
@@ -247,7 +269,7 @@ internal sealed class PreparedDirectorRuntimeSnapshot : IDisposable
         start.Environment["TORCHINDUCTOR_CACHE_DIR"]=Path.Combine(root,"cache","torch-inductor");
         start.Environment["TRITON_CACHE_DIR"]=Path.Combine(root,"cache","triton");
         start.Environment["MPLCONFIGDIR"]=Path.Combine(root,"cache","mpl");
-        string[] arguments=["-I","-S","-B","-c",Bootstrap,Path.Combine(Root,"python"),Path.Combine(Root,"source"),
+        string[] arguments=["-I","-S","-B","-c",_diagnostic?DiagnosticBootstrap():Bootstrap,Path.Combine(Root,"python"),Path.Combine(Root,"source"),
             Path.Combine(Root,"site-packages"),root,"--offline","--disable-all-custom-nodes","--disable-api-nodes","--disable-auto-launch",
             "--listen","127.0.0.1","--port","8190","--base-directory",Path.Combine(root,"base"),
             "--input-directory",Path.Combine(root,"input"),"--output-directory",Path.Combine(root,"output"),
@@ -255,6 +277,17 @@ internal sealed class PreparedDirectorRuntimeSnapshot : IDisposable
             "--extra-model-paths-config",aliases,"--front-end-root",Path.Combine(root,"web"),"--preview-method","none","--database-url","sqlite:///:memory:"];
         foreach(var argument in arguments)start.ArgumentList.Add(argument);
         return start;
+    }
+
+    private static string DiagnosticBootstrap()
+    {
+        const string call="runpy.run_path(sys.argv[0],run_name='__main__')";
+        var position=Bootstrap.IndexOf(call,StringComparison.Ordinal);
+        Require(position>=0&&Bootstrap.LastIndexOf(call,StringComparison.Ordinal)==position);
+        // Preserve the exact original setup, including G gate and the original
+        // module observer, before arming the bounded first-party instrumentation.
+        return Bootstrap[..position]+PreparedDirectorBootstrapMilestones.MonitorCode+"\n"+
+            PreparedDirectorBootstrapMilestones.InvokeMonitor+Bootstrap[(position+call.Length)..];
     }
 
     // Fixed bootstrap. Only builtin sys is imported before the retained-parent permit.

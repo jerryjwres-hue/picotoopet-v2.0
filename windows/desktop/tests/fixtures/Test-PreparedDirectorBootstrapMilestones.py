@@ -130,16 +130,63 @@ def main():
     require([x[0] for x in limited] == [0, 91], "cap terminal not unique")
     tool_clean()
 
-    # A foreign monitor is never stolen, disabled, or globally restarted.
-    sys.monitoring.use_tool_id(4,"synthetic-existing-owner")
-    called = []
+    # A diagnostic callback's transient output error must disable its own machinery
+    # and not suppress the normal harmless application result/exception semantics.
+    class FailOnce(io.StringIO):
+        def __init__(self):
+            super().__init__()
+            self.failed = False
+        def write(self, text):
+            if text.startswith("PICOTOOPET_BOOTSTRAP_STAGE_V1 1 ") and not self.failed:
+                self.failed = True
+                raise OSError("synthetic output error")
+            return super().write(text)
+    flaky = FailOnce()
+    callback_code = compile("value=1\nvalue+=1\n", "synthetic/callback-error.py", "exec")
+    callback_target = {("synthetic/callback-error.py", "<module>", 1): {1: 1, 2: 2}}
+    body_state = {}
+    with contextlib.redirect_stderr(flaky):
+        engine(lambda: exec(callback_code, body_state), callback_target, 20, 65536)
+    require(flaky.failed and body_state["value"] == 2, "mid-run monitor failure altered ordinary harmless app")
+    require([x[0] for x in rows(flaky.getvalue())] == [0, 92], "callback failure terminal or later events")
+    tool_clean(callback_code)
+
+    # Simulate a cleanup API failure AFTER actually releasing our own tool.
+    # Ordinary return must now fail closed, and on exceptional unwind the
+    # application's original exception must not be replaced.
+    real_monitor = sys.monitoring
+    class CleanupFailure:
+        def __getattr__(self, name):
+            return getattr(real_monitor, name)
+        def free_tool_id(self, tool):
+            real_monitor.free_tool_id(tool)
+            raise RuntimeError("synthetic cleanup failure")
+    sys.monitoring = CleanupFailure()
     try:
-        _, unavailable, _, _ = capture(engine, lambda: called.append(True), {}, expected_exception=SystemExit)
-        require(not called and [x[0] for x in unavailable] == [94], "setup unavailable did not hold")
-        require(sys.monitoring.get_tool(4) == "synthetic-existing-owner" and sys.monitoring.get_tool(3) is None, "foreign tool modified")
+        done = []
+        _, failed_cleanup, _, _ = capture(engine, lambda: done.append(True), {}, expected_exception=SystemExit)
+        require(done == [True] and failed_cleanup[-1][0] == 92, "successful app return with unverifiable cleanup did not hold")
+        def app_exception():
+            raise ValueError("original harmless exception")
+        _, failed_exception, _, error = capture(engine, app_exception, {}, expected_exception=ValueError)
+        require(str(error) == "original harmless exception" and failed_exception[-1][0] == 92,
+                "cleanup failure replaced original application exception")
     finally:
-        sys.monitoring.free_tool_id(4)
+        sys.monitoring = real_monitor
     tool_clean()
+
+    # A foreign monitor is never stolen, disabled, or globally restarted.
+    for occupied in (3, 4):
+        sys.monitoring.use_tool_id(occupied,"synthetic-existing-owner")
+        called = []
+        try:
+            _, unavailable, _, _ = capture(engine, lambda: called.append(True), {}, expected_exception=SystemExit)
+            require(not called and [x[0] for x in unavailable] == [94], "setup unavailable did not hold")
+            require(sys.monitoring.get_tool(occupied) == "synthetic-existing-owner"
+                    and sys.monitoring.get_tool(7-occupied) is None, "foreign tool modified")
+        finally:
+            sys.monitoring.free_tool_id(occupied)
+        tool_clean()
     print("PREPARED_DIRECTOR_BOOTSTRAP_MONITOR=PASS; HOSTED_PYTHON_3_13_12; SYNTHETIC_BOUNDED_MONITOR; NO_RENDERER")
     return 0
 

@@ -249,6 +249,13 @@ internal sealed class PreparedDirectorRuntimeCandidatePins : IDisposable
         try{await snapshot.ReopenAsync(runRoot,ct).ConfigureAwait(false);Recheck(ct);return snapshot;}
         catch{snapshot.Dispose();throw;}
     }
+    internal async Task<PreparedDirectorRuntimeSnapshot> ReopenDiagnosticSnapshotAsync(string runRoot,CancellationToken ct)
+    {
+        Recheck(ct);RequireDistinctRoot(runRoot);
+        var snapshot=new PreparedDirectorRuntimeSnapshot(ManifestSha256,ModelRoot,_entries.Where(static e=>e.Copy).ToArray(),_rootPins.Values.Select(static pin=>pin.Last).ToArray(),fresh:false,diagnostic:true);
+        try{await snapshot.ReopenAsync(runRoot,ct).ConfigureAwait(false);Recheck(ct);return snapshot;}
+        catch{snapshot.Dispose();throw;}
+    }
     private void RequireDistinctRoot(string path)
     {
         path=Local(path);

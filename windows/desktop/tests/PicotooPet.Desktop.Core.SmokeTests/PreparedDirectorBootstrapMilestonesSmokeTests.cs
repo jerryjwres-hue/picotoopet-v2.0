@@ -13,6 +13,16 @@ internal static class PreparedDirectorBootstrapMilestonesSmokeTests
         var type=typeof(P0MediaWorkerHost).Assembly.GetType("PicotooPet.Desktop.Services.ProductionReference.PreparedDirectorBootstrapMilestones");
         var parse=type?.GetMethod("Parse",BindingFlags.NonPublic|BindingFlags.Static);
         SmokeAssert.True(parse is not null,"PREPARED_DIRECTOR_BOOTSTRAP_MILESTONES_RED: bounded marker parser absent");
+        var snapshot=typeof(P0MediaWorkerHost).Assembly.GetType("PicotooPet.Desktop.Services.ProductionReference.PreparedDirectorRuntimeSnapshot")!;
+        var original=(string)snapshot.GetField("Bootstrap",BindingFlags.NonPublic|BindingFlags.Static)!.GetRawConstantValue()!;
+        var diagnostic=(string)snapshot.GetMethod("DiagnosticBootstrap",BindingFlags.NonPublic|BindingFlags.Static)!.Invoke(null,null)!;
+        const string runCall="runpy.run_path(sys.argv[0],run_name='__main__')";
+        var boundary=original.IndexOf(runCall,StringComparison.Ordinal);
+        SmokeAssert.True(boundary>0&&diagnostic.StartsWith(original[..boundary],StringComparison.Ordinal)
+            &&diagnostic.EndsWith(original[(boundary+runCall.Length)..],StringComparison.Ordinal),
+            "diagnostic-only bootstrap preserves exact original G gate and setup before runpy");
+        SmokeAssert.True(diagnostic.IndexOf("def _prepared_bootstrap_observe(",StringComparison.Ordinal)==boundary
+            &&diagnostic.Contains("268:20",StringComparison.Ordinal),"fixed monitor arms only at original runpy boundary, stops before execution import");
         JsonObject Read(string stderr,bool truncated=false)=>(JsonObject)parse!.Invoke(null,[stderr,truncated])!;
         static string Row(int id,int elapsed,int count)=>FormattableString.Invariant($"{Prefix} {id} {elapsed} {count}\n");
         static bool Flag(JsonObject result,string key)=>result[key]!.GetValue<bool>();
@@ -29,7 +39,7 @@ internal static class PreparedDirectorBootstrapMilestonesSmokeTests
             SmokeAssert.True(!Flag(result,"valid")&&!Flag(result,"complete"),reason);
             SmokeAssert.Equal(0,Count(result),"invalid marker shape never promoted");
         }
-        var complete=string.Concat(CompleteStages.Select((id,i)=>Row(id,i,i+1)))+Row(90,40,100);
+        var complete=string.Concat(CompleteStages.Select((id,i)=>Row(id,i,i)))+Row(90,40,100);
         var ok=Read("ordinary private log [not copied]\n"+complete+"ordinary post-window log\n");
         NoAuthority(ok);SmokeAssert.True(Flag(ok,"valid")&&Flag(ok,"complete"),"closed finite ordered diagnostic window");
         SmokeAssert.Equal(CompleteStages.Length,Count(ok),"only fixed stage observations");
@@ -50,7 +60,16 @@ internal static class PreparedDirectorBootstrapMilestonesSmokeTests
         Invalid(Row(0,0,0)+Row(2,2,2)+Row(1,3,3),"out of order stage");
         Invalid(Row(0,0,0)+Row(1,3,2)+Row(2,2,3),"elapsed regression");
         Invalid(Row(0,0,0)+Row(1,2,3)+Row(2,3,2),"callback count regression");
+        Invalid(Row(0,0,0)+Row(1,1,0),"later stage requires actual callback");
+        Invalid(Row(0,0,0)+Row(1,1,1)+Row(2,2,1),"distinct later stage cannot reuse prior callback");
+        Invalid(Row(0,0,0)+Row(1,1,65536),"stage cannot be emitted at the hard callback cap");
         Invalid(Row(0,0,0)+Row(91,1,65537),"callback total beyond cap");
+        foreach(var halfFallback in new[]{13,14})
+        {
+            var half=string.Concat(CompleteStages.Append(halfFallback).OrderBy(static id=>id).Select((id,i)=>Row(id,i,i)))+Row(90,40,100);
+            var result=Read(half);
+            SmokeAssert.True(Flag(result,"valid")&&!Flag(result,"complete"),"half-present fallback call cannot complete diagnostic window");
+        }
         Invalid(Row(0,0,0)+Row(21,1,1),"unknown stage ID");
         Invalid(Row(0,0,0)+Row(95,1,1),"unknown terminal");
         Invalid(Row(0,0,0)+Row(90,1,1)+Row(91,2,2),"duplicate terminal");

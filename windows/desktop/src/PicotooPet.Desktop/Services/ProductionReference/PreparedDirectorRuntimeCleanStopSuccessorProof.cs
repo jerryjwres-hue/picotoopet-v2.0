@@ -38,23 +38,40 @@ internal static class PreparedDirectorRuntimeCleanStopSuccessorProof
         "stdout_truncated","stderr_truncated","guard_first_failure"];
     private static readonly string[] DiagnosticFields=[..SummaryFields,"schema","candidate_only","no_post","enrollment_allowed"];
     internal sealed record Context(string FreshRoot,LocalEditorialDirectoryChain FutureParent,string JournalRoot,JsonElement Module,
-        int ArchivedParentPid,int ArchivedChildPid,int RecoveryPid,int CleanParentPid,int CleanChildPid);
+        int ArchivedParentPid,int ArchivedChildPid,int RecoveryPid,int CleanParentPid,int CleanChildPid,
+        long CleanChildCreation,string PriorRunRoot);
 
     // The caller already holds the existing candidate HOLD and shared GPU lease.
     // The only writable future namespace is a disjoint, absent root; no old marker
     // or receipt is ever created, moved, corrected or reset by this loader.
-    internal static async Task<Context> ReadAsync(RuntimeFileScope scope,string pinPath,string pinSha,string manifestSha,
+    internal static Task<Context> ReadAsync(RuntimeFileScope scope,string pinPath,string pinSha,string manifestSha,
         string buildSha,string snapshotRoot,string freshRoot,string journalRoot,CancellationToken ct)
+        =>ReadCoreAsync(scope,pinPath,pinSha,manifestSha,buildSha,snapshotRoot,freshRoot,journalRoot,ct,historicalV1:false);
+
+    // This is deliberately data-only: validate the actual prior /1 proof against
+    // an existing held historical run root. No old launch mode, current lease,
+    // readiness, or marker operation can call this as an alternate entry.
+    internal static Task<Context> ReadHistoricalV1AnchorAsync(RuntimeFileScope scope,string pinPath,string pinSha,string manifestSha,
+        string buildSha,string snapshotRoot,string historicalSuccessorRoot,string journalRoot,CancellationToken ct)
+        =>ReadCoreAsync(scope,pinPath,pinSha,manifestSha,buildSha,snapshotRoot,historicalSuccessorRoot,journalRoot,ct,historicalV1:true);
+
+    private static async Task<Context> ReadCoreAsync(RuntimeFileScope scope,string pinPath,string pinSha,string manifestSha,
+        string buildSha,string snapshotRoot,string freshRoot,string journalRoot,CancellationToken ct,bool historicalV1)
     {
         ct.ThrowIfCancellationRequested();
         pinPath=Local(pinPath);snapshotRoot=Local(snapshotRoot);freshRoot=Local(freshRoot);journalRoot=Local(journalRoot);
-        Require(Path.GetFileName(pinPath)==PinName);
+        Require(Path.GetFileName(pinPath)==(historicalV1?"history-01-pin.json":PinName));
         var proof=scope.DirectoryFor(Path.GetDirectoryName(pinPath)!);
         var snapshot=scope.DirectoryFor(snapshotRoot);var journal=scope.DirectoryFor(journalRoot);
         var future=scope.DirectoryFor(Path.GetDirectoryName(freshRoot)!);
         Require(proof.Last.FinalPath==Path.GetDirectoryName(pinPath)&&snapshot.Last.FinalPath==snapshotRoot
             && Path.Combine(future.Last.FinalPath,Path.GetFileName(freshRoot))==freshRoot
-            && !PreparedDirectorRuntimeCandidatePins.PathExists(freshRoot));
+            && PreparedDirectorRuntimeCandidatePins.PathExists(freshRoot)==historicalV1);
+        if(historicalV1)
+        {
+            var observed=scope.DirectoryFor(freshRoot);
+            Require(observed.Last.FinalPath==freshRoot&&observed.HasAncestor(future.Last));
+        }
         var actualPin=scope.Pin(pinPath,proof,1,Limit);Require(actualPin.Identity.FinalPath==pinPath);
         var newRaw=await actualPin.ReadBytesAsync(Limit,ct).ConfigureAwait(false);
         using var newDocument=Parse(newRaw,pinSha);var next=newDocument.RootElement;
@@ -166,7 +183,7 @@ internal static class PreparedDirectorRuntimeCleanStopSuccessorProof
         foreach(var field in SummaryFields)
             Require(summary.GetProperty(field).GetRawText()==diagnostic.GetProperty(field).GetRawText());
         scope.Recheck(ct);
-        return new Context(freshRoot,future,journal.Last.FinalPath,module.Clone(),recovered.PriorParentPid,recovered.PriorChildPid,recovered.RecoveryPid,cleanParent,cleanChild);
+        return new Context(freshRoot,future,journal.Last.FinalPath,module.Clone(),recovered.PriorParentPid,recovered.PriorChildPid,recovered.RecoveryPid,cleanParent,cleanChild,childCreation,priorRoot);
     }
 
     private static bool DistinctTree(string first,string second)

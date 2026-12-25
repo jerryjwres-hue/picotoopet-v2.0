@@ -118,16 +118,17 @@ internal static class PreparedDirectorDiagnosticHistorySmokeTests
             File.WriteAllBytes(Leaf("startup-progress"),Raw(link.Progress!));File.WriteAllBytes(Leaf("startup-progress-verification"),Raw(link.Timing!));
         }
         var currentPairs=new HashSet<(int,int)>();var portPairs=new HashSet<(int,int)>();var activePid=0;var blockedPid=0;
+        var trustCalls=0;Func<string,SafeFileHandle,JsonObject> measure=(path,handle)=>{trustCalls++;return verify(path,handle);};
         Action<int,int> processCheck=(p,c)=>{currentPairs.Add((p,c));absences(p,c);if(p==activePid||c==activePid)throw new InvalidDataException("invented latest process");};
         Action<int,int> portCheck=(p,c)=>{portPairs.Add((p,c));ports(p,c);if(p==blockedPid||c==blockedPid)throw new InvalidDataException("invented latest port");};
-        async Task Open(JsonObject newPin,Link link,string? actualBuild=null,string? currentRoot=null,Link? later=null)
+        async Task Open(JsonObject newPin,Link link,string? actualBuild=null,string? currentRoot=null,Link? later=null,Link? fourth=null,Action<IDisposable,ProductionSubmissionJournal.GpuLease>? after=null)
         {
-            File.WriteAllBytes(pinPath,Raw(newPin));Write(1,link);if(later is not null)Write(2,later);
+            File.WriteAllBytes(pinPath,Raw(newPin));Write(1,link);if(later is not null)Write(2,later);if(fourth is not null)Write(3,fourth);
             using var gpu=journal.AcquireGpu();
             var task=(Task)_open!.Invoke(null,[pinPath,Hash(Raw(newPin)),manifest,actualBuild??newBuild,snapshot,currentRoot??nextRoot,
-                journalRoot,journal,gpu,verify,registry,heldName,processCheck,portCheck,CancellationToken.None])!;
+                journalRoot,journal,gpu,measure,registry,heldName,processCheck,portCheck,CancellationToken.None])!;
             await task.ConfigureAwait(false);
-            using var lease=(IDisposable)task.GetType().GetProperty("Result")!.GetValue(task)!;
+            using var lease=(IDisposable)task.GetType().GetProperty("Result")!.GetValue(task)!;after?.Invoke(lease,gpu);
         }
         async Task Bad(JsonObject p,string why)=>await Deny(()=>Open(p,previous),why).ConfigureAwait(false);
         async Task BadLink(Link link,string why)=>await Deny(()=>Open(NewPin(nextRoot,newBuild,[first,link],new string('e',40),"1234571"),link),why).ConfigureAwait(false);
@@ -143,6 +144,13 @@ internal static class PreparedDirectorDiagnosticHistorySmokeTests
         SmokeAssert.True(currentPairs.Contains((15001,15002))&&portPairs.Contains((15001,15002))&&currentPairs.Count>=4&&portPairs.Count>=4,
             "actual latest plus all earlier retained identity pairs checked");
         SmokeAssert.True(!Directory.Exists(nextRoot),"no proof creates new runtime root");
+        var extra=Path.Combine(evidence,"history-02-outer-receipt.json");File.WriteAllText(extra,"invented unlisted historical witness");
+        try
+        {
+            await Bad(valid,"otherwise valid bounded pin cannot omit an extra historical proof leaf").ConfigureAwait(false);
+            SmokeAssert.Equal("invented unlisted historical witness",File.ReadAllText(extra),"unlisted history bytes never edited");
+        }
+        finally{File.Delete(extra);}
         foreach(var field in Denials){var p=Copy(valid);p[field]=true;await Bad(p,"authority "+field).ConfigureAwait(false);}
         var malformed=Copy(valid);malformed["diagnostic_only"]=false;await Bad(malformed,"explicit diagnostic-only").ConfigureAwait(false);
         malformed=Copy(valid);malformed["history"]=new JsonArray(first.Row());await Bad(malformed,"cannot skip latest clean stop").ConfigureAwait(false);
@@ -152,12 +160,12 @@ internal static class PreparedDirectorDiagnosticHistorySmokeTests
         foreach(var field in AnchorFields){var p=Copy(valid);p["anchor"]![field]=Pin("other-"+field);await Bad(p,"original archive anchor "+field).ConfigureAwait(false);}
         malformed=Copy(valid);malformed["build_sha256"]=Text(priorSuccessorPin,"build_sha256");
         await Deny(()=>Open(malformed,previous,actualBuild:Text(priorSuccessorPin,"build_sha256")),"new measured build must be distinct").ConfigureAwait(false);
-        var changedOuter=Copy(previous.Outer);changedOuter["exit_code"]=null;await BadLink(previous with{Outer=changedOuter},"latest actual exit must be3").ConfigureAwait(false);
-        changedOuter=Copy(previous.Outer);changedOuter["runtime_uncertainty_marker_absent"]=false;await BadLink(previous with{Outer=changedOuter},"latest marker not absent").ConfigureAwait(false);
-        changedOuter=Copy(previous.Outer);changedOuter["listener_samples"]=1;await BadLink(previous with{Outer=changedOuter},"latest observed listener contradiction").ConfigureAwait(false);
+        var changedOuter=Copy(previous.Outer);changedOuter["exit_code"]=null;await BadLink(previous with{Outer=changedOuter,Timing=TimingVerification(previous.Pin,changedOuter,previous.Progress!)},"latest actual exit must be3").ConfigureAwait(false);
+        changedOuter=Copy(previous.Outer);changedOuter["runtime_uncertainty_marker_absent"]=false;await BadLink(previous with{Outer=changedOuter,Timing=TimingVerification(previous.Pin,changedOuter,previous.Progress!)},"latest marker not absent").ConfigureAwait(false);
+        changedOuter=Copy(previous.Outer);changedOuter["listener_samples"]=1;await BadLink(previous with{Outer=changedOuter,Timing=TimingVerification(previous.Pin,changedOuter,previous.Progress!)},"latest observed listener contradiction").ConfigureAwait(false);
         var changedDiag=Copy(previous.Diagnostic);changedDiag["guard_failed"]=true;changedOuter=Copy(previous.Outer);
         changedOuter["diagnostic_sha256"]=Hash(Raw(changedDiag));changedOuter["diagnostic_summary"]!["guard_failed"]=true;
-        await BadLink(previous with{Outer=changedOuter,Diagnostic=changedDiag},"latest guard failure cannot become clean stop").ConfigureAwait(false);
+        await BadLink(previous with{Outer=changedOuter,Diagnostic=changedDiag,Timing=TimingVerification(previous.Pin,changedOuter,previous.Progress!)},"latest guard failure cannot become clean stop").ConfigureAwait(false);
         var changedParent=Copy(previous.Parent);changedParent["mode"]="--p0-prepared-runtime-candidate-reuse-with-reviewed-host-security";
         await BadLink(previous with{Parent=changedParent},"latest exact successor parent mode").ConfigureAwait(false);
         var changedProgress=Copy(previous.Progress!);changedProgress["caller_cancellation_requested"]=true;
@@ -168,8 +176,59 @@ internal static class PreparedDirectorDiagnosticHistorySmokeTests
         await BadLink(previous with{Progress=changedProgress,Timing=TimingVerification(previous.Pin,previous.Outer,changedProgress)},"marker retirement evidence absent").ConfigureAwait(false);
         var changedTiming=Copy(previous.Timing!);changedTiming["build_sha256"]=newBuild;
         await BadLink(previous with{Timing=changedTiming},"timing independently bound exact previous outer/build").ConfigureAwait(false);
+        // Rehashed previous /1 pin still must independently bind the actual
+        // first reviewed clean-stop anchor, not a newly chosen predecessor.
+        var alteredPrior=Copy(previous.Pin);alteredPrior["prior_clean_stop_outer_receipt_sha256"]=Pin("wrong-predecessor");
+        changedOuter=Copy(previous.Outer);changedOuter["reviewed_host_security_pin_sha256"]=Hash(Raw(alteredPrior));
+        await BadLink(previous with{Pin=alteredPrior,Outer=changedOuter,Timing=TimingVerification(alteredPrior,changedOuter,previous.Progress!)},
+            "self-consistent historical /1 pin cannot change actual anchor").ConfigureAwait(false);
+        var modulePath=Text(priorSuccessorPin["module"]!.AsObject(),"canonical_path");
+        var alternateDir=Path.Combine(root,"diagnostic-alternate-module");Directory.CreateDirectory(alternateDir);
+        var alternate=Path.Combine(alternateDir,Path.GetFileName(modulePath));File.Copy(modulePath,alternate);
+        malformed=Copy(valid);malformed["module"]!["canonical_path"]=alternate;
+        var beforeTrust=trustCalls;
+        await Bad(malformed,"same-byte alternate new module path cannot change reviewed identity").ConfigureAwait(false);
+        SmokeAssert.Equal(beforeTrust,trustCalls,"alternate module denied before current trust");
+        alteredPrior=Copy(previous.Pin);alteredPrior["module"]!["canonical_path"]=alternate;
+        changedOuter=Copy(previous.Outer);changedOuter["reviewed_host_security_pin_sha256"]=Hash(Raw(alteredPrior));
+        var alteredLink=previous with{Pin=alteredPrior,Outer=changedOuter,Timing=TimingVerification(alteredPrior,changedOuter,previous.Progress!)};
+        var alteredCurrent=NewPin(nextRoot,newBuild,[first,alteredLink],new string('e',40),"1234571");
+        alteredCurrent["module"]!["canonical_path"]=alternate;
+        await Deny(()=>Open(alteredCurrent,alteredLink),"both new and historical pins rehashed but archived observed module unchanged").ConfigureAwait(false);
+        SmokeAssert.Equal(beforeTrust,trustCalls,"historical alternate module denied before current trust");
         activePid=15002;try{await Bad(valid,"actual current latest prior process denial").ConfigureAwait(false);}finally{activePid=0;}
         blockedPid=15001;try{await Bad(valid,"actual current latest prior port denial").ConfigureAwait(false);}finally{blockedPid=0;}
+
+        var currentCheck=_open!.DeclaringType!.GetMethod("RequireSuccessorPreStartCurrent",BindingFlags.NonPublic|BindingFlags.Instance)!;
+        await Open(valid,previous,after:(lease,gpu)=>{
+            activePid=15002;
+            try{Deny(()=>{currentCheck.Invoke(lease,[CancellationToken.None]);return Task.CompletedTask;},"late latest identity before own start").GetAwaiter().GetResult();}
+            finally{activePid=0;}
+        }).ConfigureAwait(false);
+        await Open(valid,previous,after:(lease,gpu)=>{
+            File.WriteAllText(extra,"late invented history witness");
+            try{
+                Deny(()=>{currentCheck.Invoke(lease,[CancellationToken.None]);return Task.CompletedTask;},"late unlisted proof leaf before start").GetAwaiter().GetResult();
+                SmokeAssert.Equal("late invented history witness",File.ReadAllText(extra),"late extra proof retained");
+            }finally{File.Delete(extra);}
+        }).ConfigureAwait(false);
+        var flux=Path.Combine(journalRoot,"flux-draft-in-progress.json");
+        await Open(valid,previous,after:(lease,gpu)=>{
+            File.WriteAllText(flux,"late invented flux");
+            try{
+                Deny(()=>{currentCheck.Invoke(lease,[CancellationToken.None]);return Task.CompletedTask;},"late actual flux marker after shared GPU").GetAwaiter().GetResult();
+                SmokeAssert.Equal("late invented flux",File.ReadAllText(flux),"unknown flux untouched");
+            }finally{File.Delete(flux);}
+        }).ConfigureAwait(false);
+        var liveMarker=Path.Combine(journalRoot,"prepared-director-runtime-in-progress.json");
+        await Open(valid,previous,after:(lease,gpu)=>{
+            File.WriteAllText(liveMarker,"late invented unknown runtime");
+            try{
+                Deny(()=>{using var rejected=journal.BeginPreparedDirectorRuntime(gpu,"30000000-0000-4000-8000-000000000209",manifest,null);
+                    return Task.CompletedTask;},"actual existing Begin still denies an unknown late marker").GetAwaiter().GetResult();
+                SmokeAssert.Equal("late invented unknown runtime",File.ReadAllText(liveMarker),"unknown marker not reset");
+            }finally{File.Delete(liveMarker);}
+        }).ConfigureAwait(false);
 
         // A later /2 link validates the exact older /2 prefix rather than a recursive
         // arbitrary new schema. It must keep the original archive and both prior links.
@@ -190,6 +249,37 @@ internal static class PreparedDirectorDiagnosticHistorySmokeTests
         var rehashedThird=third with{Pin=brokenPrefix,Outer=rehashedOuter,Timing=TimingVerification(brokenPrefix,rehashedOuter,thirdProgress)};
         var bad3=NewPin(fourthRoot,fourthBuild,[first,previous,rehashedThird],new string('f',40),"1234572");
         await Deny(()=>Open(bad3,previous,fourthBuild,fourthRoot,rehashedThird),"historical /2 exact prefix cannot be reordered/truncated even if rehashed").ConfigureAwait(false);
+        // Actual four-link positive then fifth-link cap. All historical /2 pins
+        // retain exact sequential prefixes rather than recursively opening proofs.
+        Directory.CreateDirectory(fourthRoot);
+        var fourthOuter=Copy(thirdOuter);fourthOuter["source"]=Text(valid3,"source");fourthOuter["github_run_id"]=Text(valid3,"github_run_id");
+        fourthOuter["build_sha256"]=fourthBuild;fourthOuter["reviewed_host_security_pin_sha256"]=Hash(Raw(valid3));
+        fourthOuter["runtime_run_id"]="30000000-0000-4000-8000-000000000205";
+        fourthOuter["own_parent_pid"]=17001;fourthOuter["own_child_pid"]=17002;fourthOuter["child_creation_filetime"]=134000000000130000L;
+        var fourthParent=new JsonObject{["pid"]=17001,["creation_filetime"]=134000000000120000L,["mode"]=Mode,["exe_sha256"]=fourthBuild};
+        var fourthProgress=Progress();var fourth=new Link(valid3,fourthOuter,fourthParent,Copy(previous.Diagnostic),fourthProgress,
+            TimingVerification(valid3,fourthOuter,fourthProgress),HistoryMode,fourthRoot);
+        var fifthRoot=Path.Combine(root,"diagnostic-future-four");var fifthBuild=Pin("fifth-build");
+        var valid4=NewPin(fifthRoot,fifthBuild,[first,previous,third,fourth],new string('1',40),"1234573");
+        currentPairs.Clear();portPairs.Clear();
+        await Open(valid4,previous,fifthBuild,fifthRoot,third,fourth).ConfigureAwait(false);
+        SmokeAssert.True(currentPairs.Contains((15001,15002))&&currentPairs.Contains((16001,16002))&&currentPairs.Contains((17001,17002))
+            && portPairs.Contains((15001,15002))&&portPairs.Contains((16001,16002))&&portPairs.Contains((17001,17002)),
+            "max4 exact historical links all receive fresh checks");
+        Directory.CreateDirectory(fifthRoot);
+        var fifthOuter=Copy(fourthOuter);fifthOuter["source"]=Text(valid4,"source");fifthOuter["github_run_id"]=Text(valid4,"github_run_id");
+        fifthOuter["build_sha256"]=fifthBuild;fifthOuter["reviewed_host_security_pin_sha256"]=Hash(Raw(valid4));
+        fifthOuter["runtime_run_id"]="30000000-0000-4000-8000-000000000206";
+        fifthOuter["own_parent_pid"]=18001;fifthOuter["own_child_pid"]=18002;fifthOuter["child_creation_filetime"]=134000000000150000L;
+        var fifthParent=new JsonObject{["pid"]=18001,["creation_filetime"]=134000000000140000L,["mode"]=Mode,["exe_sha256"]=fifthBuild};
+        var fifthProgress=Progress();var fifth=new Link(valid4,fifthOuter,fifthParent,Copy(previous.Diagnostic),fifthProgress,
+            TimingVerification(valid4,fifthOuter,fifthProgress),HistoryMode,fifthRoot);
+        var sixthRoot=Path.Combine(root,"diagnostic-over-cap");var sixthBuild=Pin("sixth-build");
+        var overCap=NewPin(sixthRoot,sixthBuild,[first,previous,third,fourth,fifth],new string('2',40),"1234574");
+        Write(4,fifth);
+        await Deny(()=>Open(overCap,previous,sixthBuild,sixthRoot,third,fourth),"five actual linked rows cap then HOLD").ConfigureAwait(false);
+        SmokeAssert.True(!Directory.Exists(sixthRoot),"cap did not create run root");
+
         SmokeAssert.True(File.ReadAllBytes(archivePath).AsSpan().SequenceEqual(originalArchive)&&File.ReadAllBytes(intentPath).AsSpan().SequenceEqual(originalIntent),
             "original actual archive and durable intent unchanged");
         SmokeAssert.True(!File.Exists(Path.Combine(journalRoot,"prepared-director-runtime-in-progress.json")),"no runtime marker manufactured");
