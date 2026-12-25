@@ -3797,7 +3797,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $base = '73442395a0341872aef1ddf03bc540895a4d6569'
+          $base = '171f6335046221182b2d61a50a22a01cf301ba13'
           $branch = 'validation/r9-reviewed-host-security-reuse-recovery-green-20261225'
           $ref = "refs/heads/$branch"
           $repo = 'jerryjwres-hue/picotoopet-v2.0'
@@ -3820,15 +3820,7 @@ jobs:
             throw 'PREPARED_DIRECTOR_REVIEWED_HOST_RECOVERY_GREEN_SOURCE_MISMATCH'
           }
           $expected = @(
-            '.github/workflows/windows-control-center-ci.yml',
-            'windows/desktop/scripts/PreparedDirectorParentObservation.ps1',
-            'windows/desktop/src/PicotooPet.Desktop/Program.cs',
-            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorReviewedHostSecurityLease.cs',
-            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCandidateCommand.cs',
-            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCandidatePins.cs',
-            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeRecoveryProof.cs',
-            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorReviewedHostSecuritySmokeTests.cs',
-            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorRuntimeRecoverySmokeTests.cs'
+            '.github/workflows/windows-control-center-ci.yml'
           )
           $changes = @(git diff --name-only "$base..HEAD")
           if ($LASTEXITCODE -ne 0 -or @(Compare-Object $expected $changes -CaseSensitive).Count -ne 0) {
@@ -3928,7 +3920,7 @@ jobs:
             }
           }
           try {
-            $lines = @(dotnet build windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --nologo -warnaserror -p:PreparedDirectorOwnedRuntimeHostedGuiFixture=true 2>&1 | ForEach-Object { $_.ToString() })
+            $lines = @(dotnet build windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --nologo --no-incremental -warnaserror -p:PreparedDirectorOwnedRuntimeHostedGuiFixture=true 2>&1 | ForEach-Object { $_.ToString() })
             $code = $LASTEXITCODE
             $lines | Write-Host
             if ($code -ne 0) { throw "PARENT_EXIT_GUI_HARNESS_BUILD_FAILED; EXIT=$code" }
