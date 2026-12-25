@@ -14,8 +14,9 @@ internal static class PreparedDirectorJournalSmokeTests
     private const string Shot="10000000-0000-4000-8000-000000000002";
     private const string RunOne="10000000-0000-4000-8000-000000000003";
     private const string RunTwo="10000000-0000-4000-8000-000000000004";
-    private const string PromptOne="10000000-0000-4000-8000-000000000005";
-    private const string PromptTwo="10000000-0000-4000-8000-000000000006";
+    private const string PromptOne=RunOne;
+    private const string ForeignPrompt="10000000-0000-4000-8000-000000000005";
+    private const string PromptTwo=RunTwo;
     private static readonly DateTimeOffset Now=new(2026,1,1,0,0,0,TimeSpan.Zero);
     private static MethodInfo? _cas;
     private static MethodInfo? _submit;
@@ -41,6 +42,7 @@ internal static class PreparedDirectorJournalSmokeTests
             await CheckSubmitAndRetryAsync(root).ConfigureAwait(false);
             await CheckLostReplyAsync(root).ConfigureAwait(false);
             await CheckExpiredAndMalformedAsync(root).ConfigureAwait(false);
+            await CheckForeignPromptAsync(root).ConfigureAwait(false);
         }
         finally
         {
@@ -151,6 +153,8 @@ internal static class PreparedDirectorJournalSmokeTests
             var submitting=p with{Phase="Submitting"};Cas(j,p,submitting,gpu);
             await RejectAsync(()=>ProductionPendingRecovery.ReconcileTerminalAsync(j,new NeverLegacy(),submitting),"direct old recovery refuses new Submitting").ConfigureAwait(false);
             Same(j,submitting,"direct recovery preserved Submitting");
+            Reject(()=>Cas(j,submitting,Submitted(submitting,ForeignPrompt),gpu),"direct CAS refuses foreign canonical prompt");
+            Same(j,submitting,"foreign prompt cannot overwrite possible submission");
             p=Submitted(submitting,PromptOne);Cas(j,submitting,p,gpu);
             await RejectAsync(()=>ProductionPendingRecovery.ReconcileTerminalAsync(j,new NeverLegacy(),p),"direct old recovery refuses new Submitted").ConfigureAwait(false);
             Same(j,p,"direct recovery preserved Submitted");
@@ -240,6 +244,7 @@ internal static class PreparedDirectorJournalSmokeTests
         SmokeAssert.Equal(pending,await Find(j,restart,pending,(_,_)=>Task.FromResult<ProductionSubmission?>(null)).ConfigureAwait(false),"absent evidence preserves original intent");
         await RejectAsync(()=>Find(j,restart,pending,(_,_)=>Task.FromResult<ProductionSubmission?>(Edit(Submitted(pending,PromptOne),x=>State(x)["RunId"]=RunTwo))),"wrong owned run cannot reconcile").ConfigureAwait(false);
         await RejectAsync(()=>Find(j,restart,pending,(_,_)=>Task.FromResult<ProductionSubmission?>(Submitted(pending,PromptOne) with{GraphDigest=Hash("other graph")})),"wrong graph cannot reconcile").ConfigureAwait(false);
+        await RejectAsync(()=>Find(j,restart,pending,(_,_)=>Task.FromResult<ProductionSubmission?>(Submitted(pending,ForeignPrompt))),"foreign canonical prompt cannot reconcile").ConfigureAwait(false);
         Same(j,pending,"mismatched recovery never rewrote intent");
         var resolved=await Find(j,restart,pending,(_,_)=>Task.FromResult<ProductionSubmission?>(Submitted(pending,PromptOne))).ConfigureAwait(false);
         Same(j,resolved,"same run and graph prompt observed without another post");
@@ -320,5 +325,37 @@ internal static class PreparedDirectorJournalSmokeTests
             SmokeAssert.Equal(2,j.Pending(pruneSettled:false).Count,"global barrier preserves both uncertain facts");
         }
         SmokeAssert.Equal(2,sends,"new unrelated pending added no external send");
+    }
+    private static async Task CheckForeignPromptAsync(string root)
+    {
+        var graph=Graph();var prepared=Prepared(graph);var submitting=prepared with{Phase="Submitting"};
+        var dir=Path.Combine(root,"foreign-return");var journal=new ProductionSubmissionJournal(dir);
+        using(var gpu=journal.AcquireGpu())
+        {
+            Cas(journal,null,prepared,gpu);var sends=0;
+            Task<string> Foreign(ProductionSubmission marker,JsonObject _,CancellationToken __)
+            {sends++;Same(journal,marker,"actual durable intent before foreign acknowledgement");return Task.FromResult(ForeignPrompt);}
+            await RejectAsync(()=>Send(journal,gpu,prepared,graph,ExactProof,Foreign),"foreign canonical response cannot bind").ConfigureAwait(false);
+            Same(journal,submitting,"foreign response retains uncertainty");
+            await RejectAsync(()=>Send(journal,gpu,prepared,graph,ExactProof,Foreign),"foreign reply may not send again").ConfigureAwait(false);
+            SmokeAssert.Equal(1,sends,"only one possible POST");
+        }
+        // A hypothetical older experimental prepared-profile marker with a different prompt
+        // must not be normalized, pruned, retried or routed to old recovery. No such marker
+        // was ever installed by this isolated synthetic slice.
+        dir=Path.Combine(root,"old-experimental-foreign");journal=new ProductionSubmissionJournal(dir);
+        using(var gpu=journal.AcquireGpu())
+        {
+            Cas(journal,null,prepared,gpu);Cas(journal,prepared,submitting,gpu);
+            var valid=Submitted(submitting,PromptOne);Cas(journal,submitting,valid,gpu);Same(journal,valid,"actual valid persisted prompt alias");
+            var old=valid with{PromptId=ForeignPrompt};var path=FilePath(dir,old);
+            var original=File.ReadAllText(path);var mutated=original.Replace("\"PromptId\":\""+PromptOne+"\"","\"PromptId\":\""+ForeignPrompt+"\"",StringComparison.Ordinal);
+            SmokeAssert.True(mutated!=original,"only actual persisted prompt identity mutated");
+            var bytes=System.Text.Encoding.UTF8.GetBytes(mutated);File.WriteAllBytes(path,bytes);
+            Reject(()=>journal.Read(Job,Shot),"old foreign prepared marker HOLD");
+            Reject(()=>journal.Pending(),"old foreign prepared marker cannot permit other work");
+            Reject(()=>Cas(journal,old,Settled(old,false),gpu),"old foreign marker cannot settle");
+            SmokeAssert.True(File.ReadAllBytes(path).AsSpan().SequenceEqual(bytes),"old uncertain marker retained byte exact");
+        }
     }
 }

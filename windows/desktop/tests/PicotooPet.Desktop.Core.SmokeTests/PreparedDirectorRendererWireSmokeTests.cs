@@ -81,7 +81,7 @@ internal static class PreparedDirectorRendererWireSmokeTests
         =>new(){["queue_running"]=running??new JsonArray(),["queue_pending"]=pending??new JsonArray()};
     private static JsonObject Active(JsonObject graph)=>Queue(new JsonArray(Tuple(graph)));
     private static JsonArray Event(string name,string prompt=RunId)=>new(JsonValue.Create(name),
-        new JsonObject{["prompt_id"]=prompt,["timestamp"]=1798156846000L});
+        new JsonObject{["prompt_id"]=prompt,["timestamp"]=name=="execution_success"?1798156847000L:1798156846000L});
     private static JsonArray Cached()=>new(JsonValue.Create("execution_cached"),
         new JsonObject{["prompt_id"]=RunId,["timestamp"]=1798156846001L,["nodes"]=new JsonArray()});
     private static JsonArray ErrorEvent()=>new(JsonValue.Create("execution_error"),new JsonObject{
@@ -116,6 +116,11 @@ internal static class PreparedDirectorRendererWireSmokeTests
         Reject(()=>Envelope(p,g),"no send envelope before durable Submitting");
         var changed=Clone(g);changed["42"]!["inputs"]!["filename_prefix"]="candidate/changed";
         Reject(()=>Envelope(s,changed),"unbound graph rejected");
+        var forged=s with{GraphDigest=ProductionSubmissionJournal.GraphDigest(changed)};
+        Reject(()=>Envelope(forged,changed),"matching forged digest cannot alter fixed stock output prefix");
+        var foreignNode=Clone(g);foreignNode["99"]=new JsonObject{["class_type"]="SyntheticUnknown",["inputs"]=new JsonObject()};
+        Reject(()=>Envelope(s with{GraphDigest=ProductionSubmissionJournal.GraphDigest(foreignNode)},foreignNode),"matching forged digest cannot add arbitrary graph node");
+        Reject(()=>Observe(forged,Active(changed),new JsonObject()),"history/queue cannot elevate altered graph with matching forged digest");
         Reject(()=>Envelope(s with{Renderer=null},g),"old profile not routed to prepared transport");
         SmokeAssert.Equal(RunId,Response(s,ResponseJson()),"actual response ID matches run");
         foreach(var changedResponse in new[]{
@@ -147,10 +152,14 @@ internal static class PreparedDirectorRendererWireSmokeTests
         var active=Observe(s,Active(g),new JsonObject());
         SmokeAssert.Equal("Active",State(active),"exact observed original queue run");
         SmokeAssert.Equal(RunId,Value(active,"PromptId"),"exact run ID");
-        var h=History(g,true);var descriptor=Observe(submitted,Queue(),h);
+        var h=History(g,true);
+        // Actual stock SaveVideo history can include this supplemental node metadata.
+        Record(h)["meta"]=new JsonObject{["42"]=new JsonObject{["node_id"]="42",["display_node"]="42",["parent_node"]=null,["real_node_id"]="42"}};
+        var descriptor=Observe(submitted,Queue(),h);
         SmokeAssert.Equal("OutputDescriptor",State(descriptor),"not terminal success: descriptor requires actual measured media");
         SmokeAssert.Equal("candidate/"+Filename,Value(descriptor,"RelativeOutputPath"),"exact private run output descriptor");
         SmokeAssert.Equal(BytesSha(Raw(h)),Value(descriptor,"HistorySha256"),"actual observed raw history SHA, no raw content exposed");
+        SmokeAssert.Equal("OutputDescriptor",State(Observe(submitted,Queue(),History(g,true))),"legacy empty informational meta does not confer or remove output authority");
         var failed=History(g,false);var evidence=Observe(submitted,Queue(),failed);
         SmokeAssert.Equal("KnownFailureEvidence",State(evidence),"known actual exact execution_error event without outputs");
         SmokeAssert.Equal("COMFY_EXECUTION_FAILED",Value(evidence,"FailureCode"),"fixed normalized error, no private diagnostic");
@@ -165,6 +174,11 @@ internal static class PreparedDirectorRendererWireSmokeTests
         Reject(()=>Observe(s,Queue(),History(g,false,new JsonArray(Event("execution_start",Other),ErrorEvent()))),"foreign prior start invalidates known failure");
         Reject(()=>Observe(s,Queue(),History(g,false,new JsonArray(Event("execution_start"),Event("execution_start"),ErrorEvent()))),"duplicate prior start invalidates known failure");
         Reject(()=>Observe(s,Queue(),History(g,false,new JsonArray(Event("execution_start"),Event("unknown_terminal"),ErrorEvent()))),"unknown/conflicting prior event invalidates known failure");
+        var foreignError=ErrorEvent();foreignError[1]!["node_id"]="99";Reject(()=>Observe(s,Queue(),History(g,false,new JsonArray(Event("execution_start"),foreignError))),"known failure requires an actual graph node");
+        var wrongType=ErrorEvent();wrongType[1]!["node_type"]="Unknown";Reject(()=>Observe(s,Queue(),History(g,false,new JsonArray(Event("execution_start"),wrongType))),"known failure node type must match bound graph");
+        var beforeStart=ErrorEvent();beforeStart[1]!["timestamp"]=1798156845999L;Reject(()=>Observe(s,Queue(),History(g,false,new JsonArray(Event("execution_start"),beforeStart))),"terminal before start is contradictory");
+        var beforeCreate=Event("execution_start");beforeCreate[1]!["timestamp"]=1798156844999L;Reject(()=>Observe(s,Queue(),History(g,false,new JsonArray(beforeCreate,ErrorEvent()))),"start before exact tuple creation is contradictory");
+        var tied=ErrorEvent();tied[1]!["timestamp"]=1798156846000L;SmokeAssert.Equal("KnownFailureEvidence",State(Observe(s,Queue(),History(g,false,new JsonArray(Event("execution_start"),tied)))),"equal positive event times remain valid");
 
         Reject(()=>Observe(s,Queue(new JsonArray(Tuple(g),Tuple(g))),new JsonObject()),"duplicate same ID not idempotent");
         Reject(()=>Observe(s,Queue(new JsonArray(Tuple(g,Other,Other))),new JsonObject()),"foreign queue run even same graph");
@@ -188,6 +202,8 @@ internal static class PreparedDirectorRendererWireSmokeTests
             ("wrong event identity",x=>Status(x)["messages"]![2]![1]!["prompt_id"]=Other),
             ("duplicate terminal event",x=>Status(x)["messages"]!.AsArray().Add(Event("execution_success"))),
             ("conflicting terminal event",x=>Status(x)["messages"]!.AsArray().Add(ErrorEvent())),
+            ("foreign history meta",x=>Record(x)["meta"]!["42"]!["real_node_id"]="99"),
+            ("foreign meta node",x=>Record(x)["meta"]!["99"]=new JsonObject()),
             ("wrong history client",x=>Record(x)["prompt"]![3]!["client_id"]=Other),
             ("wrong history output list",x=>Record(x)["prompt"]![4]=new JsonArray(JsonValue.Create("41")))];
         foreach(var (name,change) in bad){var x=Clone(h);change(x);Reject(()=>Observe(s,Queue(),x),name);}

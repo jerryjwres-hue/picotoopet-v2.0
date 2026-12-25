@@ -87,7 +87,7 @@ internal static class PreparedDirectorGraphBinding
         };
         PreparedDirectorJson.Require(PreparedDirectorJson.Digest(CanonicalJson.Serialize(fingerprint))==expected.DispatcherFingerprint,
             "PREPARED_DIRECTOR_DISPATCH_FINGERPRINT_MISMATCH");
-        return new PreparedDirectorBoundGraph(BuildGraph(expected,direction,taskId));
+        return new PreparedDirectorBoundGraph(BuildGraph(expected.Type,expected.Frames,expected.Seed,direction,taskId));
     }
 
     private static string NormalizeDirection(string raw)
@@ -207,7 +207,41 @@ internal static class PreparedDirectorGraphBinding
       "63":{"class_type":"SetLatentNoiseMask","inputs":{"samples":["61",0],"mask":["62",0]}}
     }
     """;
-    private static JsonObject BuildGraph(PreparedDirectorRecipe recipe,string direction,Guid taskId)
+    // The pure wire boundary must not elevate a caller-invented graph+digest to stock status.
+    // Rebuild the one permitted graph shape with this same template, not a second renderer or
+    // independent graph compiler. An exact digest/shape still conveys no execution authority.
+    internal static JsonObject RequireExactStockShape(JsonObject graph,Guid taskId,int frames,string graphDigest)
+    {
+        var actual=CanonicalJson.Serialize(graph);
+        PreparedDirectorJson.Require(PreparedDirectorJson.Digest(actual)==graphDigest,"PREPARED_DIRECTOR_WIRE_GRAPH_MISMATCH");
+        using var document=PreparedDirectorJson.Parse(actual,64<<10);
+        var value=document.RootElement;
+        PreparedDirectorJson.Require(taskId!=Guid.Empty && value.ValueKind==System.Text.Json.JsonValueKind.Object,
+            "PREPARED_DIRECTOR_WIRE_GRAPH_MISMATCH");
+        var hasEnd=value.TryGetProperty("20",out _);var hasAudio=value.TryGetProperty("60",out _);
+        PreparedDirectorJson.Require(!hasEnd || !hasAudio,"PREPARED_DIRECTOR_WIRE_GRAPH_MISMATCH");
+        var mode=hasEnd?"first-last":hasAudio?"audio":"first";
+        PreparedDirectorJson.Require(mode switch{"first"=>frames is 49 or 97 or 121,"first-last"=>frames==121,"audio"=>frames==65,_=>false},
+            "PREPARED_DIRECTOR_WIRE_GRAPH_MISMATCH");
+        if (!value.TryGetProperty("5",out var positive) || positive.ValueKind!=System.Text.Json.JsonValueKind.Object
+            || !positive.TryGetProperty("inputs",out var positiveInputs) || positiveInputs.ValueKind!=System.Text.Json.JsonValueKind.Object
+            || !value.TryGetProperty("33",out var noise) || noise.ValueKind!=System.Text.Json.JsonValueKind.Object
+            || !noise.TryGetProperty("inputs",out var noiseInputs) || noiseInputs.ValueKind!=System.Text.Json.JsonValueKind.Object)
+            throw new InvalidDataException("PREPARED_DIRECTOR_WIRE_GRAPH_MISMATCH");
+        var direction=PreparedDirectorJson.Text(positiveInputs,"text");
+        if (hasAudio)
+        {
+            PreparedDirectorJson.Require(direction.EndsWith(AudioSuffix,StringComparison.Ordinal),"PREPARED_DIRECTOR_WIRE_GRAPH_MISMATCH");
+            direction=direction[..^AudioSuffix.Length];
+        }
+        PreparedDirectorJson.Require(NormalizeDirection(direction)==direction,"PREPARED_DIRECTOR_WIRE_GRAPH_MISMATCH");
+        var seed=PreparedDirectorJson.Unsigned(noiseInputs,"noise_seed");
+        var exact=BuildGraph(mode,frames,seed,direction,taskId);
+        PreparedDirectorJson.Require(CanonicalJson.Serialize(exact).AsSpan().SequenceEqual(actual),"PREPARED_DIRECTOR_WIRE_GRAPH_MISMATCH");
+        return exact;
+    }
+
+    private static JsonObject BuildGraph(string mode,int frames,ulong seed,string direction,Guid taskId)
     {
         var graph=JsonNode.Parse(StockFirst)!.AsObject();
         JsonObject Inputs(string node)=>graph[node]!["inputs"]!.AsObject();
@@ -216,13 +250,13 @@ internal static class PreparedDirectorGraphBinding
         {
             foreach(var node in JsonNode.Parse(fixedJson)!.AsObject()) graph.Add(node.Key,node.Value!.DeepClone());
         }
-        Inputs("5")["text"]=recipe.Type=="audio"?direction+AudioSuffix:direction;
-        Inputs("6")["text"]=recipe.Type=="audio"?AudioNegative:VisualNegative;
-        Inputs("8")["length"]=recipe.Frames;
-        Inputs("30")["frames_number"]=recipe.Frames;
-        Inputs("33")["noise_seed"]=recipe.Seed;
+        Inputs("5")["text"]=mode=="audio"?direction+AudioSuffix:direction;
+        Inputs("6")["text"]=mode=="audio"?AudioNegative:VisualNegative;
+        Inputs("8")["length"]=frames;
+        Inputs("30")["frames_number"]=frames;
+        Inputs("33")["noise_seed"]=seed;
         Inputs("42")["filename_prefix"]="candidate/"+taskId.ToString("D");
-        if (recipe.Type=="first-last")
+        if (mode=="first-last")
         {
             AddNodes(EndNodes);
             Inputs("13")["strength"]=JsonNode.Parse("0.97");
@@ -232,7 +266,7 @@ internal static class PreparedDirectorGraphBinding
                 Inputs(id)["positive"]=Link("23",0); Inputs(id)["negative"]=Link("23",1);
             }
         }
-        else if (recipe.Type=="audio")
+        else if (mode=="audio")
         {
             AddNodes(AudioNodes);
             Inputs("13")["strength"]=JsonNode.Parse("0.92");
@@ -240,7 +274,7 @@ internal static class PreparedDirectorGraphBinding
             Inputs("31")["audio_latent"]=Link("63",0);
             Inputs("41")["audio"]=Link("60",0);
         }
-        else if (recipe.Frames!=49) Inputs("13")["strength"]=JsonNode.Parse("0.92");
+        else if (frames!=49) Inputs("13")["strength"]=JsonNode.Parse("0.92");
         return graph;
     }
 }

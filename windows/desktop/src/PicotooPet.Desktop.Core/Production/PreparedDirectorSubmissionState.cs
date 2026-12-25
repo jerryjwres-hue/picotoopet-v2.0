@@ -37,8 +37,8 @@ internal static class PreparedDirectorJournalPolicy
         switch(marker.Phase)
         {
             case "Prepared" or "Submitting": Require(marker.PromptId is null && state.Terminal is null);break;
-            case "Submitted": Require(IsId(marker.PromptId) && state.Terminal is null);break;
-            case "Settled": Require(IsId(marker.PromptId) && state.Terminal is not null);break;
+            case "Submitted": Require(marker.PromptId==state.RunId && state.Terminal is null);break;
+            case "Settled": Require(marker.PromptId==state.RunId && state.Terminal is not null);break;
         }
         if(state.Terminal is not null) ValidateTerminal(state.Terminal,state.Frames);
         if(state.Attempt==1) Require(state.PreviousFailure is null);
@@ -46,7 +46,7 @@ internal static class PreparedDirectorJournalPolicy
         {
             var prior=state.PreviousFailure ?? throw new ProductionWorkerException("MEDIA_PREPARED_DIRECTOR_JOURNAL_INVALID");
             var previous=prior.State ?? throw new ProductionWorkerException("MEDIA_PREPARED_DIRECTOR_JOURNAL_INVALID");
-            Require(previous.Attempt==1 && previous.PreviousFailure is null && IsId(prior.PromptId));
+            Require(previous.Attempt==1 && previous.PreviousFailure is null && prior.PromptId==previous.RunId);
             ValidateAttempt(previous);
             Require(previous.Terminal is { Outcome:"known_failure" } && SameLogicalRecipe(previous,state)
                 && state.ApprovalSha256==previous.ApprovalSha256

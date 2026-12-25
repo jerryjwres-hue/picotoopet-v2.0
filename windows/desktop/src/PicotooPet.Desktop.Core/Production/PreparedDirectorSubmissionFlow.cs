@@ -42,7 +42,7 @@ internal static class PreparedDirectorSubmissionFlow
         PreparedDirectorJournalPolicy.Require(pending.Count==1 && pending[0]==submitting,"MEDIA_PENDING_RECONCILIATION");
         ct.ThrowIfCancellationRequested();gpu.RequireOwnedBy(journal);
         var prompt=await send(submitting,bound,ct).ConfigureAwait(false);
-        PreparedDirectorJournalPolicy.Require(PreparedDirectorJournalPolicy.IsId(prompt),"MEDIA_PREPARED_DIRECTOR_PROMPT_INVALID");
+        PreparedDirectorJournalPolicy.Require(prompt==submitting.PreparedDirector!.RunId,"MEDIA_PREPARED_DIRECTOR_PROMPT_INVALID");
         return journal.CompareAndSavePreparedDirector(submitting,submitting with {Phase="Submitted",PromptId=prompt},gpu);
     }
 
@@ -64,7 +64,7 @@ internal static class PreparedDirectorSubmissionFlow
         PreparedDirectorJournalPolicy.Require(journal.Read(expectedSubmitting.JobId,expectedSubmitting.TaskId)==expectedSubmitting,
             "MEDIA_PREPARED_DIRECTOR_RECOVERY_SCOPE_INVALID");
         if(observed is null)return expectedSubmitting;
-        PreparedDirectorJournalPolicy.Require(PreparedDirectorJournalPolicy.IsId(observed.PromptId)
+        PreparedDirectorJournalPolicy.Require(observed.PromptId==expectedSubmitting.PreparedDirector!.RunId
             && observed==(expectedSubmitting with {Phase="Submitted",PromptId=observed.PromptId}),
             "MEDIA_PREPARED_DIRECTOR_RECOVERY_SCOPE_INVALID");
         // This records only an observed original prompt. No new intent or lease is created, even after expiry.
