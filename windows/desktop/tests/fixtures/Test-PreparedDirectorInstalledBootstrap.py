@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -26,6 +28,16 @@ def main():
     require(match is not None,"PREPARED_DIRECTOR_INSTALLED_BOOTSTRAP_RED: exact bootstrap absent")
     bootstrap=match.group(1)
     py=Path(sys.executable).parent
+    gui=py/"pythonw.exe"
+    require(gui.is_file() and not (gui.stat().st_file_attributes&stat.FILE_ATTRIBUTE_REPARSE_POINT),
+            "exact hosted GUI companion image is ordinary")
+    with gui.open("rb") as image:
+        require(image.read(2)==b"MZ","actual GUI interpreter DOS header")
+        image.seek(0x3c);offset=struct.unpack("<I",image.read(4))[0]
+        require(64<=offset<=gui.stat().st_size-94,"actual GUI interpreter PE offset")
+        image.seek(offset);require(image.read(6)==b"PE\0\0\x64\x86","actual GUI interpreter AMD64 PE")
+        image.seek(offset+24);require(struct.unpack("<H",image.read(2))[0]==0x20b,"actual GUI PE32+")
+        image.seek(offset+24+68);require(struct.unpack("<H",image.read(2))[0]==2,"actual Windows GUI subsystem")
     with tempfile.TemporaryDirectory(prefix="installed-bootstrap-fixture-") as tmp:
         run=Path(tmp)
         source=run/"ComfyUI";primary=source/".venv"/"Lib"/"site-packages"
@@ -59,7 +71,7 @@ def main():
         env={"SystemRoot":os.environ["SystemRoot"],"WINDIR":os.environ["WINDIR"],
              "PATH":str(Path(os.environ["SystemRoot"])/"System32"),
              "USERPROFILE":str(run),"APPDATA":str(run),"LOCALAPPDATA":str(run),"TEMP":str(run),"TMP":str(run)}
-        with subprocess.Popen([sys.executable,"-I","-S","-B","-c",bootstrap,str(py),str(source),str(primary),str(run)],
+        with subprocess.Popen([str(gui),"-I","-S","-B","-c",bootstrap,str(py),str(source),str(primary),str(run)],
                               cwd=source,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
                               text=True,encoding="utf-8",creationflags=subprocess.CREATE_NO_WINDOW) as child:
             with ThreadPoolExecutor(max_workers=1) as reader:
@@ -86,7 +98,7 @@ def main():
         rows=[x for x in report["modules"] if x["name"]=="synthetic_collision"]
         require(len(rows)==1 and rows[0]["file"]==str(source/"synthetic_collision.py"),
                 "actual source-first collision origin")
-    print("PREPARED_DIRECTOR_INSTALLED_BOOTSTRAP=PASS; EXACT_HOSTED_PYTHON_3_13_12; SYNTHETIC_NO_RUNTIME")
+    print("PREPARED_DIRECTOR_INSTALLED_BOOTSTRAP=PASS; EXACT_HOSTED_PYTHONW_3_13_12; WINDOWS_GUI; SYNTHETIC_NO_RUNTIME")
     return 0
 
 if __name__=="__main__":

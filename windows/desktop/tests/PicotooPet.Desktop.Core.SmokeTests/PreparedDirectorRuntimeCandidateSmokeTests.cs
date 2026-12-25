@@ -1,6 +1,8 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using PicotooPet.Desktop.Core.Contracts;
@@ -10,7 +12,7 @@ using PicotooPet.Desktop.Services;
 namespace PicotooPet.Desktop.Core.SmokeTests;
 
 /// <summary>Real temporary ordinary file pins, snapshot bytes, fixed startup/mode and shared journal
-/// marker. All interpreter/model/probe fixtures are invented structural bytes, never executable.
+/// marker. Interpreter/model/probe fixtures are structural bytes only; hosted PE header copies are never executed.
 /// No runtime/process/GPU/renderer/keys/production, no actual project media.</summary>
 internal static class PreparedDirectorRuntimeCandidateSmokeTests
 {
@@ -99,7 +101,7 @@ internal static class PreparedDirectorRuntimeCandidateSmokeTests
                 ["runtime_manifest_path"]=f.Manifest,["runtime_manifest_sha256"]=priorManifest,
                 ["historical_runner_sha256"]=Pin("historical-runner"),["historical_queue_sha256"]=Pin("historical-queue"),
                 ["historical_engine_log_sha256"]=Pin("historical-log"),["historical_terminal_receipt_sha256"]=Pin("historical-terminal"),
-                ["launch_profile"]="standalone-cui-closed-selected-layout-v1",
+                ["launch_profile"]="standalone-gui-closed-selected-layout-v1",
                 ["site_policy"]="NO_SITE_USER_OR_PTH",["base_site_policy"]="EMPTY_NO_FALLBACK"};
             var raw=Raw(definition);var digest=Hash(raw);
             async Task<IDisposable> OpenProfile(byte[] bytes,string? expected=null)
@@ -142,6 +144,43 @@ internal static class PreparedDirectorRuntimeCandidateSmokeTests
             File.Delete(PathOf(f.Definition["roots"]!.AsObject(),"python",baseLeaf));
             _=f.Definition["files"]!.AsArray().Remove(Row(f.Definition["files"]!.AsArray(),"python",baseLeaf));
             Rewrite(f);definition["runtime_manifest_sha256"]=Hash(Raw(f.Definition));raw=Raw(definition);digest=Hash(raw);
+            var failedCui=definition.DeepClone().AsObject();failedCui["launch_profile"]="standalone-cui-closed-selected-layout-v1";
+            await RejectAsync(async()=>{using var invalid=await OpenProfile(Raw(failedCui)).ConfigureAwait(false);},
+                "PREPARED_DIRECTOR_INSTALLED_GUI_PROFILE_RED: failed CUI literal accepted").ConfigureAwait(false);
+            async Task<IDisposable> PrepareProfile(IDisposable lease,string folder)
+            {
+                var freshTask=(Task)prepare!.Invoke(lease,[Path.Combine(root,folder),CancellationToken.None])!;
+                await freshTask.ConfigureAwait(false);return (IDisposable)freshTask.GetType().GetProperty("Result")!.GetValue(freshTask)!;
+            }
+            async Task RejectMeasuredImage(string folder)
+            {
+                using var lease=await OpenProfile(Raw(definition)).ConfigureAwait(false);
+                using var copied=await PrepareProfile(lease,folder).ConfigureAwait(false);
+                var requireImage=copied.GetType().GetMethod("RequireExpectedInterpreterImage",BindingFlags.NonPublic|BindingFlags.Instance)!;
+                await RejectAsync(()=>{requireImage.Invoke(copied,null);return Task.CompletedTask;},
+                    "measured GUI profile must deny non-GUI PE").ConfigureAwait(false);
+            }
+            await RejectMeasuredImage("invalid-pe-mirror").ConfigureAwait(false);
+            // Only copy our own harmless hosted apphost as structural PE bytes.
+            // Altering its subsystem field is a header fixture, never a process launch.
+            var own=new FileInfo(Environment.ProcessPath??throw new InvalidDataException("hosted fixture image absent"));
+            SmokeAssert.True(own.Length is >512 and <8388608,"bounded own hosted PE bytes");
+            var ownBytes=File.ReadAllBytes(own.FullName);
+            var peOffset=BinaryPrimitives.ReadInt32LittleEndian(ownBytes.AsSpan(0x3c,4));
+            SmokeAssert.True(peOffset>=64&&peOffset+94<ownBytes.Length,"actual own PE offset");
+            void SetMeasuredPythonw(Subsystem subsystem)
+            {
+                var bytes=(byte[])ownBytes.Clone();
+                BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(peOffset+24+68,2),(ushort)subsystem);
+                using(var pe=new PEReader(new MemoryStream(bytes,false)))
+                    SmokeAssert.True(pe.PEHeaders.PEHeader?.Subsystem==subsystem&&pe.PEHeaders.CoffHeader.Machine==Machine.Amd64,
+                        "actual structural PE subsystem fixture");
+                File.WriteAllBytes(Path.Combine(f.Python,"pythonw.exe"),bytes);
+                var row=Row(f.Definition["files"]!.AsArray(),"python","pythonw.exe");row["bytes"]=(long)bytes.Length;row["sha256"]=Hash(bytes);
+                Rewrite(f);definition["runtime_manifest_sha256"]=Hash(Raw(f.Definition));
+            }
+            SetMeasuredPythonw(Subsystem.WindowsCui);await RejectMeasuredImage("cui-pe-mirror").ConfigureAwait(false);
+            SetMeasuredPythonw(Subsystem.WindowsGui);raw=Raw(definition);digest=Hash(raw);
             using var profile=await OpenProfile(raw).ConfigureAwait(false);
             var fresh=Path.Combine(root,"mirror");
             var task=(Task)prepare!.Invoke(profile,[fresh,CancellationToken.None])!;
@@ -152,11 +191,11 @@ internal static class PreparedDirectorRuntimeCandidateSmokeTests
             var recheck=layout.GetMethod("Recheck",BindingFlags.NonPublic|BindingFlags.Instance)!;
             var bind=layout.GetMethod("RequireRunBinding",BindingFlags.NonPublic|BindingFlags.Instance)!;
             var image=layout.GetMethod("RequireExpectedInterpreterImage",BindingFlags.NonPublic|BindingFlags.Instance)!;
-            await RejectAsync(()=>{image.Invoke(mirror,null);return Task.CompletedTask;},"actual PE check rejects nonexecutable synthetic CUI bytes").ConfigureAwait(false);
+            image.Invoke(mirror,null); // Actual GUI PE validation, never execute this fixture.
             var start=(ProcessStartInfo)startMethod.Invoke(mirror,null)!;
             var source=Path.Combine(fresh,"ComfyUI");var python=Path.Combine(fresh,"standalone-env");
             var primary=Path.Combine(source,".venv","Lib","site-packages");var secondary=Path.Combine(python,"Lib","site-packages");
-            SmokeAssert.Equal(Path.Combine(python,"python.exe"),start.FileName,"distinct measured CUI executable, not prior pythonw");
+            SmokeAssert.Equal(Path.Combine(python,"pythonw.exe"),start.FileName,"exact measured GUI interpreter, never CUI or fallback");
             SmokeAssert.Equal(source,start.WorkingDirectory,"private mirrored Comfy source cwd, never existing installed tree");
             SmokeAssert.True(start.CreateNoWindow&&!start.UseShellExecute&&start.RedirectStandardInput&&start.RedirectStandardOutput&&start.RedirectStandardError,"same closed pipes and no shell");
             SmokeAssert.True(start.ArgumentList.Take(4).SequenceEqual(InstalledBootstrapFlags),"builtin-only before permit flags");

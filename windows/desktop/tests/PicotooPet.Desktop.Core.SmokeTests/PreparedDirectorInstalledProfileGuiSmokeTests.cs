@@ -6,11 +6,11 @@ using PicotooPet.Desktop.Services;
 
 namespace PicotooPet.Desktop.Core.SmokeTests;
 
-internal static class PreparedDirectorInstalledProfileConsoleSmokeTests
+internal static class PreparedDirectorInstalledProfileGuiSmokeTests
 {
-    private const string ChildMode="--prepared-director-installed-profile-console-child";
-    private const string Waiting="PREPARED_DIRECTOR_INSTALLED_CUI_WAITING";
-    private const string Granted="PREPARED_DIRECTOR_INSTALLED_CUI_G_RECEIVED";
+    private const string ChildMode="--prepared-director-installed-profile-gui-child";
+    private const string Waiting="PREPARED_DIRECTOR_INSTALLED_GUI_WAITING";
+    private const string Granted="PREPARED_DIRECTOR_INSTALLED_GUI_G_RECEIVED";
     private static void RequireHosted()
     {
         SmokeAssert.True(OperatingSystem.IsWindows()&&Environment.GetEnvironmentVariable("CI")=="true"
@@ -28,16 +28,16 @@ internal static class PreparedDirectorInstalledProfileConsoleSmokeTests
     }
     private static MethodInfo Method(string name,BindingFlags flags)
         =>typeof(WindowsProcessJob).GetMethod(name,flags)??throw new InvalidOperationException("STRICT_JOB_FIXTURE_METHOD_ABSENT");
-    internal static async Task RunAsync(string path)
+    internal static async Task RunAsync()
     {
         RequireHosted();SmokeAssert.True(PreparedDirectorOwnedRuntimeSmokeTests.IsHostedGuiFixture(),"actual GUI parent only");
         CheckImage(Environment.ProcessPath!,Subsystem.WindowsGui);
         var runner=Path.GetFullPath(Environment.GetEnvironmentVariable("RUNNER_TEMP")??throw new InvalidDataException("host temp absent"));
-        var full=Path.GetFullPath(path);
-        SmokeAssert.True(full==path&&full.StartsWith(Path.TrimEndingDirectorySeparator(runner)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)
-            &&Path.GetFileName(full)=="PicotooPet.Desktop.Core.SmokeTests.exe"&&full!=Environment.ProcessPath
-            &&(File.GetAttributes(full)&(FileAttributes.Directory|FileAttributes.ReparsePoint))==0,"only exact hosted CUI fixture sibling");
-        CheckImage(full,Subsystem.WindowsCui);
+        var full=Path.GetFullPath(Environment.ProcessPath!);
+        SmokeAssert.True(full==Environment.ProcessPath&&full.StartsWith(Path.TrimEndingDirectorySeparator(runner)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)
+            &&Path.GetFileName(full)=="PicotooPet.Desktop.Core.SmokeTests.exe"
+            &&(File.GetAttributes(full)&(FileAttributes.Directory|FileAttributes.ReparsePoint))==0,"only exact hosted GUI parent apphost reused for harmless child");
+        CheckImage(full,Subsystem.WindowsGui);
         using var pinned=new FileStream(full,FileMode.Open,FileAccess.Read,FileShare.Read);
         const BindingFlags instance=BindingFlags.NonPublic|BindingFlags.Instance,stat=BindingFlags.NonPublic|BindingFlags.Static;
         using var job=(WindowsProcessJob)(Method("TryCreateSingleProcess",stat).Invoke(null,null)??throw new InvalidDataException("strict job absent"));
@@ -54,13 +54,13 @@ internal static class PreparedDirectorInstalledProfileConsoleSmokeTests
         var start=new ProcessStartInfo(full){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,
             RedirectStandardOutput=true,RedirectStandardError=true,WorkingDirectory=Path.GetDirectoryName(full)!};
         start.ArgumentList.Add(ChildMode);
-        using var child=Process.Start(start)??throw new InvalidOperationException("CUI fixture start failed");
+        using var child=Process.Start(start)??throw new InvalidOperationException("GUI fixture start failed");
         using var budget=new CancellationTokenSource(TimeSpan.FromSeconds(20));var ct=budget.Token;
         try
         {
             _=child.SafeHandle;var creation=child.StartTime.ToUniversalTime().ToFileTimeUtc();
-            SmokeAssert.Equal(full,child.MainModule!.FileName,"actual owned CUI process identity");
-            SmokeAssert.True(job.Adopt(child),"actual strict adopt, no conhost/foreign child");
+            SmokeAssert.Equal(full,child.MainModule!.FileName,"actual owned GUI process identity");
+            SmokeAssert.True(job.Adopt(child),"actual strict adopt, no unexpected/foreign child");
             SmokeAssert.Equal(Waiting,await ((Task<string>)marker.Invoke(null,[child.StandardOutput,64,ct])!).ConfigureAwait(false),"exact actual WAIT with no permit");
             void RequireOne()
             {
@@ -76,7 +76,7 @@ internal static class PreparedDirectorInstalledProfileConsoleSmokeTests
             RequireOne();
             child.StandardInput.Close();
             await child.WaitForExitAsync(ct).ConfigureAwait(false);
-            SmokeAssert.Equal(0,child.ExitCode,"own actual CUI child clean exit");
+            SmokeAssert.Equal(0,child.ExitCode,"own actual GUI child clean exit");
             SmokeAssert.True(await job.WaitUntilEmptyAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false),"bounded actual strict job empty");
             SmokeAssert.Equal(0u,(uint)Method("RequireActiveProcessCount",instance).Invoke(job,null)!,"no active child");
             SmokeAssert.Equal(1u,(uint)Method("RequireTotalProcessCount",instance).Invoke(job,null)!,"one total child");
@@ -94,7 +94,7 @@ internal static class PreparedDirectorInstalledProfileConsoleSmokeTests
     }
     internal static int Child()
     {
-        RequireHosted();CheckImage(Environment.ProcessPath!,Subsystem.WindowsCui);
+        RequireHosted();CheckImage(Environment.ProcessPath!,Subsystem.WindowsGui);
         Console.WriteLine(Waiting);Console.Out.Flush();
         if(Console.In.Read()!='G')return 3;
         Console.WriteLine(Granted);Console.Out.Flush();

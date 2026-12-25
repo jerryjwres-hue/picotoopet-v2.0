@@ -27,12 +27,12 @@ internal static class Program
                 Console.WriteLine("PREPARED_DIRECTOR_CONTINUATION_CODEC=PASS; SYNTHETIC_ED25519; NO_LIVE_AUTHORITY");
                 return 0;
             }
-            if (args is ["--prepared-director-installed-profile-console-child"])
-                return PreparedDirectorInstalledProfileConsoleSmokeTests.Child();
-            if (args is ["--prepared-director-installed-profile-console-only", var consoleFixture])
+            if (args is ["--prepared-director-installed-profile-gui-child"])
+                return PreparedDirectorInstalledProfileGuiSmokeTests.Child();
+            if (args is ["--prepared-director-installed-profile-gui-only"])
             {
-                await PreparedDirectorInstalledProfileConsoleSmokeTests.RunAsync(consoleFixture).ConfigureAwait(false);
-                Console.WriteLine("PREPARED_DIRECTOR_INSTALLED_PROFILE_CUI=PASS; ACTUAL_GUI_PARENT_CUI_CHILD; STRICT_JOB_NO_CONHOST; NO_RUNTIME");
+                await PreparedDirectorInstalledProfileGuiSmokeTests.RunAsync().ConfigureAwait(false);
+                Console.WriteLine("PREPARED_DIRECTOR_INSTALLED_PROFILE_GUI=PASS; ACTUAL_GUI_PARENT_GUI_CHILD; STRICT_JOB_NO_UNEXPECTED_CHILD; NO_RUNTIME");
                 return 0;
             }
             if (args is ["--prepared-director-owned-runtime-fixture-child"])
