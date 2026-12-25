@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using System.Windows.Threading;
 using PicotooPet.Desktop.Services;
 using PicotooPet.Desktop.ViewModels;
@@ -354,6 +355,41 @@ internal static class LocalEditorialProjectWorklistSmokeTests
         task.GetAwaiter().GetResult();
     }
 
+    private static T? FindVisual<T>(DependencyObject parent) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is T match) return match;
+            if (FindVisual<T>(child) is { } nested) return nested;
+        }
+        return null;
+    }
+
+    private static void CheckReadableLayout(DataGrid table, Action idle)
+    {
+        table.UpdateLayout();
+        table.ScrollIntoView(table.Items[0], table.Columns[4]);
+        idle();
+        table.UpdateLayout();
+        // Test measured native WPF layout, not merely the XAML attribute or the source strings.
+        Console.WriteLine(FormattableString.Invariant($"LOCAL_EDITORIAL_PROJECT_WORKLIST_LAYOUT_MEASURED: view={table.ActualWidth:F1} purpose={table.Columns[4].ActualWidth:F1} camera={table.Columns[5].ActualWidth:F1}"));
+        SmokeAssert.True(table.Columns[4].ActualWidth >= 180 && table.Columns[5].ActualWidth >= 150,
+            "LOCAL_EDITORIAL_PROJECT_WORKLIST_LAYOUT_RED: readable columns");
+        var row = table.ItemContainerGenerator.ContainerFromIndex(0) as DataGridRow
+            ?? throw new InvalidOperationException("LOCAL_EDITORIAL_PROJECT_WORKLIST_LAYOUT_ROW_MISSING");
+        SmokeAssert.True(row.ActualHeight > 0 && row.ActualHeight <= 150,
+            "LOCAL_EDITORIAL_PROJECT_WORKLIST_LAYOUT_ROW_WRAP");
+        var scroll = FindVisual<ScrollViewer>(table)
+            ?? throw new InvalidOperationException("LOCAL_EDITORIAL_PROJECT_WORKLIST_LAYOUT_SCROLL_MISSING");
+        SmokeAssert.True(scroll.ComputedHorizontalScrollBarVisibility == Visibility.Visible && scroll.ScrollableWidth > 0,
+            "LOCAL_EDITORIAL_PROJECT_WORKLIST_LAYOUT_SCROLL_HIDDEN");
+        scroll.ScrollToRightEnd();
+        idle();
+        SmokeAssert.True(scroll.HorizontalOffset > 0, "LOCAL_EDITORIAL_PROJECT_WORKLIST_LAYOUT_SCROLL_INERT");
+        scroll.ScrollToHome();
+        idle();
+    }
     private static void RunUi(string root, string plan, string cut, string outsidePlan)
     {
         Exception? failure = null;
@@ -370,7 +406,7 @@ internal static class LocalEditorialProjectWorklistSmokeTests
                 var production = new LocalEditorialReviewViewModel();
                 var load = typeof(LocalEditorialReviewViewModel).GetMethod("LoadProjectWorklistAsync",
                     BindingFlags.Instance | BindingFlags.Public) ?? throw new InvalidOperationException("LOCAL_EDITORIAL_PROJECT_WORKLIST_UI_RED: worklist load absent");
-                var panel = new LocalEditorialReviewPanel();
+                var panel = new LocalEditorialReviewPanel { Margin = new Thickness(16) };
                 var body = (FrameworkElement?)panel.FindName("ProjectWorklistControls")
                     ?? throw new InvalidOperationException("Missing actual worklist controls");
                 var table = (DataGrid?)panel.FindName("ProjectWorklistRows")
@@ -379,7 +415,11 @@ internal static class LocalEditorialProjectWorklistSmokeTests
                 SmokeAssert.True(table.IsReadOnly && !table.CanUserAddRows && !table.CanUserDeleteRows &&
                     !table.CanUserSortColumns && table.ClipboardCopyMode == DataGridClipboardCopyMode.None,
                     "Actual worklist is read-only, authored order preserved, and no new clipboard action");
-                var window = new Window { Content = panel, ShowActivated = false, ShowInTaskbar = false, Width = 640, Height = 480 };
+                var window = new Window
+                {
+                    Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
+                    ShowActivated = false, ShowInTaskbar = false, Width = 640, Height = 480
+                };
                 void Idle() => Finish(Dispatcher.CurrentDispatcher.InvokeAsync(static () => { }, DispatcherPriority.ApplicationIdle).Task);
                 void Load(LocalEditorialReviewViewModel vm, string input, string? receipt) =>
                     Finish((Task)load.Invoke(vm, [root, input, receipt])!);
@@ -408,6 +448,21 @@ internal static class LocalEditorialProjectWorklistSmokeTests
                     Load(offline, plan, null);
                     Idle();
                     SmokeAssert.Equal(13, table.Items.Count, "Reselection works");
+                    // Real 1040x720 default offline host geometry; no screenshot, media or private EDL fixture.
+                    var layoutPlan = Path.Combine(root, "layout-synthetic.json");
+                    var layout = Plan(28, budget: true);
+                    layout["cuts"]![0]!["action"] = "A courier places a small parcel beside a tall lamp, steps back, and checks the doorway.";
+                    layout["cuts"]![0]!["camera"] = "Low three-quarter tracking view; foreground object, side light and a gentle reveal.";
+                    Write(layoutPlan, layout);
+                    window.Width = 1040;
+                    window.Height = 720;
+                    Load(offline, layoutPlan, null);
+                    Idle();
+                    SmokeAssert.Equal(28, table.Items.Count, "Actual longer plan WPF binding");
+                    CheckReadableLayout(table, Idle);
+                    window.Width = 680;
+                    Idle();
+                    CheckReadableLayout(table, Idle);
                     panel.DataContext = new object();
                     Idle();
                     SmokeAssert.True(Get(offline, "CurrentWorklist") is null && body.Visibility == Visibility.Collapsed && !body.IsEnabled,
