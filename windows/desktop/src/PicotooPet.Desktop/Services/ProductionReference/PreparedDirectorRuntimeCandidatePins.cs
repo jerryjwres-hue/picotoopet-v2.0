@@ -2,6 +2,7 @@ using System.IO;
 using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
 using PicotooPet.Desktop.Core.Contracts;
 using PicotooPet.Desktop.Core.Production;
 using PicotooPet.Desktop.Services.QualityObservation;
@@ -338,6 +339,7 @@ internal sealed class RuntimeFileScope:IDisposable
 internal sealed class RuntimeFilePin(FileStream stream,LocalEditorialIdentity identity,LocalEditorialDirectoryChain parent):IDisposable
 {
     internal LocalEditorialIdentity Identity=>identity;
+    internal SafeFileHandle Handle=>stream.SafeFileHandle;
     internal long Length=>identity.Length;
     internal void Recheck()
     {

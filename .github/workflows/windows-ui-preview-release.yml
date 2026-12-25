@@ -295,7 +295,9 @@ jobs:
             @('--prepared-director-host-bridge-only','PREPARED_DIRECTOR_HOST_BRIDGE=PASS; FAKE_CORE_AND_RENDERER; TEMP_ONLY; NO_LIVE_AUTHORITY'),
             @('--prepared-director-local-selection-only','PREPARED_DIRECTOR_LOCAL_SELECTION=PASS; PINNED_TEMP_ONLY; NO_RUNTIME_OR_AUTHORITY'),
             @('--prepared-director-runtime-candidate-only','PREPARED_DIRECTOR_RUNTIME_CANDIDATE=PASS; PINNED_TEMP_SNAPSHOT_AND_MARKER; NO_RUNTIME_EXECUTED'),
-            @('--prepared-director-runtime-recovery-only','PREPARED_DIRECTOR_RUNTIME_RECOVERY=PASS; SYNTHETIC_FIRST_FAILURE_AND_TEMP_ARCHIVE_CAS; NO_RUNTIME_OR_REAL_MARKER')
+            @('--prepared-director-runtime-recovery-only','PREPARED_DIRECTOR_RUNTIME_RECOVERY=PASS; SYNTHETIC_FIRST_FAILURE_AND_TEMP_ARCHIVE_CAS; NO_RUNTIME_OR_REAL_MARKER'),
+            @('--prepared-director-reviewed-host-security-only','PREPARED_DIRECTOR_REVIEWED_HOST_SECURITY=PASS; SYNTHETIC_PIN_AND_TEMP_FILE_CUSTODY; NO_PROVIDER_LOADED'),
+            @('--prepared-director-reuse-recovery-only','PREPARED_DIRECTOR_REUSE_RECOVERY=PASS; SYNTHETIC_EXACT_PROOF_AND_TEMP_ARCHIVE_CAS; NO_REAL_MARKER')
           )) {
             $lines = @(dotnet run --project windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --no-build -- $case[0] 2>&1 | ForEach-Object { $_.ToString() })
             $code = $LASTEXITCODE
@@ -547,7 +549,7 @@ jobs:
         timeout-minutes: 6
         run: |
           & ./scripts/ci/Assert-R7HostedCheckout.ps1
-          dotnet build windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --nologo -warnaserror -p:PreparedDirectorOwnedRuntimeHostedGuiFixture=true
+          dotnet build windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --nologo --no-incremental -warnaserror -p:PreparedDirectorOwnedRuntimeHostedGuiFixture=true
           if ($LASTEXITCODE -ne 0) { throw 'PREPARED_DIRECTOR_OWNED_RUNTIME_GUI_GREEN_HARNESS_BUILD_FAILED' }
       - name: R9 mandatory actual Windows GUI apphost and strict owned Job and loopback owner
         if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r9-prepared-director-integrated-candidate-20261225'
@@ -630,6 +632,43 @@ jobs:
             throw 'R9_GUI_FIXTURE_MUST_NOT_CHANGE_REVIEWED_PACKAGE'
           }
           Write-Host 'PREPARED_DIRECTOR_OWNED_RUNTIME_GUI_TARGETED_GREEN_CONFIRMED; HOSTED_WINDOWS_GUI_JOB_AND_LOOPBACK_OWNER; NO_REAL_RENDERER; NO_MEDIA; NO_LIVE_AUTHORITY; FORMAL_RELEASE=NO'
+          $global:LASTEXITCODE = 0
+          exit 0
+
+      - name: R9 mandatory retained parent handle and actual benign Windows GUI exit
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r9-prepared-director-integrated-candidate-20261225'
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          & ./scripts/ci/Assert-R7HostedCheckout.ps1
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $apphost = Join-Path $env:GITHUB_WORKSPACE 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/bin/Release/net10.0-windows10.0.19041.0/PicotooPet.Desktop.Core.SmokeTests.exe'
+          $file = Get-Item -LiteralPath $apphost
+          if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Name -cne 'PicotooPet.Desktop.Core.SmokeTests.exe') { throw 'PARENT_EXIT_GUI_FIXTURE_NOT_EXACT' }
+          $script = 'windows/desktop/tests/fixtures/Test-PreparedDirectorParentObservation.ps1'
+          $tokens = $null; $errors = $null
+          [void][Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location) $script),[ref]$tokens,[ref]$errors)
+          if ($errors.Count -ne 0) { throw 'PARENT_OBSERVATION_FIXTURE_PS_SYNTAX' }
+          $lines = @(pwsh -NoLogo -NoProfile -NonInteractive -File $script -GuiFixturePath $file.FullName 2>&1 | ForEach-Object { $_.ToString() })
+          $code = $LASTEXITCODE
+          $lines | Write-Host
+          $exact = @($lines | Where-Object { $_ -ceq 'PREPARED_DIRECTOR_PARENT_EXIT=PASS; SYNTHETIC_RACE_AND_ACTUAL_HOSTED_GUI_EXIT; NO_RENDERER' })
+          if ($code -ne 0 -or $exact.Count -ne 1) { throw "PREPARED_DIRECTOR_PARENT_EXIT_TARGET_NOT_PROVEN; EXIT=$code" }
+          $alive = @(Get-CimInstance Win32_Process | Where-Object {
+            $_.Name -like 'PicotooPet.Desktop.Core.SmokeTests*'
+          })
+          if ($alive.Count -ne 0) { throw 'R9_PARENT_EXIT_FIXTURE_LEFT_RUNNING' }
+          $root = 'windows/desktop/artifacts/release'
+          $evidence = Get-Content -LiteralPath "$root/p0-preview-lifecycle-evidence.json" -Raw | ConvertFrom-Json
+          $zip = @(Get-ChildItem -LiteralPath $root -Filter 'PicotooPet-Phase2-Windows-Prebuilt-*.zip' -File)
+          if ($evidence.source_sha -cne $env:GITHUB_SHA -or $evidence.workflow_run -cne $env:GITHUB_RUN_ID -or
+              $evidence.formal_release -ne $false -or $zip.Count -ne 1 -or
+              (Get-FileHash -LiteralPath $zip[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $evidence.zip_sha256 -or
+              (Get-FileHash -LiteralPath "$root/work/payload/Picotoo Pet AI.exe" -Algorithm SHA256).Hash.ToLowerInvariant() -cne $evidence.exe_sha256) {
+            throw 'R9_PARENT_EXIT_FIXTURE_MUST_NOT_CHANGE_REVIEWED_PACKAGE'
+          }
+          Write-Host 'PREPARED_DIRECTOR_PARENT_EXIT_TARGET_CONFIRMED; EXIT=0; NO_REAL_MARKER; NO_PROVIDER_LOADED; NO_REAL_RENDERER; FORMAL_RELEASE=NO'
           $global:LASTEXITCODE = 0
           exit 0
 

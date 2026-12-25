@@ -16,6 +16,12 @@ internal static class Program
             Console.Out.WriteLine("PICOTOOPET_STARTUP=INVALID_ARGUMENTS");
             return 2;
         }
+        if (launch == LaunchMode.PreparedRuntimeReuseRecovery)
+            return Services.ProductionReference.PreparedDirectorRuntimeRecoveryCommand.RunReuseAsync(
+                args[1],args[2],args[3],args[4],args[5],args[6],CancellationToken.None).GetAwaiter().GetResult();
+        if (launch == LaunchMode.PreparedRuntimeCandidateReuseWithReviewedHostSecurity)
+            return Services.ProductionReference.PreparedDirectorRuntimeCandidateCommand.RunReviewedReuseAsync(
+                args[1],args[2],args[3],args[4],args[5],args[6],CancellationToken.None).GetAwaiter().GetResult();
         if (launch == LaunchMode.PreparedRuntimeRecovery)
             return TryRunPreparedDirectorRuntimeRecoveryStartup(args,
                 (receipt,sha,parentSha,markerSha)=>Services.ProductionReference.PreparedDirectorRuntimeRecoveryCommand.RunAsync(
@@ -113,6 +119,8 @@ internal static class Program
 
     private const string PreparedRecoveryMode="--p0-reconcile-prepared-runtime-candidate";
     private const string PreparedReuseMode="--p0-prepared-runtime-candidate-reuse";
+    private const string PreparedReviewedReuseMode="--p0-prepared-runtime-candidate-reuse-with-reviewed-host-security";
+    private const string PreparedReuseRecoveryMode="--p0-reconcile-prepared-runtime-candidate-reuse";
     private static bool TryRunPreparedDirectorRuntimeRecoveryStartup(string[] args,
         Func<string,string,string,string,int> start,out int exitCode)
     {
@@ -145,13 +153,27 @@ internal static class Program
         exitCode=start(args[1],args[2],args[3]);return true;
     }
     private const string ReviewMode = "--local-editorial-review";
-    private enum LaunchMode { Production, ReviewOnly, PreparedRuntimeCandidate, PreparedRuntimeCandidateReuse, PreparedRuntimeRecovery, ExistingCommand, Invalid }
+    private enum LaunchMode { Production, ReviewOnly, PreparedRuntimeCandidate, PreparedRuntimeCandidateReuse, PreparedRuntimeRecovery,
+        PreparedRuntimeCandidateReuseWithReviewedHostSecurity, PreparedRuntimeReuseRecovery, ExistingCommand, Invalid }
 
     // The no-argument production entry and explicitly recognized prior commands remain
     // intact. No unknown switch or file can accidentally start the production GUI/Worker.
     private static LaunchMode ClassifyLaunch(string[] args)
     {
         if (args.Length == 0) return LaunchMode.Production;
+        if(args.Any(argument=>string.Equals(argument,PreparedReviewedReuseMode,StringComparison.OrdinalIgnoreCase)))
+            return args.Length==7 && args[0]==PreparedReviewedReuseMode
+                && Services.ProductionReference.PreparedDirectorRuntimeCandidatePaths.IsSafeSyntax(args[1])
+                && Services.ProductionReference.PreparedDirectorRuntimeCandidatePins.IsHash(args[2])
+                && DistinctLocalTrees(args[3],args[4])&&DistinctLocalTrees(args[3],args[5])&&DistinctLocalTrees(args[4],args[5])
+                && Services.ProductionReference.PreparedDirectorRuntimeCandidatePins.IsHash(args[6])
+                ? LaunchMode.PreparedRuntimeCandidateReuseWithReviewedHostSecurity : LaunchMode.Invalid;
+        if(args.Any(argument=>string.Equals(argument,PreparedReuseRecoveryMode,StringComparison.OrdinalIgnoreCase)))
+            return args.Length==7 && args[0]==PreparedReuseRecoveryMode
+                && DistinctLocalTrees(args[1],args[5])
+                && args.Skip(2).Take(3).All(Services.ProductionReference.PreparedDirectorRuntimeCandidatePins.IsHash)
+                && Services.ProductionReference.PreparedDirectorRuntimeCandidatePins.IsHash(args[6])
+                ? LaunchMode.PreparedRuntimeReuseRecovery : LaunchMode.Invalid;
         if(args.Any(argument=>string.Equals(argument,PreparedRecoveryMode,StringComparison.OrdinalIgnoreCase)))
             return args.Length==5 && args[0]==PreparedRecoveryMode
                 && Services.ProductionReference.PreparedDirectorRuntimeCandidatePaths.IsSafeSyntax(args[1])
