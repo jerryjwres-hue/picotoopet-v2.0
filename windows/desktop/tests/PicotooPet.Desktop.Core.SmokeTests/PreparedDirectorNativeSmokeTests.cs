@@ -51,7 +51,7 @@ internal static class PreparedDirectorNativeSmokeTests
     }
 
     // Same synthetic 19/28/36-shot fixture factory as the independently written Python Core test.
-    private static JsonObject Revision(int count = 19)
+    internal static JsonObject Revision(int count = 19)
     {
         var shots = new JsonArray();
         var cursor = 0;
