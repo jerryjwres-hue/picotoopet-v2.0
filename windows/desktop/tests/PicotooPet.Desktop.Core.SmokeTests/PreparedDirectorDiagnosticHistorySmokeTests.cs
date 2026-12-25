@@ -25,7 +25,7 @@ internal static class PreparedDirectorDiagnosticHistorySmokeTests
     private static readonly string[] Denials=["runtime_readiness_verified","enrollment_allowed","render_or_post_allowed"];
     private static readonly string[] LinkDigests=["pin_sha256","outer_receipt_sha256","parent_receipt_sha256","diagnostic_sha256",
         "progress_sha256","progress_verification_sha256"];
-    private static MethodInfo? _open,_classify;
+    private static MethodInfo? _open,_classify,_installedOpen;
     private static string Hash(byte[] bytes)=>Convert.ToHexStringLower(SHA256.HashData(bytes));
     private static string Pin(string label)=>ProductionSubmissionJournal.Hash("invented-diagnostic-history-"+label);
     private static byte[] Raw(JsonNode value)=>CanonicalJson.Serialize(value);
@@ -50,6 +50,14 @@ internal static class PreparedDirectorDiagnosticHistorySmokeTests
         PreparedDirectorCleanStopSuccessorSmokeTests.Run(forDiagnosticHistory:true);
     }
 
+
+    internal static void RunInstalledTransition()
+    {
+        var lease=typeof(P0MediaWorkerHost).Assembly.GetType("PicotooPet.Desktop.Services.ProductionReference.PreparedDirectorReviewedHostSecurityLease");
+        _installedOpen=lease?.GetMethod("OpenInstalledTransitionCoreAsync",BindingFlags.NonPublic|BindingFlags.Static);
+        SmokeAssert.True(_installedOpen is not null,"PREPARED_DIRECTOR_INSTALLED_PROFILE_RED: completed historical transition absent");
+        try{Run();}finally{_installedOpen=null;}
+    }
     private static JsonObject Progress()
     {
         static JsonObject Counter()=>new(){["count"]=2,["max_ms"]=2,["total_ms"]=3};
@@ -259,6 +267,79 @@ internal static class PreparedDirectorDiagnosticHistorySmokeTests
         var fourthParent=new JsonObject{["pid"]=17001,["creation_filetime"]=134000000000120000L,["mode"]=Mode,["exe_sha256"]=fourthBuild};
         var fourthProgress=Progress();var fourth=new Link(valid3,fourthOuter,fourthParent,Copy(previous.Diagnostic),fourthProgress,
             TimingVerification(valid3,fourthOuter,fourthProgress),HistoryMode,fourthRoot);
+
+        if(_installedOpen is not null)
+        {
+            // The real historical /2 pin's fresh root exists after its actual fourth run.
+            // The new profile binds the original preceding three links and terminal fourth
+            // as completed evidence, not a fabricated fifth old-manifest admission.
+            File.WriteAllBytes(pinPath,Raw(valid3));Write(1,previous);Write(2,third);
+            var installedRoot=Path.Combine(root,"installed-future");
+            var newProfile=Pin("installed-profile-manifest");var installedBuild=Pin("installed-build");
+            var transitionDir=Path.Combine(root,"installed-transition");Directory.CreateDirectory(transitionDir);
+            var transitionPath=Path.Combine(transitionDir,"installed-profile-transition-pin.json");
+            JsonObject Transition(Link terminal)=>new(){
+                ["schema"]="picotoopet.prepared-director-installed-profile-transition/1",
+                ["candidate_only"]=true,["runtime_readiness_verified"]=false,["enrollment_allowed"]=false,["render_or_post_allowed"]=false,
+                ["profile_manifest_sha256"]=newProfile,["original_manifest_sha256"]=manifest,
+                ["build_sha256"]=installedBuild,["source"]=new string('2',40),["github_run_id"]="1234580",["fresh_run_root"]=installedRoot,
+                ["historical_snapshot_root"]=snapshot,["historical_pin_path"]=pinPath,["historical_pin_sha256"]=Hash(Raw(terminal.Pin)),
+                ["terminal_outer_receipt_sha256"]=Hash(Raw(terminal.Outer)),["terminal_parent_receipt_sha256"]=Hash(Raw(terminal.Parent)),
+                ["terminal_diagnostic_sha256"]=Hash(Raw(terminal.Diagnostic)),["terminal_progress_sha256"]=Hash(Raw(terminal.Progress!)),
+                ["terminal_progress_verification_sha256"]=Hash(Raw(terminal.Timing!))};
+            void WriteCompleted(Link l)
+            {
+                File.WriteAllBytes(Path.Combine(transitionDir,"completed-outer-receipt.json"),Raw(l.Outer));
+                File.WriteAllBytes(Path.Combine(transitionDir,"completed-parent-receipt.json"),Raw(l.Parent));
+                File.WriteAllBytes(Path.Combine(transitionDir,"completed-diagnostic.json"),Raw(l.Diagnostic));
+                File.WriteAllBytes(Path.Combine(transitionDir,"completed-startup-progress.json"),Raw(l.Progress!));
+                File.WriteAllBytes(Path.Combine(transitionDir,"completed-startup-progress-verification.json"),Raw(l.Timing!));
+            }
+            async Task OpenInstalled(JsonObject pin,Link terminal,string? fresh=null,Action<IDisposable>? after=null)
+            {
+                WriteCompleted(terminal);File.WriteAllBytes(transitionPath,Raw(pin));
+                using var gpu=journal.AcquireGpu();
+                var task=(Task)_installedOpen!.Invoke(null,[transitionPath,Hash(Raw(pin)),newProfile,manifest,installedBuild,fresh??installedRoot,
+                    journalRoot,journal,gpu,measure,registry,heldName,processCheck,portCheck,CancellationToken.None])!;
+                await task.ConfigureAwait(false);
+                using var lease=(IDisposable)task.GetType().GetProperty("Result")!.GetValue(task)!;after?.Invoke(lease);
+            }
+            var next=Transition(fourth);currentPairs.Clear();portPairs.Clear();
+            await OpenInstalled(next,fourth).ConfigureAwait(false);
+            SmokeAssert.True(currentPairs.Contains((17001,17002))&&portPairs.Contains((17001,17002))
+                &&currentPairs.Contains((16001,16002))&&portPairs.Contains((16001,16002))&&!Directory.Exists(installedRoot),
+                "terminal fourth and preceding pairs proven absent without creating runtime root");
+            var wrong=Copy(next);wrong["profile_manifest_sha256"]=manifest;
+            await Deny(()=>OpenInstalled(wrong,fourth),"old manifest cannot be claimed as new profile").ConfigureAwait(false);
+            wrong=Copy(next);wrong["historical_pin_sha256"]=Pin("changed-installed-history");
+            await Deny(()=>OpenInstalled(wrong,fourth),"actual terminal exact prior pin required").ConfigureAwait(false);
+            wrong=Copy(next);wrong["fresh_run_root"]=Path.Combine(journalRoot,"installed-alias");
+            await Deny(()=>OpenInstalled(wrong,fourth,Text(wrong,"fresh_run_root")),"installed fresh root cannot alias journal").ConfigureAwait(false);
+            var incomplete=Copy(fourth.Outer);incomplete["clean_stop_verified"]=false;
+            incomplete["diagnostic_summary"]!["clean_stop_verified"]=false;
+            var deniedDiag=Copy(fourth.Diagnostic);deniedDiag["clean_stop_verified"]=false;
+            incomplete.Remove("clean_stop_verified");incomplete["diagnostic_sha256"]=Hash(Raw(deniedDiag));
+            var badTerminal=fourth with{Outer=incomplete,Diagnostic=deniedDiag,Timing=TimingVerification(fourth.Pin,incomplete,fourth.Progress!)};
+            await Deny(()=>OpenInstalled(Transition(badTerminal),badTerminal),"rehashed unclean actual terminal cannot admit new profile").ConfigureAwait(false);
+            var additional=Path.Combine(transitionDir,"unexpected.json");File.WriteAllText(additional,"invented extra proof");
+            try{await Deny(()=>OpenInstalled(next,fourth),"closed transition proof membership").ConfigureAwait(false);}
+            finally{File.Delete(additional);}
+            activePid=17002;try{await Deny(()=>OpenInstalled(next,fourth),"terminal current process must remain absent").ConfigureAwait(false);}finally{activePid=0;}
+            blockedPid=17001;try{await Deny(()=>OpenInstalled(next,fourth),"terminal current ports must remain idle").ConfigureAwait(false);}finally{blockedPid=0;}
+            await OpenInstalled(next,fourth,after:lease=>{
+                var current=lease.GetType().GetMethod("RequireSuccessorPreStartCurrent",BindingFlags.NonPublic|BindingFlags.Instance)!;
+                var flux=Path.Combine(journalRoot,"flux-draft-in-progress.json");File.WriteAllText(flux,"invented late flux");
+                try{
+                    Deny(()=>{current.Invoke(lease,[CancellationToken.None]);return Task.CompletedTask;},"installed transition late flux denied").GetAwaiter().GetResult();
+                    SmokeAssert.Equal("invented late flux",File.ReadAllText(flux),"unknown flux retained");
+                }finally{File.Delete(flux);}
+            }).ConfigureAwait(false);
+            await OpenInstalled(next,fourth,after:lease=>{
+                var current=lease.GetType().GetMethod("RequireSuccessorPreStartCurrent",BindingFlags.NonPublic|BindingFlags.Instance)!;
+                activePid=17002;try{Deny(()=>{current.Invoke(lease,[CancellationToken.None]);return Task.CompletedTask;},
+                    "installed transition final prestart late process denial").GetAwaiter().GetResult();}finally{activePid=0;}
+            }).ConfigureAwait(false);
+        }
         var fifthRoot=Path.Combine(root,"diagnostic-future-four");var fifthBuild=Pin("fifth-build");
         var valid4=NewPin(fifthRoot,fifthBuild,[first,previous,third,fourth],new string('1',40),"1234573");
         currentPairs.Clear();portPairs.Clear();

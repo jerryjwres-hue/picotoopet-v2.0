@@ -121,6 +121,27 @@ internal static class PreparedDirectorRuntimeCandidateSmokeTests
             var extra=definition.DeepClone().AsObject();extra["environment"]=new JsonObject{["PATH"]="unreviewed"};
             await Denied(extra,"no caller environment override").ConfigureAwait(false);
             await RejectAsync(async()=>{using var invalid=await OpenProfile(raw,Pin("wrong-profile-digest")).ConfigureAwait(false);},"profile digest exact").ConfigureAwait(false);
+            await RejectAsync(async()=>{using var shadowed=await OpenProfile(raw).ConfigureAwait(false);},
+                "selected package root cannot shadow a measured stdlib module").ConfigureAwait(false);
+            // Preserve the older generic fixture's deliberately shared stem; this
+            // narrower profile specifically requires no selected stdlib shadow.
+            File.Move(Path.Combine(f.Python,"DLLs","synthetic.pyd"),Path.Combine(f.Python,"DLLs","synthetic_stdlib.pyd"));
+            Row(f.Definition["files"]!.AsArray(),"python","DLLs/synthetic.pyd")["relative_path"]="DLLs/synthetic_stdlib.pyd";
+            Rewrite(f);
+            var baseLeaf="Lib/site-packages/benign_base_only.py";
+            Add(f.Definition["roots"]!.AsObject(),f.Definition["files"]!.AsArray(),"python",baseLeaf,"stdlib",[]);
+            Rewrite(f);definition["runtime_manifest_sha256"]=Hash(Raw(f.Definition));
+            var legacyOpen=assembly.GetType("PicotooPet.Desktop.Services.ProductionReference.PreparedDirectorRuntimeCandidatePins")!
+                .GetMethod("OpenAsync",BindingFlags.NonPublic|BindingFlags.Static)!;
+            var legacyTask=(Task)legacyOpen.Invoke(null,[f.Manifest,Hash(Raw(f.Definition)),CancellationToken.None])!;
+            await legacyTask.ConfigureAwait(false);
+            using(var legacy=(IDisposable)legacyTask.GetType().GetProperty("Result")!.GetValue(legacyTask)!)
+                SmokeAssert.Equal("PreparedDirectorRuntimeCandidatePins",legacy.GetType().Name,"old exact measured manifest still admits valid stdlib base leaf");
+            await RejectAsync(async()=>{using var baseFallback=await OpenProfile(Raw(definition)).ConfigureAwait(false);},
+                "new empty base site must reject even originally admitted stdlib leaves").ConfigureAwait(false);
+            File.Delete(PathOf(f.Definition["roots"]!.AsObject(),"python",baseLeaf));
+            _=f.Definition["files"]!.AsArray().Remove(Row(f.Definition["files"]!.AsArray(),"python",baseLeaf));
+            Rewrite(f);definition["runtime_manifest_sha256"]=Hash(Raw(f.Definition));raw=Raw(definition);digest=Hash(raw);
             using var profile=await OpenProfile(raw).ConfigureAwait(false);
             var fresh=Path.Combine(root,"mirror");
             var task=(Task)prepare!.Invoke(profile,[fresh,CancellationToken.None])!;
@@ -130,6 +151,8 @@ internal static class PreparedDirectorRuntimeCandidateSmokeTests
             var startMethod=layout.GetMethod("CreateStartInfo",BindingFlags.NonPublic|BindingFlags.Instance)!;
             var recheck=layout.GetMethod("Recheck",BindingFlags.NonPublic|BindingFlags.Instance)!;
             var bind=layout.GetMethod("RequireRunBinding",BindingFlags.NonPublic|BindingFlags.Instance)!;
+            var image=layout.GetMethod("RequireExpectedInterpreterImage",BindingFlags.NonPublic|BindingFlags.Instance)!;
+            await RejectAsync(()=>{image.Invoke(mirror,null);return Task.CompletedTask;},"actual PE check rejects nonexecutable synthetic CUI bytes").ConfigureAwait(false);
             var start=(ProcessStartInfo)startMethod.Invoke(mirror,null)!;
             var source=Path.Combine(fresh,"ComfyUI");var python=Path.Combine(fresh,"standalone-env");
             var primary=Path.Combine(source,".venv","Lib","site-packages");var secondary=Path.Combine(python,"Lib","site-packages");
@@ -140,6 +163,7 @@ internal static class PreparedDirectorRuntimeCandidateSmokeTests
             SmokeAssert.Equal(python,start.ArgumentList[5],"mirror interpreter location");
             SmokeAssert.Equal(source,start.ArgumentList[6],"mirror source location");
             SmokeAssert.Equal(primary,start.ArgumentList[7],"primary venv topology");
+            RequireArgument(start,"--previews-directory",Path.Combine(fresh,"previews"));
             SmokeAssert.True(Directory.Exists(secondary)&&!Directory.EnumerateFileSystemEntries(secondary).Any(),"explicit empty secondary, no broad fallback");
             SmokeAssert.True(!start.Environment.ContainsKey("PYTHONPATH")&&!start.Environment.ContainsKey("PYTHONHOME")&&!start.Environment.ContainsKey("CUDA_PATH")
                 &&start.Environment["USERPROFILE"]==Path.Combine(fresh,"home"),"no inherited import/profile fallback");
@@ -160,6 +184,11 @@ internal static class PreparedDirectorRuntimeCandidateSmokeTests
             await RejectAsync(()=>{bind.Invoke(mirror,[altered,fresh,CancellationToken.None]);return Task.CompletedTask;},"reject environment drift").ConfigureAwait(false);
             altered=(ProcessStartInfo)startMethod.Invoke(mirror,null)!;altered.WorkingDirectory=f.Comfy;
             await RejectAsync(()=>{bind.Invoke(mirror,[altered,fresh,CancellationToken.None]);return Task.CompletedTask;},"reject installed cwd override").ConfigureAwait(false);
+            var lateRunLeaf=Path.Combine(fresh,"home","unexpected-profile-file");File.WriteAllText(lateRunLeaf,"invented late mutable file");
+            try{
+                await RejectAsync(()=>{bind.Invoke(mirror,[start,fresh,CancellationToken.None]);return Task.CompletedTask;},"final descriptor refuses no longer empty run dirs").ConfigureAwait(false);
+                SmokeAssert.Equal("invented late mutable file",File.ReadAllText(lateRunLeaf),"unexpected mutable file retained");
+            }finally{File.Delete(lateRunLeaf);}
             var added=Path.Combine(secondary,"unexpected.py");File.WriteAllText(added,"invented unlisted");
             try{
                 await RejectAsync(()=>{recheck.Invoke(mirror,[CancellationToken.None]);return Task.CompletedTask;},"late added file fails exact membership").ConfigureAwait(false);

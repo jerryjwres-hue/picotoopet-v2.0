@@ -14,15 +14,16 @@ internal sealed class PreparedDirectorRuntimeSnapshot : IDisposable
 {
     private const string SnapshotFile="prepared-runtime-snapshot.json";
     private static readonly string[] CodeDirectories=["python","source","site-packages"];
+    private static readonly string[] InstalledCodeDirectories=["standalone-env","ComfyUI"];
     private static readonly string[] RunDirectories=["cwd","base","web","input","output","temp","user","home","appdata","localappdata","cache","cache/pycache","cache/hf","cache/torch","cache/xdg","cache/cuda","cache/torch-extensions","cache/torch-inductor","cache/triton","cache/mpl"];
     private readonly string _manifestSha,_models;
     private readonly PreparedDirectorRuntimeCandidatePins.RuntimeEntry[] _entries;
     private readonly LocalEditorialIdentity[] _originalRoots;
-    private readonly bool _fresh,_diagnostic;
+    private readonly bool _fresh,_diagnostic,_installedLayout;
     private readonly RuntimeFileScope _scope=new();
-    private readonly Dictionary<string,RuntimeFilePin> _code=new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string,PreparedDirectorRuntimeCandidatePins.RuntimeEntry> _codeEntries=new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _expectedDirectories=new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string,RuntimeFilePin> _code;
+    private readonly Dictionary<string,PreparedDirectorRuntimeCandidatePins.RuntimeEntry> _codeEntries;
+    private readonly HashSet<string> _expectedDirectories;
     private readonly HashSet<string> _runRoots=new(StringComparer.OrdinalIgnoreCase);
     private string? _root;
     private ProcessStartInfo? _initialStart;
@@ -33,10 +34,26 @@ internal sealed class PreparedDirectorRuntimeSnapshot : IDisposable
         :this(manifestSha,models,entries,originalRoots,fresh,diagnostic:false){}
     internal PreparedDirectorRuntimeSnapshot(string manifestSha,string models,
         PreparedDirectorRuntimeCandidatePins.RuntimeEntry[] entries,LocalEditorialIdentity[] originalRoots,bool fresh,bool diagnostic)
-    {_manifestSha=manifestSha;_models=models;_entries=entries;_originalRoots=originalRoots;_fresh=fresh;_diagnostic=diagnostic;Require(!diagnostic||!fresh);}
+        :this(manifestSha,models,entries,originalRoots,fresh,diagnostic,installedLayout:false){}
+    internal PreparedDirectorRuntimeSnapshot(string manifestSha,string models,
+        PreparedDirectorRuntimeCandidatePins.RuntimeEntry[] entries,LocalEditorialIdentity[] originalRoots,bool fresh,bool diagnostic,bool installedLayout)
+    {
+        _manifestSha=manifestSha;_models=models;_entries=entries;_originalRoots=originalRoots;_fresh=fresh;_diagnostic=diagnostic;
+        _installedLayout=installedLayout;Require((!diagnostic||!fresh)&&(!installedLayout||fresh&&!diagnostic));
+        var comparison=installedLayout?StringComparer.Ordinal:StringComparer.OrdinalIgnoreCase;
+        _code=new(comparison);_codeEntries=new(comparison);_expectedDirectories=new(comparison);
+    }
 
     internal string Root=>_root??throw new InvalidOperationException("PREPARED_DIRECTOR_RUNTIME_SNAPSHOT_ABSENT");
-    internal string PythonExecutable=>Path.Combine(Root,"python","pythonw.exe");
+    private static readonly string[] InstalledRunDirectories=[..RunDirectories,"previews"];
+    private string[] RunRoots=>_installedLayout?InstalledRunDirectories:RunDirectories;
+    private string[] CodeRoots=>_installedLayout?InstalledCodeDirectories:CodeDirectories;
+    private string PythonDirectory=>Path.Combine(Root,_installedLayout?"standalone-env":"python");
+    private string SourceDirectory=>Path.Combine(Root,_installedLayout?"ComfyUI":"source");
+    private string PrimarySiteDirectory=>_installedLayout?Path.Combine(SourceDirectory,".venv","Lib","site-packages"):Path.Combine(Root,"site-packages");
+    internal string PythonExecutable=>Path.Combine(PythonDirectory,_installedLayout?"python.exe":"pythonw.exe");
+    internal string PythonNativeDll=>Path.Combine(PythonDirectory,"python313.dll");
+    internal bool InstalledLayout=>_installedLayout;
     internal string ManifestSha256=>_manifestSha;
     internal bool DiagnosticOnly=>_diagnostic;
 
@@ -93,7 +110,7 @@ internal sealed class PreparedDirectorRuntimeSnapshot : IDisposable
     }
 
     private byte[] SnapshotMarker()=>CanonicalJson.Serialize(new JsonObject{
-        ["schema"]="picotoopet.prepared-runtime-snapshot/1",["manifest_sha256"]=_manifestSha,
+        ["schema"]=_installedLayout?"picotoopet.prepared-runtime-installed-mirror/1":"picotoopet.prepared-runtime-snapshot/1",["manifest_sha256"]=_manifestSha,
         ["files_count"]=_entries.Length,["bytes"]=_entries.Sum(static e=>e.Bytes)});
 
     private string CreateNewRoot(string root)
@@ -113,10 +130,17 @@ internal sealed class PreparedDirectorRuntimeSnapshot : IDisposable
         Directory.CreateDirectory(directory);_scope.DirectoryFor(directory);
     }
 
-    private string EntryPath(PreparedDirectorRuntimeCandidatePins.RuntimeEntry entry)=>Relative(Path.Combine(Root,entry.DestinationRoot),entry.RelativePath);
+    private string EntryPath(PreparedDirectorRuntimeCandidatePins.RuntimeEntry entry)
+    {
+        var directory=_installedLayout?entry.Root switch{"python"=>PythonDirectory,"comfy"=>SourceDirectory,
+            "site_packages"=>PrimarySiteDirectory,_=>throw new InvalidDataException("PREPARED_DIRECTOR_INSTALLED_LAYOUT_CATEGORY")}
+            :Path.Combine(Root,entry.DestinationRoot);
+        return Relative(directory,entry.RelativePath);
+    }
     private void BuildExpectedDirectories()
     {
-        foreach(var category in CodeDirectories)_expectedDirectories.Add(Path.Combine(Root,category));
+        foreach(var category in CodeRoots)_expectedDirectories.Add(Path.Combine(Root,category));
+        if(_installedLayout){_expectedDirectories.Add(Path.Combine(PythonDirectory,"Lib"));_expectedDirectories.Add(Path.Combine(PythonDirectory,"Lib","site-packages"));}
         foreach(var entry in _entries)
         {
             var directory=Path.GetDirectoryName(EntryPath(entry))!;
@@ -129,9 +153,10 @@ internal sealed class PreparedDirectorRuntimeSnapshot : IDisposable
     private void RequireExactMembership(CancellationToken ct)
     {
         Require(!PreparedDirectorRuntimeCandidatePins.PathExists(Path.Combine(Root,"pyvenv.cfg")));
-        var directories=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var leaves=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var pending=new Stack<string>(CodeDirectories.Select(c=>Path.Combine(Root,c)));
+        var comparison=_installedLayout?StringComparer.Ordinal:StringComparer.OrdinalIgnoreCase;
+        var directories=new HashSet<string>(comparison);
+        var leaves=new HashSet<string>(comparison);
+        var pending=new Stack<string>(CodeRoots.Select(c=>Path.Combine(Root,c)));
         while(pending.Count>0)
         {
             ct.ThrowIfCancellationRequested();var directory=pending.Pop();
@@ -164,7 +189,7 @@ internal sealed class PreparedDirectorRuntimeSnapshot : IDisposable
     private async Task<ProcessStartInfo> PrepareRunAsync(string root,CancellationToken ct)
     {
         Require(_runRoots.Add(root));
-        foreach(var relative in RunDirectories)
+        foreach(var relative in RunRoots)
         {
             ct.ThrowIfCancellationRequested();var directory=Relative(root,relative);
             Require(!PreparedDirectorRuntimeCandidatePins.PathExists(directory));Directory.CreateDirectory(directory);_scope.DirectoryFor(directory);
@@ -217,12 +242,12 @@ internal sealed class PreparedDirectorRuntimeSnapshot : IDisposable
     }
     private void RequireRunEmpty(string root)
     {
-        foreach(var relative in RunDirectories)
+        foreach(var relative in RunRoots)
         {
             var directory=Relative(root,relative);_scope.DirectoryFor(directory).Recheck();
             if(relative=="cache")
             {
-                var expected=RunDirectories.Where(static p=>p.StartsWith("cache/",StringComparison.Ordinal))
+                var expected=RunRoots.Where(static p=>p.StartsWith("cache/",StringComparison.Ordinal))
                     .Select(p=>Relative(root,p)).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 Require(expected.SetEquals(Directory.EnumerateFileSystemEntries(directory).Take(expected.Count+1)));
             }
@@ -233,6 +258,18 @@ internal sealed class PreparedDirectorRuntimeSnapshot : IDisposable
     internal void RequireGuiInterpreterImage()
     {
         ObjectDisposedException.ThrowIf(_disposed,this);_code[PythonExecutable].RequireGuiExecutable();
+    }
+    internal void RequireExpectedInterpreterImage()
+    {
+        if(!_installedLayout){RequireGuiInterpreterImage();return;}
+        ObjectDisposedException.ThrowIf(_disposed,this);_code[PythonExecutable].RequireConsoleExecutable();
+    }
+    internal void RequireInstalledPythonPath(IEnumerable<string> paths)
+    {
+        if(!_installedLayout)return;
+        string[] expected=[SourceDirectory,PrimarySiteDirectory,Path.Combine(PythonDirectory,"DLLs"),Path.Combine(PythonDirectory,"Lib"),PythonDirectory];
+        Require(paths.SequenceEqual(expected,StringComparer.Ordinal));
+        foreach(var path in expected)RequirePrivateDirectory(path);
     }
     internal void Recheck(CancellationToken ct)
     {
@@ -252,12 +289,17 @@ internal sealed class PreparedDirectorRuntimeSnapshot : IDisposable
     }
     private ProcessStartInfo StartInfo(string root,string aliases)
     {
-        var start=new ProcessStartInfo(PythonExecutable){WorkingDirectory=Path.Combine(root,"cwd"),
+        var start=new ProcessStartInfo(PythonExecutable){WorkingDirectory=_installedLayout?SourceDirectory:Path.Combine(root,"cwd"),
             UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true};
         start.Environment.Clear();
         var system=Environment.GetFolderPath(Environment.SpecialFolder.Windows);
         Require(!string.IsNullOrEmpty(system));start.Environment["SystemRoot"]=system;start.Environment["WINDIR"]=system;
         start.Environment["PATH"]=Environment.SystemDirectory;
+        if(_installedLayout)
+        {
+            start.Environment["OS"]="Windows_NT";start.Environment["PROCESSOR_ARCHITECTURE"]="AMD64";
+            start.Environment["NUMBER_OF_PROCESSORS"]=Environment.ProcessorCount.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
         start.Environment["USERPROFILE"]=Path.Combine(root,"home");start.Environment["HOME"]=Path.Combine(root,"home");
         start.Environment["APPDATA"]=Path.Combine(root,"appdata");start.Environment["LOCALAPPDATA"]=Path.Combine(root,"localappdata");
         start.Environment["TEMP"]=Path.Combine(root,"temp");start.Environment["TMP"]=Path.Combine(root,"temp");
@@ -269,13 +311,14 @@ internal sealed class PreparedDirectorRuntimeSnapshot : IDisposable
         start.Environment["TORCHINDUCTOR_CACHE_DIR"]=Path.Combine(root,"cache","torch-inductor");
         start.Environment["TRITON_CACHE_DIR"]=Path.Combine(root,"cache","triton");
         start.Environment["MPLCONFIGDIR"]=Path.Combine(root,"cache","mpl");
-        string[] arguments=["-I","-S","-B","-c",_diagnostic?DiagnosticBootstrap():Bootstrap,Path.Combine(Root,"python"),Path.Combine(Root,"source"),
-            Path.Combine(Root,"site-packages"),root,"--offline","--disable-all-custom-nodes","--disable-api-nodes","--disable-auto-launch",
+        string[] arguments=["-I","-S","-B","-c",_installedLayout?InstalledBootstrap:_diagnostic?DiagnosticBootstrap():Bootstrap,PythonDirectory,SourceDirectory,
+            PrimarySiteDirectory,root,"--offline","--disable-all-custom-nodes","--disable-api-nodes","--disable-auto-launch",
             "--listen","127.0.0.1","--port","8190","--base-directory",Path.Combine(root,"base"),
             "--input-directory",Path.Combine(root,"input"),"--output-directory",Path.Combine(root,"output"),
             "--temp-directory",Path.Combine(root,"temp"),"--user-directory",Path.Combine(root,"user"),
             "--extra-model-paths-config",aliases,"--front-end-root",Path.Combine(root,"web"),"--preview-method","none","--database-url","sqlite:///:memory:"];
         foreach(var argument in arguments)start.ArgumentList.Add(argument);
+        if(_installedLayout){start.ArgumentList.Add("--previews-directory");start.ArgumentList.Add(Path.Combine(root,"previews"));}
         return start;
     }
 
@@ -305,6 +348,52 @@ sys.dont_write_bytecode = True
 print('PREPARED_DIRECTOR_RUNTIME_WAITING',flush=True)
 if sys.stdin.buffer.read(1) != b'G':
     raise SystemExit(74)
+import runpy, threading, json, os
+def observe_modules():
+    if sys.stdin.buffer.read(1) != b'M':
+        return
+    rows = []
+    for name, module in sorted(list(sys.modules.items())):
+        if module is None:
+            continue
+        fields = vars(module)
+        path = fields.get('__file__')
+        paths = fields.get('__path__', ())
+        rows.append({'name':name,'file':os.path.abspath(path) if isinstance(path,str) else None,
+                     'paths':[os.path.abspath(p) for p in paths if isinstance(p,str)]})
+        if len(rows)>10000:
+            return
+    report = {'path':list(sys.path),'pycache_prefix':sys.pycache_prefix,'site_loaded':'site' in sys.modules,
+              'dont_write_bytecode':sys.dont_write_bytecode,'modules':rows}
+    raw = json.dumps(report,ensure_ascii=True,separators=(',',':')).encode('ascii')
+    if len(raw)>2097152:
+        return
+    temporary = run+r'\python-module-observation.tmp'
+    with open(temporary,'xb') as output:
+        output.write(raw)
+        output.flush()
+        os.fsync(output.fileno())
+    os.rename(temporary,run+r'\python-module-observation.json')
+threading.Thread(target=observe_modules,daemon=True).start()
+sys.argv = [source+r'\main.py']+sys.argv[5:]
+runpy.run_path(sys.argv[0],run_name='__main__')
+""";
+
+    // Deliberately distinct measured CUI launch. Keep the builtin-only WAIT/G boundary,
+    // then bind only selected mirror roots in the reviewed source-first order.
+    internal const string InstalledBootstrap="""
+import sys
+py, source, packages, run = sys.argv[1:5]
+if sys.version_info[:3] != (3,13,12) or not sys.flags.isolated or not sys.flags.no_site or not sys.flags.dont_write_bytecode or 'site' in sys.modules:
+    raise SystemExit(72)
+if sys.path != [py+r'\python313.zip',py+r'\DLLs',py+r'\Lib',py]:
+    raise SystemExit(73)
+sys.pycache_prefix = run+r'\cache\pycache'
+sys.dont_write_bytecode = True
+print('PREPARED_DIRECTOR_RUNTIME_WAITING',flush=True)
+if sys.stdin.buffer.read(1) != b'G':
+    raise SystemExit(74)
+sys.path[:] = [source,packages,py+r'\DLLs',py+r'\Lib',py]
 import runpy, threading, json, os
 def observe_modules():
     if sys.stdin.buffer.read(1) != b'M':

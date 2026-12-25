@@ -32,6 +32,46 @@ internal static class PreparedDirectorRuntimeCandidateCommand
         string historyPin,string historyPinSha,CancellationToken ct)
         =>RunCoreAsync(manifest,expectedSha,snapshotRoot,root,historyPin,historyPinSha,ct,diagnosticHistory:true);
 
+    internal static async Task<int> RunInstalledProfileAsync(string manifest,string expectedSha,string root,
+        string approvalPin,string approvalSha,CancellationToken ct)
+    {
+        using var overall=CancellationTokenSource.CreateLinkedTokenSource(ct);overall.CancelAfter(TimeSpan.FromMinutes(20));
+        ct=overall.Token;string stage="process_image";
+        try
+        {
+            using var executable=await CoreWorkerChallengeClient.MeasureProcessImageAsync(ct).ConfigureAwait(false);
+            stage="candidate_pins";
+            using var hold=P0ThreeShotAcceptanceGate.RequireRecoveryHoldAtPath(P0ThreeShotAcceptanceGate.DefaultPath);
+            var journal=new ProductionSubmissionJournal(ProductionSubmissionJournal.DefaultRoot);
+            using var gpu=journal.AcquireGpu();
+            using var profile=await PreparedDirectorInstalledLaunchProfile.OpenAsync(manifest,expectedSha,ct).ConfigureAwait(false);
+            root=Local(root);
+            using var security=await PreparedDirectorReviewedHostSecurityLease.OpenInstalledTransitionAsync(approvalPin,approvalSha,
+                profile.ManifestSha256,profile.OriginalManifestSha256,executable.Sha256,root,journal,gpu,ct).ConfigureAwait(false);
+            stage="private_snapshot";
+            using var snapshot=await profile.PrepareMirrorAsync(root,ct).ConfigureAwait(false);
+            var start=snapshot.CreateStartInfo();stage="owned_runtime";security.RequireFreshRunRoot(ct);
+            var result=await PreparedDirectorOwnedRuntime.ObserveCandidateAsync(profile.RuntimePins,snapshot,start,root,journal,gpu,ct,security).ConfigureAwait(false);
+            stage="private_observation";
+            await executable.RequireCurrentAsync(ct).ConfigureAwait(false);result["build_sha256"]=executable.Sha256;
+            result["schema"]="picotoopet.prepared-director-installed-runtime-observation/1";
+            result["original_runtime_manifest_sha256"]=profile.OriginalManifestSha256;
+            result["launch_profile"]="standalone-cui-closed-selected-layout-v1";
+            result["site_policy"]="NO_SITE_USER_OR_PTH";result["base_site_policy"]="EMPTY_NO_FALLBACK";
+            result["sampling_not_sandbox"]=true;result["snapshot_reused"]=false;
+            result["reviewed_host_security_pin_sha256"]=security.PinSha256;
+            await PreparedDirectorOwnedRuntime.WritePrivateAsync(Path.Combine(root,"candidate-observation.json"),
+                CanonicalJson.Serialize(result),ct).ConfigureAwait(false);
+            Console.Out.WriteLine("PREPARED_DIRECTOR_RUNTIME_CANDIDATE=OBSERVED; REVIEW_REQUIRED; NO_POST; NO_ENROLLMENT");
+            return 0;
+        }
+        catch(Exception error)when(error is not OutOfMemoryException and not StackOverflowException)
+        {
+            Console.Error.WriteLine($"PREPARED_DIRECTOR_RUNTIME_CANDIDATE=HELD; STAGE={stage}; HRESULT=0x{error.HResult:X8}; NO_POST; NO_ENROLLMENT");
+            return 3;
+        }
+    }
+
     private static async Task<int> RunCoreAsync(string manifest,string expectedSha,string? snapshotRoot,string root,
         string? reviewedPin,string? reviewedPinSha,CancellationToken ct,bool cleanStopSuccessor=false,bool diagnosticHistory=false)
     {
@@ -99,7 +139,7 @@ internal static class PreparedDirectorOwnedRuntime
     {
         gpu.RequireOwnedBy(journal);pins.RequirePrivateModelPins(ct);security?.RequireFreshRunRoot(ct);
         PreparedDirectorRuntimeNetworkOwnership.RequirePortsIdle();
-        snapshot.RequireGuiInterpreterImage();start=snapshot.RequireRunBinding(start,runRoot,ct);var runId=Guid.NewGuid().ToString("D");
+        snapshot.RequireExpectedInterpreterImage();start=snapshot.RequireRunBinding(start,runRoot,ct);var runId=Guid.NewGuid().ToString("D");
         using var intent=journal.BeginPreparedDirectorRuntime(gpu,runId,snapshot.ManifestSha256,null);
         using var job=WindowsProcessJob.TryCreateSingleProcess()??throw new InvalidDataException("PREPARED_DIRECTOR_JOB_UNVERIFIED");
         _=job.RequireSingleProcessLimits();
@@ -129,6 +169,7 @@ internal static class PreparedDirectorOwnedRuntime
             gpu.RequireOwnedBy(journal);PreparedDirectorRuntimeNetworkOwnership.RequirePortsIdle();security?.RequireFreshRunRoot(ct);
             intent.MarkStartIssued();stage="start_issued";progress.Mark(PreparedDirectorStartupProgress.Checkpoint.StartIssued);
             security?.RequireCurrent(ct);security?.RequireSuccessorPreStartCurrent(ct);
+            if(snapshot.InstalledLayout)_=snapshot.RequireRunBinding(process.StartInfo,runRoot,ct);
             if(!process.Start())throw new InvalidDataException("PREPARED_DIRECTOR_RUNTIME_START_FAILED");
             started=true;progress.Mark(PreparedDirectorStartupProgress.Checkpoint.ChildStarted);
             _=process.SafeHandle;var creation=process.StartTime.ToUniversalTime().ToFileTimeUtc();
@@ -148,7 +189,9 @@ internal static class PreparedDirectorOwnedRuntime
             stage="permit";progress.Mark(PreparedDirectorStartupProgress.Checkpoint.PermitChecksStarted);
             guard.Check(observeModules:true);gpu.RequireOwnedBy(journal);
             pins.RequirePrivateModelPins(stopped.Token);snapshot.Recheck(stopped.Token);
-            guard.Check(observeModules:true);guard.Advance(PreparedDirectorRuntimePhase.Startup);
+            guard.Check(observeModules:true);
+            if(snapshot.InstalledLayout)snapshot.Recheck(stopped.Token);
+            guard.Advance(PreparedDirectorRuntimePhase.Startup);
             progress.Mark(PreparedDirectorStartupProgress.Checkpoint.PermitChecksCompleted);
             await process.StandardInput.BaseStream.WriteAsync("G"u8.ToArray(),stopped.Token).ConfigureAwait(false);
             await process.StandardInput.BaseStream.FlushAsync(stopped.Token).ConfigureAwait(false);
@@ -244,6 +287,14 @@ internal static class PreparedDirectorOwnedRuntime
             if(errorTask is not null && errorJoined)progress.Mark(PreparedDirectorStartupProgress.Checkpoint.StderrJoined);
             if(!pipesJoined)
                 pipesJoined=(outputTask is null || outputTask.IsCompleted) && (errorTask is null || errorTask.IsCompleted);
+            if(clean&&snapshot.InstalledLayout)
+            {
+                // A late unlisted ordinary leaf is unverified custody, even on
+                // startup failure. Sampling is not a filesystem sandbox.
+                try{snapshot.Recheck(CancellationToken.None);}
+                catch(Exception error)when(error is not OutOfMemoryException and not StackOverflowException)
+                {failure??=error;clean=false;}
+            }
             if(clean && guard is not null && !guard.Failed && monitorJoined && pipesJoined)
             {
                 try{gpu.RequireOwnedBy(journal);intent.CompleteAfterVerifiedStop();progress.Mark(PreparedDirectorStartupProgress.Checkpoint.MarkerRetired);}
@@ -327,6 +378,7 @@ internal static class PreparedDirectorOwnedRuntime
             && string.Equals(Local(PreparedDirectorJson.Text(value,"pycache_prefix")),Path.Combine(runRoot,"cache","pycache"),StringComparison.OrdinalIgnoreCase));
         var search=value.GetProperty("path");Require(search.ValueKind==JsonValueKind.Array && search.GetArrayLength() is >=5 and <=64);
         foreach(var directory in search.EnumerateArray())snapshot.RequirePrivateDirectory(Local(directory.GetString()!));
+        snapshot.RequireInstalledPythonPath(search.EnumerateArray().Select(static directory=>directory.GetString()!));
         var rows=value.GetProperty("modules");Require(rows.ValueKind==JsonValueKind.Array && rows.GetArrayLength() is >=1 and <=10000);
         var names=new HashSet<string>(StringComparer.Ordinal);var identities=new JsonArray();var withoutFile=0;
         foreach(var row in rows.EnumerateArray())
@@ -489,7 +541,7 @@ internal static class PreparedDirectorOwnedRuntime
             lock(_lock)
             {
                 var gui=_observed.Contains(snapshot.PythonExecutable);
-                var dll=_observed.Contains(Path.Combine(snapshot.Root,"python","python313.dll"));
+                var dll=_observed.Contains(snapshot.PythonNativeDll);
                 if(!gui||!dll)
                 {
                     var error=new InvalidDataException("PREPARED_DIRECTOR_INTERPRETER_IMAGE_UNVERIFIED");

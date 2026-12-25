@@ -180,6 +180,45 @@ internal sealed class PreparedDirectorReviewedHostSecurityLease:IDisposable
         catch{scope.Dispose();throw;}
     }
 
+    // The separate installed-profile transition binds a completed old history
+    // and the new exact manifest/build, then uses the same provider and idle checks.
+    internal static Task<PreparedDirectorReviewedHostSecurityLease> OpenInstalledTransitionAsync(string pinPath,string pinSha,
+        string profileSha,string originalSha,string buildSha,string freshRoot,ProductionSubmissionJournal journal,
+        ProductionSubmissionJournal.GpuLease gpu,CancellationToken ct)
+        =>OpenInstalledTransitionCoreAsync(pinPath,pinSha,profileSha,originalSha,buildSha,freshRoot,ProductionSubmissionJournal.DefaultRoot,
+            journal,gpu,VerifyAuthenticodePinned,ReadRegistration,ReadHeldNtName,WindowsProcessJob.RequireCandidateRecoveryProcessesAbsent,
+            PreparedDirectorRuntimeNetworkOwnership.RequireCandidateRecoveryPortsIdle,ct);
+
+    private static async Task<PreparedDirectorReviewedHostSecurityLease> OpenInstalledTransitionCoreAsync(string pinPath,string pinSha,
+        string profileSha,string originalSha,string buildSha,string freshRoot,string journalRoot,ProductionSubmissionJournal journal,
+        ProductionSubmissionJournal.GpuLease gpu,Func<string,SafeFileHandle,JsonObject> verify,Func<string,JsonObject> registry,
+        Func<SafeFileHandle,string> heldName,Action<int,int> requireProcessesAbsent,Action<int,int> requirePortsIdle,CancellationToken ct)
+    {
+        gpu.RequireOwnedBy(journal);ct.ThrowIfCancellationRequested();Require(journal.Pending(pruneSettled:false).Count==0);
+        var scope=new RuntimeFileScope();
+        try
+        {
+            var proof=await PreparedDirectorInstalledRuntimeTransitionProof.ReadAsync(scope,pinPath,pinSha,profileSha,originalSha,buildSha,
+                freshRoot,journalRoot,ct).ConfigureAwait(false);
+            void Current(CancellationToken token)
+            {
+                token.ThrowIfCancellationRequested();gpu.RequireOwnedBy(journal);scope.Recheck(token);
+                Require(journal.Pending(pruneSettled:false).Count==0);
+                Require(!PreparedDirectorRuntimeCandidatePins.PathExists(Path.Combine(proof.JournalRoot,"flux-draft-in-progress.json")));
+                foreach(var pair in proof.Pairs)requireProcessesAbsent(pair.Parent,pair.Child);
+                foreach(var pair in proof.Pairs)requirePortsIdle(pair.Parent,pair.Child);
+                scope.Recheck(token);PreparedDirectorRuntimeDiagnosticHistoryProof.RequireMembership(proof.OldProofRoot,proof.OldProofLeaves,token);
+                PreparedDirectorInstalledRuntimeTransitionProof.RequireMembership(proof.ProofRoot,token);token.ThrowIfCancellationRequested();
+            }
+            Current(ct);
+            var lease=await OpenModuleLeaseAsync(scope,proof.FutureParent,proof.FreshRoot,pinSha,proof.Module,
+                verify,registry,heldName,ct).ConfigureAwait(false);
+            try{Current(ct);lease._successorPreStart=Current;return lease;}
+            catch{lease.Dispose();throw;}
+        }
+        catch{scope.Dispose();throw;}
+    }
+
     // One private deterministic boundary. Only OpenReviewedAsync is called by the
     // candidate route with hardwired actual measurement; synthetic fixtures use
     // reflection and owned temporary files, never live registry or a provider.
