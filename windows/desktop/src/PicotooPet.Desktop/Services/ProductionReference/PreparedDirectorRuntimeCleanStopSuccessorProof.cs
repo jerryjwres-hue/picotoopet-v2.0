@@ -46,17 +46,17 @@ internal static class PreparedDirectorRuntimeCleanStopSuccessorProof
     // or receipt is ever created, moved, corrected or reset by this loader.
     internal static Task<Context> ReadAsync(RuntimeFileScope scope,string pinPath,string pinSha,string manifestSha,
         string buildSha,string snapshotRoot,string freshRoot,string journalRoot,CancellationToken ct)
-        =>ReadCoreAsync(scope,pinPath,pinSha,manifestSha,buildSha,snapshotRoot,freshRoot,journalRoot,ct,historicalV1:false);
+        =>ReadCoreAsync(scope,pinPath,pinSha,manifestSha,buildSha,snapshotRoot,freshRoot,journalRoot,historicalV1:false,ct:ct);
 
     // This is deliberately data-only: validate the actual prior /1 proof against
     // an existing held historical run root. No old launch mode, current lease,
     // readiness, or marker operation can call this as an alternate entry.
     internal static Task<Context> ReadHistoricalV1AnchorAsync(RuntimeFileScope scope,string pinPath,string pinSha,string manifestSha,
         string buildSha,string snapshotRoot,string historicalSuccessorRoot,string journalRoot,CancellationToken ct)
-        =>ReadCoreAsync(scope,pinPath,pinSha,manifestSha,buildSha,snapshotRoot,historicalSuccessorRoot,journalRoot,ct,historicalV1:true);
+        =>ReadCoreAsync(scope,pinPath,pinSha,manifestSha,buildSha,snapshotRoot,historicalSuccessorRoot,journalRoot,historicalV1:true,ct:ct);
 
     private static async Task<Context> ReadCoreAsync(RuntimeFileScope scope,string pinPath,string pinSha,string manifestSha,
-        string buildSha,string snapshotRoot,string freshRoot,string journalRoot,CancellationToken ct,bool historicalV1)
+        string buildSha,string snapshotRoot,string freshRoot,string journalRoot,bool historicalV1,CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         pinPath=Local(pinPath);snapshotRoot=Local(snapshotRoot);freshRoot=Local(freshRoot);journalRoot=Local(journalRoot);

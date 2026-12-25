@@ -4565,7 +4565,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $base = '120102ae9ffc27e2fb23251a7bb2004346db261d'
+          $base = '76c648995ecaca2e6b15dcd207e1e6ffb469178b'
           $branch = 'validation/r9-bootstrap-diagnostic-history-green-20261225'
           $ref = "refs/heads/$branch"
           $repo = 'jerryjwres-hue/picotoopet-v2.0'
@@ -4589,24 +4589,14 @@ jobs:
           }
           $expected = @(
             '.github/workflows/windows-control-center-ci.yml',
-            'windows/desktop/src/PicotooPet.Desktop/Program.cs',
-            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorBootstrapMilestones.cs',
-            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorReviewedHostSecurityLease.cs',
-            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCandidateCommand.cs',
-            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCandidatePins.cs',
-            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCleanStopSuccessorProof.cs',
-            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeDiagnosticHistoryProof.cs',
-            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeSnapshot.cs',
-            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorBootstrapMilestonesSmokeTests.cs',
-            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorDiagnosticHistorySmokeTests.cs',
-            'windows/desktop/tests/fixtures/Test-PreparedDirectorBootstrapMilestones.py'
+            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCleanStopSuccessorProof.cs'
           )
           $changes = @(git diff --name-only "$base..HEAD")
           if ($LASTEXITCODE -ne 0 -or @(Compare-Object $expected $changes -CaseSensitive).Count -ne 0) {
             throw 'PREPARED_DIRECTOR_BOOTSTRAP_DIAGNOSTIC_HISTORY_GREEN_EXTRA_CHANGE'
           }
           foreach ($pair in @(
-            @{ path = 'windows/desktop/src'; tree = 'b8dd5034ebbec42a0831804315b49f72e4a20784' },
+            @{ path = 'windows/desktop/src'; tree = 'f2a80500297fb7f2a3090044f20af1ce772d4217' },
             @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/MasterVideoProcessRunner.cs'; tree = '935f5f71e6a70bb9eed4ed48007ac99e08d2c459' },
             @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeNetworkOwnership.cs'; tree = 'e003e5e02b2d099d896143b701b2ef977d42767a' },
             @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorPinnedLocalSelection.cs'; tree = 'd8cd41a431e65f0c4bd677c6be236a95a785a4b6' },
@@ -4658,7 +4648,7 @@ jobs:
             @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorReviewedHostSecurityLease.cs'; tree = '1c0aabb9f79cbf7d48bc30da836201404e720978' },
             @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorStartupProgressSmokeTests.cs'; tree = '93904db18c064953c19ef7157529f22964d077f9' },
             @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorStartupProgress.cs'; tree = '1fe801ce1149a0cfb21a8f14a4c5fc654d19f047' },
-            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCleanStopSuccessorProof.cs'; tree = '07e0cd7ba27ec52eedf58b7a3498ccbe5497c4b5' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCleanStopSuccessorProof.cs'; tree = 'eef8c8ab8746cc4c63105033b87a4acf59b13906' },
             @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorCleanStopSuccessorSmokeTests.cs'; tree = 'e2f99dbb4dd20d82ef3b460432f7a4b248808505' },
             @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorBootstrapMilestones.cs'; tree = '397c17ede4c80ac93b4911e5dd23013a1cce3dfb' },
             @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeDiagnosticHistoryProof.cs'; tree = 'ce0b9d88c0b6d73c7b1255c686637e8308a4d93d' },
