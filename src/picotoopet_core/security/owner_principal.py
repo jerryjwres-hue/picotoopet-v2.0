@@ -81,7 +81,10 @@ class OwnerCredentialConfig(BaseModel):
     actor_id: str = Field(pattern=_ID_PATTERN, max_length=80)
     token_sha256: str = Field(pattern=_FINGERPRINT_PATTERN)
     subject_keys: tuple[str, ...] = Field(min_length=1, max_length=32)
-    permissions: tuple[Literal["owner_facts.review", "production.keyframe.full_round", "production.reference.batch"], ...] = ()
+    permissions: tuple[Literal[
+        "owner_facts.review", "production.keyframe.full_round", "production.reference.batch",
+        "production.prepared_project",
+    ], ...] = ()
     reference_source_grants: tuple[ReferenceSourceGrant, ...] = Field(default=(), max_length=128)
     registry_revision: int = Field(ge=1)
     enabled: bool = False
@@ -126,7 +129,10 @@ class OwnerPrincipal(BaseModel):
     actor_id: str
     credential_id: str
     subject_keys: tuple[str, ...]
-    permissions: tuple[Literal["owner_facts.review", "production.keyframe.full_round", "production.reference.batch"], ...]
+    permissions: tuple[Literal[
+        "owner_facts.review", "production.keyframe.full_round", "production.reference.batch",
+        "production.prepared_project",
+    ], ...]
     registry_revision: int
 
 

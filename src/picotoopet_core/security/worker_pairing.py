@@ -324,6 +324,16 @@ def main() -> None:
                                  PairedWorkerTrust.OPERATOR_TRUSTED_PRIVATE_HOST_V1])
     revoke = sub.add_parser("revoke")
     revoke.add_argument("--key-id", required=True)
+    prepared = sub.add_parser("enroll-prepared-director")
+    prepared.add_argument("--key-id", required=True)
+    prepared.add_argument("--executor-id", required=True)
+    prepared.add_argument("--build-sha256", required=True)
+    prepared.add_argument("--renderer-contract-sha256", required=True)
+    prepared.add_argument("--runtime-manifest-sha256", required=True)
+    prepared.add_argument("--enable-post", action="store_true",
+                          help="Enable only fresh reviewed one-shot reservation POST authority")
+    prepared_revoke = sub.add_parser("revoke-prepared-director")
+    prepared_revoke.add_argument("--capability-id", required=True)
     args = parser.parse_args()
     # ── Before even opening the SQLite file, reject non-console privilege. ──
     _require_local_console(args.database)
@@ -335,9 +345,27 @@ def main() -> None:
         if args.action == "enroll":
             print(trust.enroll_from_local_console(args.executor_id, args.public_key_hex,
                                                  trust_model=args.trust_model))
-        else:
+        elif args.action == "revoke":
             trust.revoke_from_local_console(args.key_id)
             print("Worker key revoked.")
+        else:
+            from picotoopet_core.production.prepared_director_capability import (
+                PreparedDirectorProducerRegistry,
+            )
+
+            prepared_registry = PreparedDirectorProducerRegistry(db)
+            if args.action == "enroll-prepared-director":
+                capability = prepared_registry.enroll_from_local_console(
+                    worker_key_id=args.key_id, executor_id=args.executor_id,
+                    build_sha256=args.build_sha256,
+                    renderer_contract_sha256=args.renderer_contract_sha256,
+                    runtime_manifest_sha256=args.runtime_manifest_sha256,
+                    post_enabled=args.enable_post,
+                )
+                print(capability.capability_id)
+            else:
+                prepared_registry.revoke_from_local_console(args.capability_id)
+                print("Prepared director capability revoked.")
     finally:
         db.close()
 

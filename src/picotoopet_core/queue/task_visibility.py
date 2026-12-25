@@ -7,6 +7,8 @@ from datetime import UTC, datetime
 from picotoopet_core.db.database import Database
 from picotoopet_core.domain.models import TaskRecord
 
+from .protected_task_types import reject_generic_prepared_task
+
 
 class TaskVisibilityRepository:
     """持久化“从普通列表隐藏/恢复”事实，不删除任务或结果。"""
@@ -25,11 +27,12 @@ class TaskVisibilityRepository:
         now = datetime.now(UTC).isoformat()
         with self._database.transaction() as connection:
             exists = connection.execute(
-                "SELECT 1 FROM tasks WHERE task_id = ?",
+                "SELECT task_type FROM tasks WHERE task_id = ?",
                 (task_id,),
             ).fetchone()
             if exists is None:
                 raise KeyError(f"任务不存在：{task_id}")
+            reject_generic_prepared_task(exists["task_type"])
             connection.execute(
                 """
                 INSERT INTO task_visibility(task_id, is_hidden, updated_at)

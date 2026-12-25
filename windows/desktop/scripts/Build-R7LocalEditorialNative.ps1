@@ -72,7 +72,7 @@ try {
     $size=(Get-Item -LiteralPath $dll).Length
     if ($size -lt 4096 -or $size -gt 8MB) { throw 'R7_NATIVE_SIZE_OUT_OF_BOUNDS' }
     $sha=(Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($env:GITHUB_REF -ceq 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224') {
+    if ($env:GITHUB_REF -cin @('refs/heads/validation/r8-offline-editorial-project-worklist-20261224','refs/heads/validation/r9-prepared-director-integrated-candidate-20261225')) {
         if ($sha -cne '16f9a34838f65e02d96f217360583cd59be9f7ece4ad866a2560a568097b0935' -or $size -ne 183808) { throw 'R8_FROZEN_770_NATIVE_BINARY_DRIFT' }
         Write-Host 'R8_EXACT_770_NATIVE_BINARY=PASS'
     }

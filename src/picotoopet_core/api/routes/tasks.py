@@ -13,6 +13,7 @@ from picotoopet_core.diagnostics.models import (
 from picotoopet_core.domain.enums import CloudPolicy, TaskStatus
 from picotoopet_core.domain.models import TaskCreate, TaskRecord
 from picotoopet_core.queue.diagnostic_repository import DiagnosticQueueRepository
+from picotoopet_core.queue.protected_task_types import PREPARED_PROJECT_TASK_TYPE
 from picotoopet_core.queue.state_machine import InvalidTransitionError
 from picotoopet_core.queue.task_visibility import TaskVisibilityRepository
 from picotoopet_core.research.models import ResearchSearchRequest, ResearchSearchResult
@@ -188,6 +189,11 @@ def create_task(
 ) -> TaskRecord:
     """创建通用任务；诊断保留固定端点，Research 在服务端被严格冻结。"""
 
+    if payload.task_type == PREPARED_PROJECT_TASK_TYPE:
+        raise ApiError(
+            status_code=422, code="RESERVED_TASK_TYPE",
+            message="Prepared project requires its dedicated Core authority.", retryable=False,
+        )
     if payload.task_type == _DIAGNOSTIC_TASK_TYPE:
         raise ApiError(
             status_code=422,

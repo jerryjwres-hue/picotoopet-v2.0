@@ -436,7 +436,7 @@ function Set-CorruptDesktopShortcut {
 
 function Test-R7NativeFixture {
     param($DataRoot, $DesktopDirectory, $EvidenceRoot, $Name, $VersionA, $VersionB, $Manifest, $Verify, $Rollback)
-    if ($env:GITHUB_REF -cnotin @('refs/heads/validation/r7-offline-editorial-player-20261224','refs/heads/validation/r8-offline-editorial-project-worklist-20261224')) { return }
+    if ($env:GITHUB_REF -cnotin @('refs/heads/validation/r7-offline-editorial-player-20261224','refs/heads/validation/r8-offline-editorial-project-worklist-20261224','refs/heads/validation/r9-prepared-director-integrated-candidate-20261225')) { return }
     & (Join-Path $PSScriptRoot '..\..\..\scripts\ci\Assert-R7HostedCheckout.ps1')
     # The script minted exactly one GUID root for this run. Do not compare a DOS 8.3 alias with a provider spelling.
     if ($Name -cnotin @('normal','redirected-OneDrive') -or $VersionA -cne "fixture-$Name-a" -or $VersionB -cne "fixture-$Name-b") {

@@ -16,6 +16,7 @@ from test_published_maintenance_exit import APP, digest, hosted, native, process
 REF = "refs/heads/validation/r5-offline-editorial-ui-preview-20261224"
 PLAYER_REF = "refs/heads/validation/r7-offline-editorial-player-20261224"
 WORKLIST_REF = "refs/heads/validation/r8-offline-editorial-project-worklist-20261224"
+PREPARED_DIRECTOR_REF = "refs/heads/validation/r9-prepared-director-integrated-candidate-20261225"
 FLAG = "--local-editorial-review"
 TITLE = "Picotoo Pet AI - Local Editorial Review (Offline / Read-only)"
 TARGET = "PicotooPetV2/MacCoreApiToken"
@@ -148,7 +149,7 @@ class LoopbackCounter:
 def observe_window(pid: int, *, close: bool) -> None:
     # Inspect only the real process/window started from the verified payload.
     control_ids = "'OpenTimelineButton','OpenCompatibilityButton','OpenFeedbackButton'"
-    if os.environ.get("GITHUB_REF") == WORKLIST_REF:
+    if os.environ.get("GITHUB_REF") in (WORKLIST_REF, PREPARED_DIRECTOR_REF):
         control_ids += ",'OpenProjectWorklistButton'"
     query = (
         "$ErrorActionPreference='Stop';"
@@ -198,9 +199,9 @@ def snapshot(root: Path, *, settings: Path) -> dict:
 
 
 def run() -> None:
-    require(os.environ.get("GITHUB_REF") in (REF, PLAYER_REF, WORKLIST_REF),
+    require(os.environ.get("GITHUB_REF") in (REF, PLAYER_REF, WORKLIST_REF, PREPARED_DIRECTOR_REF),
             "EXACT_OFFLINE_CANDIDATE_ONLY")
-    ime_gate = os.environ.get("GITHUB_REF") in (PLAYER_REF, WORKLIST_REF)
+    ime_gate = os.environ.get("GITHUB_REF") in (PLAYER_REF, WORKLIST_REF, PREPARED_DIRECTOR_REF)
     hosted()  # Genuine workflow, repo, ref, SHA and hosted OS before any OS operations.
     require(not processes(), "RUNNER_NOT_EMPTY")
     packages = [p for p in (Path(os.environ["RUNNER_TEMP"]) / "p0-packed-bootstrap-check").iterdir() if p.is_dir()]
@@ -280,7 +281,7 @@ def run() -> None:
         require(gui.wait(timeout=20) == 0 and not processes(), "REVIEW_DID_NOT_CLOSE_CLEANLY")
         if ime_gate:
             print("R7_PACKAGED_CURRENT_UI_THREAD_IME_ISOLATION=PASS; EXACT_ACTUAL_ENTRY")
-        if os.environ.get("GITHUB_REF") == WORKLIST_REF:
+        if os.environ.get("GITHUB_REF") in (WORKLIST_REF, PREPARED_DIRECTOR_REF):
             print("R8_PACKAGED_WORKLIST_EXPLICIT_SELECTION=PASS; ACTUAL_WINDOW; NO_PROJECT_OPENED")
         for listener in listeners:
             # Probe again after the app has exited; exactly the two harness probes are permitted.

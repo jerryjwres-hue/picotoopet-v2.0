@@ -84,11 +84,12 @@ def verify_package(release: Path, receipt: Path):
     need(os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
          and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
          and os.environ.get("GITHUB_REF") in ("refs/heads/validation/r7-offline-editorial-player-20261224",
-                                                  "refs/heads/validation/r8-offline-editorial-project-worklist-20261224")
+                                                  "refs/heads/validation/r8-offline-editorial-project-worklist-20261224",
+                                                  "refs/heads/validation/r9-prepared-director-integrated-candidate-20261225")
          and manifest["source_head"] == os.environ["GITHUB_SHA"] == build["source_head"]
          and manifest["validation_scope"] == "windows-ui-preview" and manifest["full_release"] is False,
          "wrong artifact provenance")
-    if os.environ["GITHUB_REF"] == "refs/heads/validation/r8-offline-editorial-project-worklist-20261224":
+    if os.environ["GITHUB_REF"] in ("refs/heads/validation/r8-offline-editorial-project-worklist-20261224", "refs/heads/validation/r9-prepared-director-integrated-candidate-20261225"):
         need(build["sha256"] == "16f9a34838f65e02d96f217360583cd59be9f7ece4ad866a2560a568097b0935"
              and build["size_bytes"] == 183808, "R8 770 native binary changed")
     files = manifest["files"]

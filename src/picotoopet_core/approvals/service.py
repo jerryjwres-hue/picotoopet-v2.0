@@ -16,6 +16,7 @@ from pydantic import BaseModel
 
 from picotoopet_core.db.database import Database
 from picotoopet_core.domain.enums import ApprovalStatus, TaskStatus
+from picotoopet_core.queue.protected_task_types import PREPARED_PROJECT_TASK_TYPE
 from picotoopet_core.queue.repository import QueueRepository
 
 
@@ -88,6 +89,7 @@ class ApprovalService:
         token = secrets.token_urlsafe(32)
         token_hash = self._hash_token(token)
         with self.database.transaction() as connection:
+            self._reject_prepared_task(connection, task_id)
             connection.execute(
                 """
                 INSERT INTO approvals (
@@ -192,6 +194,7 @@ class ApprovalService:
             ).fetchone()
             if row is None:
                 raise ApprovalError("审批不存在。")
+            self._reject_prepared_task(connection, row["task_id"])
 
             current_digest = self._request_digest(row)
             if not hmac.compare_digest(current_digest, request_digest):
@@ -288,6 +291,7 @@ class ApprovalService:
             ).fetchone()
             if row is None:
                 raise ApprovalError("审批不存在。")
+            self._reject_prepared_task(connection, row["task_id"])
             if row["status"] != ApprovalStatus.PENDING.value:
                 raise ApprovalError("审批已处理，禁止重放。")
             if not hmac.compare_digest(row["token_hash"], self._hash_token(token)):
@@ -344,6 +348,16 @@ class ApprovalService:
         if expired:
             raise ApprovalError("审批已过期。")
         return self.get(approval_id)
+
+    @staticmethod
+    def _reject_prepared_task(connection: Connection, task_id: str | None) -> None:
+        if task_id is None:
+            return
+        task = connection.execute(
+            "SELECT task_type FROM tasks WHERE task_id = ?", (task_id,)
+        ).fetchone()
+        if task is not None and task["task_type"] == PREPARED_PROJECT_TASK_TYPE:
+            raise ApprovalError("PREPARED_PROJECT_DEDICATED_AUTHORITY_REQUIRED")
 
     def _record_from_row(self, row: object, *, now: datetime) -> ApprovalRecord:
         scope = json.loads(row["scope_json"])

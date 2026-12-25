@@ -89,7 +89,7 @@ jobs:
         include:
           - runner: macos-15
             arch: arm64
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner_target || matrix.runner }}
+    runs-on: ${{ github.ref == 'refs/heads/validation/r9-prepared-director-integrated-candidate-20261225' && 'macos-15' || (github.event_name == 'workflow_dispatch' && inputs.runner_target || matrix.runner) }}
     timeout-minutes: 45
     env:
       PYTHONDONTWRITEBYTECODE: "1"
@@ -106,6 +106,46 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+
+      - name: Pin exact R9 reviewed Core and tests on hosted arm64 candidate only
+        if: github.ref == 'refs/heads/validation/r9-prepared-director-integrated-candidate-20261225'
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo='jerryjwres-hue/picotoopet-v2.0'
+          branch='validation/r9-prepared-director-integrated-candidate-20261225'
+          ref="refs/heads/$branch"
+          head="$(git rev-parse HEAD)"
+          [[ "$GITHUB_ACTIONS" == true && "$RUNNER_ENVIRONMENT" == github-hosted &&
+             "$RUNNER_OS" == macOS && "$RUNNER_ARCH" == ARM64 &&
+             "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REPOSITORY" == "$repo" &&
+             "$GITHUB_REF" == "$ref" && "$GITHUB_REF_NAME" == "$branch" &&
+             "$GITHUB_WORKFLOW_REF" == "$repo/.github/workflows/macos-core-slice-b-ci.yml@$ref" &&
+             -z "${GITHUB_HEAD_REF:-}" && "$head" =~ ^[a-f0-9]{40}$ &&
+             "$head" == "$GITHUB_SHA" && "$head" == "$GITHUB_WORKFLOW_SHA" &&
+             "$(uname -m)" == arm64 ]] || { echo 'R9_EXACT_HOSTED_MAC_CORE_REQUIRED'; exit 1; }
+          python - "$repo" "$branch" "$ref" <<'PY'
+          import json
+          import os
+          import sys
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
+              event = json.load(f)
+          repo, branch, ref = sys.argv[1:]
+          if (event.get("repository", {}).get("full_name") != repo
+                  or event.get("ref") not in (branch, ref)
+                  or "pull_request" in event
+                  or event.get("inputs", {}).get("runner_target") != "macos-15"):
+              raise SystemExit("R9_WRONG_HOSTED_MAC_CORE_EVENT")
+          PY
+          [[ "$(git rev-parse HEAD:src)" == '986196c591233b7b567c75cc346caade61e53cb9' &&
+             "$(git rev-parse HEAD:src/picotoopet_core)" == '707e8e8dfd7e38a4936f76f0343dcb2134555057' &&
+             "$(git rev-parse HEAD:tests)" == '9a2dd1d88eaef8654b5af0f5fd7d7be933331d12' &&
+             "$(git rev-parse HEAD:contracts)" == 'b13814015a3367d4c5aa30b7917aeeac275a9dfe' &&
+             "$(git rev-parse HEAD:windows/desktop/native/local-editorial-media)" == '993ce7ef27de996a1a8fac28d9069c4de5d79899' &&
+             "$(git rev-parse HEAD:windows/desktop/release)" == '5f4f2ae79a283b3ee2b65a55f069e52133d3d3b9' ]] ||
+              { echo 'R9_CORE_REVIEWED_TREE_MISMATCH'; exit 1; }
+          git diff --quiet HEAD -- src tests contracts windows/desktop/native/local-editorial-media windows/desktop/release
+          echo "R9_HOSTED_MAC_CORE_REVIEWED_TREES=PASS; SOURCE=$head; CORE_AND_TESTS_PINNED=TRUE"
 
       - name: Install project and test dependencies
         shell: bash

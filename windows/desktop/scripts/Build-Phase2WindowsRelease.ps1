@@ -231,7 +231,7 @@ if ($Version -notmatch '^[A-Za-z0-9._-]+$') {
 # R7 present in this source tree must never silently ship without its bound native library.
 $r7 = $null
 $r7PublishProperties = @()
-if ($env:GITHUB_REF -cin @('refs/heads/validation/r7-offline-editorial-player-20261224','refs/heads/validation/r8-offline-editorial-project-worklist-20261224') -or
+if ($env:GITHUB_REF -cin @('refs/heads/validation/r7-offline-editorial-player-20261224','refs/heads/validation/r8-offline-editorial-project-worklist-20261224','refs/heads/validation/r9-prepared-director-integrated-candidate-20261225') -or
     (Test-Path -LiteralPath (Join-Path $desktopRoot 'native\local-editorial-media'))) {
     if ($ValidationScope -cne 'UiPreview') { throw 'R7_REVIEWED_UI_PREVIEW_ONLY' }
     & (Join-Path $repoRoot 'scripts\ci\Assert-R7HostedCheckout.ps1')

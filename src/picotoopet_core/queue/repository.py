@@ -12,6 +12,7 @@ from picotoopet_core.domain.enums import CloudPolicy, TaskStatus
 from picotoopet_core.domain.models import TaskCreate, TaskRecord
 from picotoopet_core.events.outbox import EventOutbox
 
+from .protected_task_types import PREPARED_PROJECT_TASK_TYPE, reject_generic_prepared_task
 from .state_machine import InvalidTransitionError, ensure_transition
 
 
@@ -62,12 +63,21 @@ class QueueRepository:
     ) -> TaskRecord:
         """复用调用方事务创建任务，保证关联写入原子提交。"""
 
+        reject_generic_prepared_task(request.task_type)
+        if parent_task_id is not None:
+            parent = connection.execute(
+                "SELECT task_type FROM tasks WHERE task_id = ?", (parent_task_id,)
+            ).fetchone()
+            if parent is not None:
+                reject_generic_prepared_task(parent["task_type"])
+
         if request.idempotency_key:
             existing = connection.execute(
                 "SELECT * FROM tasks WHERE idempotency_key = ?",
                 (request.idempotency_key,),
             ).fetchone()
             if existing is not None:
+                reject_generic_prepared_task(existing["task_type"])
                 return self._row_to_record(existing)
 
         if request.dedupe_key:
@@ -78,6 +88,7 @@ class QueueRepository:
                 (request.dedupe_key, *(status.value for status in _ACTIVE_DEDUPE_STATUSES)),
             ).fetchone()
             if existing is not None:
+                reject_generic_prepared_task(existing["task_type"])
                 return self._row_to_record(existing)
 
         now = datetime.now(UTC)
@@ -192,6 +203,7 @@ class QueueRepository:
             ).fetchone()
             if row is None:
                 raise KeyError(f"任务不存在：{task_id}")
+            reject_generic_prepared_task(row["task_type"])
             original = self._row_to_record(row)
             if original.status not in {TaskStatus.FAILED, TaskStatus.CANCELLED}:
                 raise InvalidTransitionError("只有 Failed 或 Cancelled 任务可以重试。")
@@ -229,8 +241,11 @@ class QueueRepository:
             clauses = [
                 "status = ?",
                 "(not_before IS NULL OR not_before <= ?)",
+                "task_type != ?",
             ]
-            parameters: list[object] = [TaskStatus.QUEUED.value, now.isoformat()]
+            parameters: list[object] = [
+                TaskStatus.QUEUED.value, now.isoformat(), PREPARED_PROJECT_TASK_TYPE,
+            ]
             if supported_task_types is not None:
                 placeholders = ",".join("?" for _ in supported_task_types)
                 clauses.append(f"task_type IN ({placeholders})")
@@ -466,6 +481,7 @@ class QueueRepository:
 
         if row is None:
             raise KeyError("任务不存在。")
+        reject_generic_prepared_task(row["task_type"])
         if TaskStatus(row["status"]) is not TaskStatus.RUNNING:
             raise LeaseOwnershipError("任务已不处于 Running。")
         if row["lease_owner"] != worker_id:
@@ -484,9 +500,10 @@ class QueueRepository:
                 """
                 SELECT * FROM tasks
                 WHERE status = ? AND lease_expires_at IS NOT NULL AND lease_expires_at < ?
+                AND task_type != ?
                 ORDER BY lease_expires_at ASC
                 """,
-                (TaskStatus.RUNNING.value, checked_at.isoformat()),
+                (TaskStatus.RUNNING.value, checked_at.isoformat(), PREPARED_PROJECT_TASK_TYPE),
             ).fetchall()
             for row in rows:
                 old_status = TaskStatus(row["status"])
@@ -592,6 +609,7 @@ class QueueRepository:
         if row is None:
             raise KeyError(f"任务不存在：{task_id}")
 
+        reject_generic_prepared_task(row["task_type"])
         current = TaskStatus(row["status"])
         ensure_transition(current, target)
         terminal_at = now.isoformat() if target in _TERMINAL_STATUSES else None

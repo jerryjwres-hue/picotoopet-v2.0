@@ -31,6 +31,7 @@ from .routes import (
     health,
     owner_structured_reviews,
     postproduction,
+    prepared_projects,
     production,
     keyframe_research,
     progress,
@@ -152,6 +153,7 @@ def create_app(settings: AppSettings) -> FastAPI:
     app.include_router(business_pipeline.router, prefix=prefix, tags=["business-pipeline"])
     app.include_router(creative_intelligence.router, prefix=prefix, tags=["creative-intelligence"])
     app.include_router(production.router, prefix=prefix, tags=["production"])
+    app.include_router(prepared_projects.router, prefix=prefix, tags=["production"])
     app.include_router(keyframe_research.router, prefix=prefix, tags=["production"])
     app.include_router(keyframe_research.delegated_router, prefix=prefix, tags=["production"])
     app.include_router(reference_registration.router, prefix=prefix, tags=["reference-assets"])

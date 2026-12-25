@@ -14,6 +14,7 @@ from picotoopet_core.domain.enums import CloudPolicy, TaskStatus
 from picotoopet_core.domain.models import TaskCreate, TaskRecord
 from picotoopet_core.results.models import StoredResult
 
+from .protected_task_types import PREPARED_PROJECT_TASK_TYPE, reject_generic_prepared_task
 from .repository import LeaseOwnershipError, QueueRepository
 from .state_machine import InvalidTransitionError, ensure_transition
 
@@ -43,6 +44,7 @@ class DiagnosticQueueRepository(QueueRepository):
             ).fetchone()
             if row is None:
                 raise KeyError(f"任务不存在：{task_id}")
+            reject_generic_prepared_task(row["task_type"])
             original = self._row_to_record(row)
             if original.status not in {TaskStatus.FAILED, TaskStatus.CANCELLED}:
                 raise InvalidTransitionError("只有 Failed 或 Cancelled 任务可以重试。")
@@ -226,6 +228,7 @@ class DiagnosticQueueRepository(QueueRepository):
             ).fetchone()
             if row is None:
                 raise KeyError(f"任务不存在：{task_id}")
+            reject_generic_prepared_task(row["task_type"])
             current = TaskStatus(row["status"])
             if current is TaskStatus.CANCELLED:
                 return self._row_to_record(row)
@@ -366,6 +369,9 @@ class DiagnosticQueueRepository(QueueRepository):
     ) -> list[str]:
         """只恢复明确支持类型；已有取消意图的过期租约直接进入 Cancelled。"""
 
+        supported_task_types = tuple(
+            kind for kind in supported_task_types if kind != PREPARED_PROJECT_TASK_TYPE
+        )
         if not supported_task_types:
             return []
         checked_at = now or datetime.now(UTC)
@@ -477,6 +483,9 @@ class DiagnosticQueueRepository(QueueRepository):
     ) -> list[str]:
         """只把明确支持类型的 Retrying 有界恢复为 Queued。"""
 
+        supported_task_types = tuple(
+            kind for kind in supported_task_types if kind != PREPARED_PROJECT_TASK_TYPE
+        )
         if not supported_task_types:
             return []
         bounded_limit = max(1, min(int(limit), 1000))

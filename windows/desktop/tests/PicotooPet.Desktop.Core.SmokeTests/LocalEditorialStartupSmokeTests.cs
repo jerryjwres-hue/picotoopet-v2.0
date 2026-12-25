@@ -128,11 +128,12 @@ internal static class LocalEditorialStartupSmokeTests
             && head == Environment.GetEnvironmentVariable("PICOTOO_SOURCE_HEAD_SHA");
         bool exactR7 = ExactPlayerCandidate("validation/r7-offline-editorial-player-20261224");
         bool exactR8 = ExactPlayerCandidate("validation/r8-offline-editorial-project-worklist-20261224");
+        bool exactR9 = ExactPlayerCandidate("validation/r9-prepared-director-integrated-candidate-20261225");
         SmokeAssert.True(Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true"
             && Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") == "github-hosted"
             && Environment.GetEnvironmentVariable("RUNNER_OS") == "Windows"
             && Environment.GetEnvironmentVariable("GITHUB_REPOSITORY") == "jerryjwres-hue/picotoopet-v2.0"
-            && (Environment.GetEnvironmentVariable("GITHUB_REF") == "refs/heads/validation/r5-offline-editorial-ui-preview-20261224" || exactR7 || exactR8),
+            && (Environment.GetEnvironmentVariable("GITHUB_REF") == "refs/heads/validation/r5-offline-editorial-ui-preview-20261224" || exactR7 || exactR8 || exactR9),
             "Hosted exact candidate actual-entry test only");
         var main = program.GetMethod("Main", BindingFlags.Static | BindingFlags.Public)
             ?? throw new InvalidOperationException("Native Program.Main missing");
@@ -177,11 +178,11 @@ internal static class LocalEditorialStartupSmokeTests
                             && panel.FindName("OpenFeedbackButton") is Button { IsEnabled: false },
                             "Only the existing initial read-only controls are available");
                         SmokeAssert.True(model.Current is null && !model.IsBusy, "Explicit selection only; no project opened by startup");
-                        if (exactR7 || exactR8)
+                        if (exactR7 || exactR8 || exactR9)
                             SmokeAssert.True(model.IsOfflinePlaybackEnabled && model.IsMuted && !model.CanPlay && !model.CanPause
                                 && !model.CanStop && !model.CanToggleSound && model.PlaybackImage is null,
                                 "R7 actual offline entry exposes no player action, audio or image without explicit selected cut");
-                        if (exactR8)
+                        if (exactR8 || exactR9)
                             SmokeAssert.True(panel.FindName("OpenProjectWorklistButton") is Button { IsEnabled: true }
                                 && model.CanLoadProjectWorklist && model.CurrentWorklist is null,
                                 "R8 actual offline entry exposes only explicit read-only worklist selection, not an opened project");

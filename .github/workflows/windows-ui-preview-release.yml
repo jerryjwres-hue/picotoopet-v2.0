@@ -97,13 +97,13 @@ jobs:
           throw 'R7_AAC_DRAIN_RED_UNEXPECTED_RETURN_NEVER_PACKAGE'
 
       - name: Pin reviewed R7 product, native adapter and unchanged lifecycle before official acceptance
-        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224' || github.ref == 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224')
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224' || (github.ref == 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224' || github.ref == 'refs/heads/validation/r9-prepared-director-integrated-candidate-20261225'))
         shell: pwsh
         run: |
           & ./scripts/ci/Assert-R7HostedCheckout.ps1
 
       - name: Compile the pinned first-party R7 DLL once and exercise the real native ABI before managed gates
-        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224' || github.ref == 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224')
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224' || (github.ref == 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224' || github.ref == 'refs/heads/validation/r9-prepared-director-integrated-candidate-20261225'))
         shell: pwsh
         timeout-minutes: 6
         run: |
@@ -201,7 +201,7 @@ jobs:
 
 
       - name: R4 native repair receipt regression at the frozen desktop tree
-        if: (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r4-ui-preview-candidate-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r5-offline-editorial-ui-preview-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224' || github.ref == 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224'))
+        if: (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r4-ui-preview-candidate-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r5-offline-editorial-ui-preview-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224' || (github.ref == 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224' || github.ref == 'refs/heads/validation/r9-prepared-director-integrated-candidate-20261225')))
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
@@ -216,7 +216,7 @@ jobs:
           exit 0
 
       - name: Actual formal native offline editorial launch route
-        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r5-offline-editorial-ui-preview-20261224' || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224' || github.ref == 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224'))
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r5-offline-editorial-ui-preview-20261224' || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224' || (github.ref == 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224' || github.ref == 'refs/heads/validation/r9-prepared-director-integrated-candidate-20261225')))
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
@@ -228,7 +228,7 @@ jobs:
           exit 0
 
       - name: Check R6 current admission and R7 managed playback controls on the actual WPF test surface
-        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224' || github.ref == 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224')
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224' || (github.ref == 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224' || github.ref == 'refs/heads/validation/r9-prepared-director-integrated-candidate-20261225'))
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
@@ -247,7 +247,7 @@ jobs:
           exit 0
 
       - name: R8 real WPF offline project worklist synthetic regression
-        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224'
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224' || github.ref == 'refs/heads/validation/r9-prepared-director-integrated-candidate-20261225')
         shell: pwsh
         timeout-minutes: 8
         run: |
@@ -271,8 +271,42 @@ jobs:
           if ($views[1] -ge $views[0]) { throw 'R8_DISTINCT_DEFAULT_AND_NARROW_VIEW_REQUIRED' }
           Write-Host 'R8_ACTUAL_WORKLIST_LAYOUT=PASS; TWO_VIEW_SIZES; NO_MEDIA'
 
+      - name: R9 prepared-director contract and candidate synthetic native regression
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r9-prepared-director-integrated-candidate-20261225'
+        shell: pwsh
+        timeout-minutes: 18
+        run: |
+          & ./scripts/ci/Assert-R7HostedCheckout.ps1
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          foreach ($case in @(
+            @('--prepared-director-native-only','PREPARED_DIRECTOR_NATIVE_CONTRACT=PASS; SYNTHETIC_ONLY; NO_RENDERER'),
+            @('--prepared-director-journal-only','PREPARED_DIRECTOR_JOURNAL=PASS; SYNTHETIC_ONLY; NO_RENDERER'),
+            @('--prepared-director-availability-only','PREPARED_DIRECTOR_AVAILABILITY_CODEC=PASS; SYNTHETIC_ED25519; NO_LIVE_AUTHORITY'),
+            @('--prepared-director-claim-only','PREPARED_DIRECTOR_CLAIM_CODEC=PASS; SYNTHETIC_ED25519; NO_LIVE_AUTHORITY'),
+            @('--prepared-director-reservation-only','PREPARED_DIRECTOR_RESERVATION_CODEC=PASS; SYNTHETIC_ED25519; NO_LIVE_AUTHORITY'),
+            @('--prepared-director-terminal-only','PREPARED_DIRECTOR_TERMINAL_CODEC=PASS; SYNTHETIC_ED25519; NO_LIVE_AUTHORITY'),
+            @('--prepared-director-renderer-wire-only','PREPARED_DIRECTOR_RENDERER_WIRE=PASS; SYNTHETIC_MOCK_TRANSPORT; NO_RENDERER'),
+            @('--prepared-director-completion-only','PREPARED_DIRECTOR_COMPLETION=PASS; SYNTHETIC_MOCK_CORE; NO_RENDERER'),
+            @('--prepared-director-continuation-only','PREPARED_DIRECTOR_CONTINUATION_CODEC=PASS; SYNTHETIC_ED25519; NO_LIVE_AUTHORITY'),
+            @('--prepared-director-retry-codec-only','PREPARED_DIRECTOR_RETRY_CODEC=PASS; SYNTHETIC_ED25519; NO_LIVE_AUTHORITY'),
+            @('--prepared-director-retry-completion-only','PREPARED_DIRECTOR_RETRY_COMPLETION=PASS; SYNTHETIC_MOCK_CORE; NO_RENDERER'),
+            @('--prepared-director-core-transport-only','PREPARED_DIRECTOR_CORE_TRANSPORT=PASS; FAKE_HTTP_HANDLER_ONLY; NO_LIVE_AUTHORITY'),
+            @('--prepared-director-host-bridge-only','PREPARED_DIRECTOR_HOST_BRIDGE=PASS; FAKE_CORE_AND_RENDERER; TEMP_ONLY; NO_LIVE_AUTHORITY'),
+            @('--prepared-director-local-selection-only','PREPARED_DIRECTOR_LOCAL_SELECTION=PASS; PINNED_TEMP_ONLY; NO_RUNTIME_OR_AUTHORITY'),
+            @('--prepared-director-runtime-candidate-only','PREPARED_DIRECTOR_RUNTIME_CANDIDATE=PASS; PINNED_TEMP_SNAPSHOT_AND_MARKER; NO_RUNTIME_EXECUTED')
+          )) {
+            $lines = @(dotnet run --project windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --no-build -- $case[0] 2>&1 | ForEach-Object { $_.ToString() })
+            $code = $LASTEXITCODE
+            $lines | Write-Host
+            if ($code -ne 0 -or @($lines | Where-Object { $_ -ceq $case[1] }).Count -ne 1) { throw "R9_NATIVE_TARGET_NOT_PROVEN: $($case[0]); EXIT=$code" }
+          }
+          Write-Host 'R9_PREPARED_DIRECTOR_NATIVE_SYNTHETIC_TARGETS=PASS; NO_REAL_RENDERER; NO_LIVE_AUTHORITY'
+          $global:LASTEXITCODE = 0
+          exit 0
+
       - name: P0 candidate offline WebSocket readiness regression
-        if: (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r4-ui-preview-candidate-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r5-offline-editorial-ui-preview-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224' || github.ref == 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224'))
+        if: (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r4-ui-preview-candidate-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r5-offline-editorial-ui-preview-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224' || (github.ref == 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224' || github.ref == 'refs/heads/validation/r9-prepared-director-integrated-candidate-20261225')))
         shell: pwsh
         run: |
           Push-Location 'windows/desktop'
@@ -290,7 +324,7 @@ jobs:
 
       # Only the strict three-shot candidate needs admission before any published WPF process.
       - name: P0 strict preview prelaunch HOLD and 28 independent no-GPU cases
-        if: github.ref_name == 'fix/keyframe-research-runtime-contention-20261204' || github.head_ref == 'fix/keyframe-research-runtime-contention-20261204' || github.ref_name == 'integration/p0-three-shot-gate-creative-candidate-v1' || github.ref_name == 'fix/p0-91-diagnostics-null-owner-crash-20261022' || ((github.ref_name == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle') || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028')) || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r4-ui-preview-candidate-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r5-offline-editorial-ui-preview-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224' || github.ref == 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224'))
+        if: github.ref_name == 'fix/keyframe-research-runtime-contention-20261204' || github.head_ref == 'fix/keyframe-research-runtime-contention-20261204' || github.ref_name == 'integration/p0-three-shot-gate-creative-candidate-v1' || github.ref_name == 'fix/p0-91-diagnostics-null-owner-crash-20261022' || ((github.ref_name == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle') || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028')) || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r4-ui-preview-candidate-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r5-offline-editorial-ui-preview-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224' || (github.ref == 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224' || github.ref == 'refs/heads/validation/r9-prepared-director-integrated-candidate-20261225')))
         shell: pwsh
         run: |
           $gate = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'PicotooPetV2\MediaWorker\v1\three-shot-acceptance.json'
@@ -359,7 +393,7 @@ jobs:
           if ($alive.Count -ne 0) { throw 'P0_RELEASE_SMOKE_PROCESS_LEFT_RUNNING' }
           Write-Host 'P0_RELEASE_BUILDER_UI_SMOKE=PASS; PROVENANCE=PASS; PROCESS_EXIT=PASS'
       - name: Verify P0 preview ZIP contains mandatory HOLD-first operator bootstrap
-        if: github.ref_name == 'fix/keyframe-research-runtime-contention-20261204' || github.head_ref == 'fix/keyframe-research-runtime-contention-20261204' || github.ref_name == 'integration/p0-three-shot-gate-creative-candidate-v1' || github.ref_name == 'fix/p0-91-diagnostics-null-owner-crash-20261022' || ((github.ref_name == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle') || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028')) || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r4-ui-preview-candidate-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r5-offline-editorial-ui-preview-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224' || github.ref == 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224'))
+        if: github.ref_name == 'fix/keyframe-research-runtime-contention-20261204' || github.head_ref == 'fix/keyframe-research-runtime-contention-20261204' || github.ref_name == 'integration/p0-three-shot-gate-creative-candidate-v1' || github.ref_name == 'fix/p0-91-diagnostics-null-owner-crash-20261022' || ((github.ref_name == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle') || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028')) || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r4-ui-preview-candidate-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r5-offline-editorial-ui-preview-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224' || (github.ref == 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224' || github.ref == 'refs/heads/validation/r9-prepared-director-integrated-candidate-20261225')))
         shell: pwsh
         run: |
           $zips = @(Get-ChildItem 'windows/desktop/artifacts/release' -Filter 'PicotooPet-Phase2-Windows-Prebuilt-*.zip' -File)
@@ -393,7 +427,7 @@ jobs:
           }
           Write-Host 'P0_PREVIEW_OPERATOR_BOOTSTRAP_IN_ZIP=PASS'
       - name: Prove exact new native DLL in the versioned ZIP and its bound digest in the actual published EXE
-        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224' || github.ref == 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224')
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224' || (github.ref == 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224' || github.ref == 'refs/heads/validation/r9-prepared-director-integrated-candidate-20261225'))
         shell: pwsh
         run: |
           $root = (Resolve-Path 'windows/desktop/artifacts/release').Path
@@ -413,7 +447,7 @@ jobs:
             -ReleaseRoot windows/desktop/artifacts/release
 
       - name: Actual packaged EXE safe local editorial review (disposable hosted runner only)
-        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r5-offline-editorial-ui-preview-20261224' || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224' || github.ref == 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224'))
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r5-offline-editorial-ui-preview-20261224' || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224' || (github.ref == 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224' || github.ref == 'refs/heads/validation/r9-prepared-director-integrated-candidate-20261225')))
         timeout-minutes: 8
         shell: pwsh
         run: |
@@ -421,7 +455,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: P0 exact installed package unattended exit (disposable runner only)
-        if: github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369' || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r4-ui-preview-candidate-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r5-offline-editorial-ui-preview-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224' || github.ref == 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224'))
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369' || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r4-ui-preview-candidate-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r5-offline-editorial-ui-preview-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224' || (github.ref == 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224' || github.ref == 'refs/heads/validation/r9-prepared-director-integrated-candidate-20261225')))
         timeout-minutes: 8
         shell: pwsh
         run: |
@@ -431,7 +465,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: P0 launch actual published GUI and unique same-EXE Worker under HOLD
-        if: github.ref_name == 'fix/keyframe-research-runtime-contention-20261204' || github.head_ref == 'fix/keyframe-research-runtime-contention-20261204' || github.ref_name == 'integration/p0-three-shot-gate-creative-candidate-v1' || github.ref_name == 'fix/p0-91-diagnostics-null-owner-crash-20261022' || ((github.ref_name == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle') || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028')) || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r4-ui-preview-candidate-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r5-offline-editorial-ui-preview-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224' || github.ref == 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224'))
+        if: github.ref_name == 'fix/keyframe-research-runtime-contention-20261204' || github.head_ref == 'fix/keyframe-research-runtime-contention-20261204' || github.ref_name == 'integration/p0-three-shot-gate-creative-candidate-v1' || github.ref_name == 'fix/p0-91-diagnostics-null-owner-crash-20261022' || ((github.ref_name == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle') || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028')) || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r4-ui-preview-candidate-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r5-offline-editorial-ui-preview-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224' || (github.ref == 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224' || github.ref == 'refs/heads/validation/r9-prepared-director-integrated-candidate-20261225')))
         shell: pwsh
         run: |
           if ($env:GITHUB_ACTIONS -ne 'true') { throw 'P0_CI_ONLY' }
@@ -481,7 +515,7 @@ jobs:
             [System.Text.UTF8Encoding]::new($false))
 
       - name: P0 preview package source and published EXE hash evidence
-        if: github.ref_name == 'fix/keyframe-research-runtime-contention-20261204' || github.head_ref == 'fix/keyframe-research-runtime-contention-20261204' || github.ref_name == 'integration/p0-three-shot-gate-creative-candidate-v1' || github.ref_name == 'fix/p0-91-diagnostics-null-owner-crash-20261022' || ((github.ref_name == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle') || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028')) || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r4-ui-preview-candidate-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r5-offline-editorial-ui-preview-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224' || github.ref == 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224'))
+        if: github.ref_name == 'fix/keyframe-research-runtime-contention-20261204' || github.head_ref == 'fix/keyframe-research-runtime-contention-20261204' || github.ref_name == 'integration/p0-three-shot-gate-creative-candidate-v1' || github.ref_name == 'fix/p0-91-diagnostics-null-owner-crash-20261022' || ((github.ref_name == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle') || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028')) || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r4-ui-preview-candidate-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r5-offline-editorial-ui-preview-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224' || (github.ref == 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224' || github.ref == 'refs/heads/validation/r9-prepared-director-integrated-candidate-20261225')))
         shell: pwsh
         run: |
           $root = 'windows/desktop/artifacts/release'
@@ -504,6 +538,100 @@ jobs:
           $evidence | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath "$root/p0-preview-lifecycle-evidence.json" -Encoding utf8
           Copy-Item -LiteralPath "$root/work/release-manifest.json" -Destination "$root/release-manifest.json"
           Write-Host "P0_NATIVE_PREVIEW_INSTALL_LIFECYCLE=PASS; SOURCE_SHA=$env:PICOTOO_SOURCE_HEAD_SHA; EXE_SHA256=$actual"
+      # Dedicated hosted GUI PE test runs after all normal console and package gates.
+      # It is not counted by the ordinary console suite or included in the payload.
+      - name: R9 build dedicated Windows GUI smoke apphost with warnings as errors
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r9-prepared-director-integrated-candidate-20261225'
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          & ./scripts/ci/Assert-R7HostedCheckout.ps1
+          dotnet build windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --nologo -warnaserror -p:PreparedDirectorOwnedRuntimeHostedGuiFixture=true
+          if ($LASTEXITCODE -ne 0) { throw 'PREPARED_DIRECTOR_OWNED_RUNTIME_GUI_GREEN_HARNESS_BUILD_FAILED' }
+      - name: R9 mandatory actual Windows GUI apphost and strict owned Job and loopback owner
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r9-prepared-director-integrated-candidate-20261225'
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          & ./scripts/ci/Assert-R7HostedCheckout.ps1
+          $ErrorActionPreference = 'Stop'
+          $apphost = Join-Path $env:GITHUB_WORKSPACE 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/bin/Release/net10.0-windows10.0.19041.0/PicotooPet.Desktop.Core.SmokeTests.exe'
+          $file = Get-Item -LiteralPath $apphost
+          if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Name -cne 'PicotooPet.Desktop.Core.SmokeTests.exe') {
+            throw 'PREPARED_DIRECTOR_OWNED_RUNTIME_GUI_APPHOST_MISMATCH'
+          }
+          $apphost = $file.FullName
+          $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($apphost))
+          try {
+            if ($reader.BaseStream.Length -lt 512 -or $reader.ReadUInt16() -ne 0x5a4d) { throw 'INVALID_GUI_APPHOST_DOS_HEADER' }
+            $reader.BaseStream.Position = 0x3c
+            $offset = [long]$reader.ReadUInt32()
+            if ($offset -lt 64 -or $offset + 94 -gt $reader.BaseStream.Length) { throw 'INVALID_GUI_APPHOST_PE_OFFSET' }
+            $reader.BaseStream.Position = $offset
+            if ($reader.ReadUInt32() -ne 0x00004550) { throw 'INVALID_GUI_APPHOST_PE_HEADER' }
+            $reader.BaseStream.Position = $offset + 24
+            if ($reader.ReadUInt16() -notin @(0x10b,0x20b)) { throw 'INVALID_GUI_APPHOST_OPTIONAL_HEADER' }
+            $reader.BaseStream.Position = $offset + 24 + 68
+            if ($reader.ReadUInt16() -ne 2) { throw 'GUI_APPHOST_NOT_WINDOWS_GUI' }
+          } finally {
+            $reader.Dispose()
+          }
+          Write-Host 'OWNED_RUNTIME_GUI_APPHOST_PE_HEADER=PASS'
+          $start = [Diagnostics.ProcessStartInfo]::new($apphost)
+          $start.WorkingDirectory = $file.DirectoryName
+          $start.UseShellExecute = $false
+          $start.CreateNoWindow = $true
+          $start.RedirectStandardOutput = $true
+          $start.RedirectStandardError = $true
+          $start.ArgumentList.Add('--prepared-director-owned-runtime-only')
+          $process = [Diagnostics.Process]::new()
+          $process.StartInfo = $start
+          $started = $false
+          try {
+            $started = $process.Start()
+            if (-not $started) { throw 'GUI_SMOKE_APPHOST_START_FAILED' }
+            $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+            $stderrTask = $process.StandardError.ReadToEndAsync()
+            if (-not $process.WaitForExit(90000)) { throw 'GUI_SMOKE_APPHOST_EXIT_TIMEOUT' }
+            if (-not [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdoutTask,$stderrTask),10000)) {
+              throw 'GUI_SMOKE_APPHOST_OUTPUT_TIMEOUT'
+            }
+            $lines = @($stdoutTask.GetAwaiter().GetResult() -split '\r?\n')
+            $lines | Write-Host
+            $stderrTask.GetAwaiter().GetResult() | Write-Host
+            $code = $process.ExitCode
+            $gui = @($lines | Where-Object { $_ -ceq 'OWNED_RUNTIME_GUI_PE_SUBSYSTEM=WINDOWS_GUI' })
+            $exact = @($lines | Where-Object { $_ -ceq 'PREPARED_DIRECTOR_OWNED_RUNTIME=PASS; HOSTED_JOB_AND_LOOPBACK_OWNER; NO_REAL_RENDERER' })
+            if ($code -ne 0 -or $gui.Count -ne 1 -or $exact.Count -ne 1) {
+              throw "PREPARED_DIRECTOR_OWNED_RUNTIME_GUI_TARGETED_GREEN_NOT_PROVEN; EXIT=$code"
+            }
+          } finally {
+            try {
+              if ($started -and -not $process.HasExited) {
+                $process.Kill($true)
+                if (-not $process.WaitForExit(10000)) { throw 'GUI_SMOKE_APPHOST_OWN_TREE_CLEANUP_FAILED' }
+              }
+            } finally {
+              $process.Dispose()
+            }
+          }
+          $alive = @(Get-CimInstance Win32_Process | Where-Object {
+            $_.Name -like 'PicotooPet.Desktop.Core.SmokeTests*'
+          })
+          if ($alive.Count -ne 0) { throw 'R9_GUI_SMOKE_PROCESS_LEFT_RUNNING' }
+          $root = 'windows/desktop/artifacts/release'
+          $evidence = Get-Content -LiteralPath "$root/p0-preview-lifecycle-evidence.json" -Raw | ConvertFrom-Json
+          $zip = @(Get-ChildItem -LiteralPath $root -Filter 'PicotooPet-Phase2-Windows-Prebuilt-*.zip' -File)
+          if ($evidence.source_sha -cne $env:GITHUB_SHA -or $evidence.workflow_run -cne $env:GITHUB_RUN_ID -or
+              $evidence.formal_release -ne $false -or $zip.Count -ne 1 -or
+              (Get-FileHash -LiteralPath $zip[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $evidence.zip_sha256 -or
+              (Get-FileHash -LiteralPath "$root/work/payload/Picotoo Pet AI.exe" -Algorithm SHA256).Hash.ToLowerInvariant() -cne $evidence.exe_sha256) {
+            throw 'R9_GUI_FIXTURE_MUST_NOT_CHANGE_REVIEWED_PACKAGE'
+          }
+          Write-Host 'PREPARED_DIRECTOR_OWNED_RUNTIME_GUI_TARGETED_GREEN_CONFIRMED; HOSTED_WINDOWS_GUI_JOB_AND_LOOPBACK_OWNER; NO_REAL_RENDERER; NO_MEDIA; NO_LIVE_AUTHORITY; FORMAL_RELEASE=NO'
+          $global:LASTEXITCODE = 0
+          exit 0
+
       - name: Upload Windows UI Preview evidence
         uses: actions/upload-artifact@v7
         with:

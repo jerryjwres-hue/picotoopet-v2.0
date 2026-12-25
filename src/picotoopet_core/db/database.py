@@ -36,6 +36,7 @@ from .schema import (
     MIGRATION_007,
     MIGRATION_008,
 )
+from .prepared_project_schema import PREPARED_PROJECT_SCHEMA
 from .task_visibility_schema import TASK_VISIBILITY_SCHEMA
 
 # ── Current cumulative schema for retention tests; migrations remain immutable. ──
@@ -369,6 +370,7 @@ class Database:
 
             # ── Operated Core database retains additive schema and legacy tables. ──
             connection.executescript(TASK_VISIBILITY_SCHEMA)
+            connection.executescript(PREPARED_PROJECT_SCHEMA)
 
     def execute(self, sql: str, parameters: Sequence[Any] = ()) -> sqlite3.Cursor:
         """执行单条 SQL。"""
