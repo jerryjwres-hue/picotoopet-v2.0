@@ -17,7 +17,7 @@ internal static class PreparedDirectorOwnedRuntimeSmokeTests
     private const string ChildArg="--prepared-director-owned-runtime-fixture-child";
     private const string GrandchildArg="--prepared-director-owned-runtime-fixture-grandchild";
     private const int Port=8190;
-    private static MethodInfo? _create,_adopt,_active,_idle,_ownership,_endpoint,_readMarker;
+    private static MethodInfo? _create,_adopt,_active,_limits,_terminated,_idle,_ownership,_endpoint,_readMarker;
     private static Type? _phase;
 
     internal static async Task RunAsync()
@@ -26,6 +26,8 @@ internal static class PreparedDirectorOwnedRuntimeSmokeTests
         SmokeAssert.True(_create is not null,"PREPARED_DIRECTOR_OWNED_RUNTIME_RED: strict Windows job absent");
         _adopt=typeof(WindowsProcessJob).GetMethod("AdoptSingle",BindingFlags.NonPublic|BindingFlags.Instance);
         _active=typeof(WindowsProcessJob).GetMethod("RequireActiveProcessCount",BindingFlags.NonPublic|BindingFlags.Instance);
+        _limits=typeof(WindowsProcessJob).GetMethod("RequireSingleProcessLimits",BindingFlags.NonPublic|BindingFlags.Instance);
+        _terminated=typeof(WindowsProcessJob).GetMethod("RequireTerminatedProcessCount",BindingFlags.NonPublic|BindingFlags.Instance);
         var assembly=typeof(WindowsProcessJob).Assembly;
         var network=assembly.GetType("PicotooPet.Desktop.Services.ProductionReference.PreparedDirectorRuntimeNetworkOwnership");
         _phase=assembly.GetType("PicotooPet.Desktop.Services.ProductionReference.PreparedDirectorRuntimePhase");
@@ -34,7 +36,7 @@ internal static class PreparedDirectorOwnedRuntimeSmokeTests
         _endpoint=network?.GetMethod("RequireTcpEndpoint",BindingFlags.NonPublic|BindingFlags.Static);
         _readMarker=assembly.GetType("PicotooPet.Desktop.Services.ProductionReference.PreparedDirectorRuntimePipe")
             ?.GetMethod("ReadMarkerAsync",BindingFlags.NonPublic|BindingFlags.Static);
-        SmokeAssert.True(_adopt is not null && _active is not null && _phase is not null && _idle is not null && _ownership is not null && _endpoint is not null
+        SmokeAssert.True(_adopt is not null && _active is not null && _limits is not null && _terminated is not null && _phase is not null && _idle is not null && _ownership is not null && _endpoint is not null
             && _readMarker is not null,"PREPARED_DIRECTOR_OWNED_RUNTIME_RED: actual owner/pipe guard absent");
         RequireHosted();
         await CheckBoundedPipeAsync().ConfigureAwait(false);
@@ -62,17 +64,38 @@ internal static class PreparedDirectorOwnedRuntimeSmokeTests
         {
             SmokeAssert.Equal("FIXTURE_WAITING",await ReadMarker(child.StandardOutput,64,ct).ConfigureAwait(false),"real before-permit handshake");
             Ownership(child.Id,"BeforePermit");
-            SmokeAssert.True((bool)_adopt!.Invoke(job,[child])!,"real job assigned to known waiting child");
+            SmokeAssert.True(job.Adopt(child),"strict public adopt routes only to the known waiting child");
             SmokeAssert.Equal(1u,Active(job),"actual strict job has exactly one process before permit");
+            var limits=((uint LimitFlags,uint ActiveLimit))_limits!.Invoke(job,null)!;
+            SmokeAssert.Equal(0x2008u,limits.LimitFlags,"actual Windows KILL_ON_CLOSE and ACTIVE_PROCESS limit flags, no breakaway");
+            SmokeAssert.Equal(1u,limits.ActiveLimit,"actual active process limit is one");
+            var terminatedBefore=Terminated(job);
             Ownership(child.Id,"BeforePermit");
             Idle();
             await child.StandardInput.WriteLineAsync("permit").ConfigureAwait(false);
             await child.StandardInput.FlushAsync(ct).ConfigureAwait(false);
-            SmokeAssert.Equal("FIXTURE_GRANDCHILD_BLOCKED",await ReadMarker(child.StandardOutput,64,ct).ConfigureAwait(false),
-                "real Job denied execution of harmless grandchild");
+            var denial=await ReadMarker(child.StandardOutput,64,ct).ConfigureAwait(false);
+            SmokeAssert.True(denial is "FIXTURE_GRANDCHILD_DENIED_BY_OS" or "FIXTURE_GRANDCHILD_TERMINATED",
+                "actual OS denial or Job termination, not a generic grandchild failure");
+            if(denial=="FIXTURE_GRANDCHILD_TERMINATED")
+                SmokeAssert.True(Terminated(job)>terminatedBefore,"actual Windows Job limit termination counter increased");
             SmokeAssert.Equal("FIXTURE_LISTENER_READY",await ReadMarker(child.StandardOutput,64,ct).ConfigureAwait(false),"actual owned loopback listener");
             SmokeAssert.Equal(1u,Active(job),"no additional active process");
             Ownership(child.Id,"Ready");
+            // Real parent-to-child established loopback row, no application data sent.
+            using(var connection=new TcpClient(AddressFamily.InterNetwork))
+            {
+                await child.StandardInput.WriteLineAsync("accept").ConfigureAwait(false);
+                await child.StandardInput.FlushAsync(ct).ConfigureAwait(false);
+                await connection.ConnectAsync(IPAddress.Loopback,Port,ct).ConfigureAwait(false);
+                SmokeAssert.Equal("FIXTURE_CONNECTED",await ReadMarker(child.StandardOutput,64,ct).ConfigureAwait(false),"actual accepted TCP row exists");
+                Ownership(child.Id,"Ready");
+                Reject(()=>Ownership(Environment.ProcessId,"Ready"),"actual outgoing parent socket is not the renderer listener");
+                connection.Client.Shutdown(SocketShutdown.Send); // parent initiates FIN, no server TIME_WAIT on 8190
+                await child.StandardInput.WriteLineAsync("close-connection").ConfigureAwait(false);
+                await child.StandardInput.FlushAsync(ct).ConfigureAwait(false);
+                SmokeAssert.Equal("FIXTURE_CONNECTION_CLOSED",await ReadMarker(child.StandardOutput,64,ct).ConfigureAwait(false),"actual TCP connection disposed");
+            }
             Reject(()=>Ownership(Environment.ProcessId,"Ready"),"actual listener belongs only to fixture child PID");
             Reject(()=>Ownership(child.Id,"BeforePermit"),"actual listener is forbidden before permit");
             Reject(Idle,"actual owned listener still occupies exclusive port");
@@ -97,6 +120,7 @@ internal static class PreparedDirectorOwnedRuntimeSmokeTests
             await child.WaitForExitAsync(ct).ConfigureAwait(false);
             SmokeAssert.Equal(0,child.ExitCode,"actual own fixture clean exit");
             SmokeAssert.Equal(0u,Active(job),"actual strict job empty after child clean exit");
+            SmokeAssert.True(await job.WaitUntilEmptyAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false),"strict public wait verifies real job empty");
             Idle();
         }
         finally
@@ -113,6 +137,8 @@ internal static class PreparedDirectorOwnedRuntimeSmokeTests
     private static void RequireHosted()
     {
         if(!OperatingSystem.IsWindows() || Environment.GetEnvironmentVariable("CI")!="true"
+            || Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true"
+            || Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted"
             || Path.GetFileName(Environment.ProcessPath)!="PicotooPet.Desktop.Core.SmokeTests.exe")
             throw new InvalidOperationException("OWNED_RUNTIME_FIXTURE_REQUIRES_DISPOSABLE_WINDOWS_CI");
     }
@@ -126,6 +152,7 @@ internal static class PreparedDirectorOwnedRuntimeSmokeTests
     private static Task<string> ReadMarker(TextReader reader,int maximum,CancellationToken ct)
         =>(Task<string>)_readMarker!.Invoke(null,[reader,maximum,ct])!;
     private static uint Active(WindowsProcessJob job)=>(uint)_active!.Invoke(job,null)!;
+    private static uint Terminated(WindowsProcessJob job)=>(uint)_terminated!.Invoke(job,null)!;
     private static void Idle()=>_idle!.Invoke(null,null);
     private static void Ownership(int pid,string phase)=>_ownership!.Invoke(null,[pid,Enum.Parse(_phase!,phase)]);
     private static void Endpoint(IPAddress local,int port,IPAddress remote,int remotePort,uint state)
@@ -159,9 +186,13 @@ internal static class PreparedDirectorOwnedRuntimeSmokeTests
     {
         RequireHosted();Console.WriteLine("FIXTURE_WAITING");Console.Out.Flush();
         if(await Console.In.ReadLineAsync().ConfigureAwait(false)!="permit")return 3;
-        try
+        var denial="FIXTURE_GRANDCHILD_TERMINATED";
+        Process? launched=null;
+        try{launched=Process.Start(Start(GrandchildArg))??throw new InvalidOperationException("grandchild start failed without OS denial");}
+        catch(Win32Exception error)when(error.NativeErrorCode is 5 or 1816){denial="FIXTURE_GRANDCHILD_DENIED_BY_OS";}
+        if(launched is not null)
         {
-            using var grandchild=Process.Start(Start(GrandchildArg))??throw new InvalidOperationException("grandchild start failed without OS denial");
+            using var grandchild=launched;
             using var budget=new CancellationTokenSource(TimeSpan.FromSeconds(3));
             try
             {
@@ -171,10 +202,9 @@ internal static class PreparedDirectorOwnedRuntimeSmokeTests
             }
             finally{if(!grandchild.HasExited){grandchild.Kill(entireProcessTree:false);grandchild.WaitForExit(3000);}}
         }
-        catch(Win32Exception error)when(error.NativeErrorCode is 5 or 1816){} // Windows Job active process limit can reject CreateProcess itself.
-        Console.WriteLine("FIXTURE_GRANDCHILD_BLOCKED");Console.Out.Flush();
+        Console.WriteLine(denial);Console.Out.Flush();
         using var listener=new TcpListener(IPAddress.Loopback,Port);listener.Start();
-        UdpClient? udp=null;TcpListener? extra=null;
+        UdpClient? udp=null;TcpListener? extra=null;TcpClient? connection=null;
         try
         {
             Console.WriteLine("FIXTURE_LISTENER_READY");Console.Out.Flush();
@@ -182,6 +212,10 @@ internal static class PreparedDirectorOwnedRuntimeSmokeTests
             {
                 switch(command)
                 {
+                    case "accept": connection=await listener.AcceptTcpClientAsync().ConfigureAwait(false);Console.WriteLine("FIXTURE_CONNECTED");break;
+                    case "close-connection":
+                        if(connection is null || await connection.GetStream().ReadAsync(new byte[1]).ConfigureAwait(false)!=0)return 7;
+                        connection.Dispose();connection=null;Console.WriteLine("FIXTURE_CONNECTION_CLOSED");break;
                     case "udp": udp=new UdpClient(new IPEndPoint(IPAddress.Loopback,0));Console.WriteLine("FIXTURE_UDP_READY");break;
                     case "close-udp": udp?.Dispose();udp=null;Console.WriteLine("FIXTURE_UDP_CLOSED");break;
                     case "extra-listener": extra=new TcpListener(IPAddress.Loopback,0);extra.Start();Console.WriteLine("FIXTURE_EXTRA_READY");break;
@@ -193,7 +227,7 @@ internal static class PreparedDirectorOwnedRuntimeSmokeTests
             }
             return 6;
         }
-        finally{udp?.Dispose();extra?.Stop();}
+        finally{connection?.Dispose();udp?.Dispose();extra?.Stop();}
     }
 
     internal static int Grandchild()

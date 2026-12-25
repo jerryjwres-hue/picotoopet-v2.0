@@ -359,7 +359,9 @@ internal static class Program
             await PreparedDirectorCoreTransportSmokeTests.RunAsync().ConfigureAwait(false);
             await PreparedDirectorHostBridgeSmokeTests.RunAsync().ConfigureAwait(false);
             await PreparedDirectorLocalSelectionSmokeTests.RunAsync().ConfigureAwait(false);
-            if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("CI") == "true")
+            if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("CI") == "true"
+                && Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true"
+                && Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") == "github-hosted")
                 await PreparedDirectorOwnedRuntimeSmokeTests.RunAsync().ConfigureAwait(false);
             await VerifyEmergencyLoggerAsync().ConfigureAwait(false);
             await BusinessPipelineClientSmokeTests.RunAsync().ConfigureAwait(false);

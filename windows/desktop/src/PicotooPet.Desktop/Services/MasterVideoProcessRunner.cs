@@ -269,19 +269,27 @@ public sealed class FixedMasterVideoProcessRunner : IMasterVideoProcessRunner
 internal sealed class WindowsProcessJob : IDisposable
 {
     private const uint LimitKillOnJobClose = 0x2000;
+    private const uint LimitActiveProcess = 0x0008;
     private const int ExtendedLimitInformationClass = 9;
     private const int BasicAccountingInformationClass = 1;
     private const uint ProcessSetQuotaAndTerminate = 0x0100 | 0x0001;
     private const uint Th32csSnapProcess = 0x2;
 
     private readonly SafeJobHandle _job;
+    private readonly bool _singleProcess;
 
-    private WindowsProcessJob(SafeJobHandle job)
+    private WindowsProcessJob(SafeJobHandle job,bool singleProcess)
     {
-        _job = job;
+        _job = job; _singleProcess=singleProcess;
     }
 
-    public static WindowsProcessJob? TryCreate()
+    public static WindowsProcessJob? TryCreate() => Create(singleProcess:false);
+
+    // Only the explicitly owned prepared renderer uses the closed one-process job. The
+    // existing master-video caller retains its original process-tree behavior and limits.
+    internal static WindowsProcessJob? TryCreateSingleProcess() => Create(singleProcess:true);
+
+    private static WindowsProcessJob? Create(bool singleProcess)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -294,7 +302,8 @@ internal sealed class WindowsProcessJob : IDisposable
             return null;
         }
         var info = new ExtendedLimitInformation();
-        info.Basic.LimitFlags = LimitKillOnJobClose;
+        info.Basic.LimitFlags = LimitKillOnJobClose | (singleProcess ? LimitActiveProcess : 0u);
+        if (singleProcess) info.Basic.ActiveProcessLimit = 1;
         var size = Marshal.SizeOf<ExtendedLimitInformation>();
         var buffer = Marshal.AllocHGlobal(size);
         try
@@ -310,12 +319,13 @@ internal sealed class WindowsProcessJob : IDisposable
         {
             Marshal.FreeHGlobal(buffer);
         }
-        return new WindowsProcessJob(handle);
+        return new WindowsProcessJob(handle,singleProcess);
     }
 
     /// <summary>加入根进程，并把已经出现的后代（根在加入前来得及产生的）也加入。返回根是否成功加入。</summary>
     public bool Adopt(Process root)
     {
+        if (_singleProcess) return AdoptSingle(root);
         try
         {
             if (!AssignProcessToJobObject(_job, root.SafeHandle))
@@ -337,6 +347,70 @@ internal sealed class WindowsProcessJob : IDisposable
         return true;
     }
 
+    // The child is already at its fixed wait-before-import permit. Do not adopt any
+    // unknown descendants, permit breakaway, or report a failed accounting read as empty.
+    internal bool AdoptSingle(Process root)
+    {
+        if (!_singleProcess || root.HasExited) return false;
+        _=RequireSingleProcessLimits();
+        RequireNoObservedChild(root.Id);
+        if (!AssignProcessToJobObject(_job,root.SafeHandle)) return false;
+        RequireNoObservedChild(root.Id);
+        return !root.HasExited && RequireActiveProcessCount()==1;
+    }
+
+    internal (uint LimitFlags,uint ActiveLimit) RequireSingleProcessLimits()
+    {
+        if (!_singleProcess) throw new InvalidDataException("PREPARED_DIRECTOR_JOB_SCOPE_INVALID");
+        var size=Marshal.SizeOf<ExtendedLimitInformation>();var buffer=Marshal.AllocHGlobal(size);
+        try
+        {
+            if (!QueryInformationJobObject(_job,ExtendedLimitInformationClass,buffer,(uint)size,IntPtr.Zero))
+                throw new InvalidDataException("PREPARED_DIRECTOR_JOB_LIMIT_UNVERIFIED");
+            var limits=Marshal.PtrToStructure<ExtendedLimitInformation>(buffer).Basic;
+            if(limits.LimitFlags!=(LimitKillOnJobClose|LimitActiveProcess) || limits.ActiveProcessLimit!=1)
+                throw new InvalidDataException("PREPARED_DIRECTOR_JOB_LIMIT_UNVERIFIED");
+            return (limits.LimitFlags,limits.ActiveProcessLimit);
+        }
+        finally{Marshal.FreeHGlobal(buffer);}
+    }
+
+    internal uint RequireActiveProcessCount()=>RequireAccounting().ActiveProcesses;
+    internal uint RequireTerminatedProcessCount()=>RequireAccounting().TotalTerminatedProcesses;
+
+    private BasicAccounting RequireAccounting()
+    {
+        if (!_singleProcess) throw new InvalidDataException("PREPARED_DIRECTOR_JOB_SCOPE_INVALID");
+        var size=Marshal.SizeOf<BasicAccounting>();var buffer=Marshal.AllocHGlobal(size);
+        try
+        {
+            if(!QueryInformationJobObject(_job,BasicAccountingInformationClass,buffer,(uint)size,IntPtr.Zero))
+                throw new InvalidDataException("PREPARED_DIRECTOR_JOB_ACCOUNTING_UNVERIFIED");
+            return Marshal.PtrToStructure<BasicAccounting>(buffer);
+        }
+        finally{Marshal.FreeHGlobal(buffer);}
+    }
+
+    internal static void RequireNoObservedChild(int rootPid)
+    {
+        if(rootPid<=0)throw new InvalidDataException("PREPARED_DIRECTOR_JOB_SCOPE_INVALID");
+        var snapshot=CreateToolhelp32Snapshot(Th32csSnapProcess,0);
+        if(snapshot==IntPtr.Zero || snapshot==new IntPtr(-1))
+            throw new InvalidDataException("PREPARED_DIRECTOR_PROCESS_TABLE_UNVERIFIED");
+        try
+        {
+            var entry=new ProcessEntry{Size=(uint)Marshal.SizeOf<ProcessEntry>()};
+            if(!Process32First(snapshot,ref entry))throw new InvalidDataException("PREPARED_DIRECTOR_PROCESS_TABLE_UNVERIFIED");
+            var seen=false;
+            do
+            {
+                if(entry.ProcessId==(uint)rootPid)seen=true;
+                else if(entry.ParentProcessId==(uint)rootPid)throw new InvalidDataException("PREPARED_DIRECTOR_UNEXPECTED_CHILD");
+            }while(Process32Next(snapshot,ref entry));
+            if(!seen || Marshal.GetLastWin32Error()!=18)throw new InvalidDataException("PREPARED_DIRECTOR_PROCESS_TABLE_UNVERIFIED");
+        }
+        finally{CloseHandle(snapshot);}
+    }
     public void Terminate()
     {
         TerminateJobObject(_job, 1);
@@ -348,7 +422,7 @@ internal sealed class WindowsProcessJob : IDisposable
         var deadline = Stopwatch.StartNew();
         while (true)
         {
-            if (ActiveProcesses() == 0)
+            if ((_singleProcess ? RequireActiveProcessCount() : ActiveProcesses()) == 0)
             {
                 return true;
             }
