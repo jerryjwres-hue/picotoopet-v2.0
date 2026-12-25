@@ -33,7 +33,7 @@ concurrency:
 
 jobs:
   impact:
-    if: github.ref != 'refs/heads/validation/local-editorial-playback-admission-r6-red-retry1-20261224' && github.ref != 'refs/heads/validation/local-editorial-playback-admission-r6-green-retry1-20261224' && github.ref != 'refs/heads/validation/r9-prepared-director-native-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-native-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-journal-red-20261225'
+    if: github.ref != 'refs/heads/validation/local-editorial-playback-admission-r6-red-retry1-20261224' && github.ref != 'refs/heads/validation/local-editorial-playback-admission-r6-green-retry1-20261224' && github.ref != 'refs/heads/validation/r9-prepared-director-native-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-native-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-journal-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-journal-green-20261225'
     name: Detect Windows impact
     runs-on: ubuntu-22.04
     timeout-minutes: 5
@@ -648,6 +648,106 @@ jobs:
           $exact = @($lines | Where-Object { $_ -ceq 'PHASE2_CORE_SMOKE=FAIL | System.InvalidOperationException: PREPARED_DIRECTOR_JOURNAL_RED: flow absent' })
           if ($code -ne 1 -or $exact.Count -ne 1) { throw "PREPARED_DIRECTOR_JOURNAL_BASELINE_RED_WRONG_FAILURE; EXIT=$code" }
           Write-Host 'PREPARED_DIRECTOR_JOURNAL_BASELINE_RED_CONFIRMED; EXIT=1; PRODUCT_UNCHANGED=TRUE; FORMAL_RELEASE=NO; TEMP_ONLY; NO_RENDERER; NO_MEDIA'
+          $global:LASTEXITCODE = 0
+          exit 0
+
+  # R9 durable journal and recovery targeted GREEN: only temporary fixtures and mock transport.
+  prepared-director-journal-r9-green:
+    if: github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/validation/r9-prepared-director-journal-green-20261225' && inputs.runner_target == 'windows-2025'
+    name: Prepared director exact journal recovery targeted GREEN
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      CI: "true"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+      - name: Verify exact hosted manual ref and reviewed journal source/tests, previous native contracts frozen
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = 'ba1276c4efc45464de6cf7695fa62cd247ffda11'
+          $branch = 'validation/r9-prepared-director-journal-green-20261225'
+          $ref = "refs/heads/$branch"
+          $repo = 'jerryjwres-hue/picotoopet-v2.0'
+          $head = (git rev-parse HEAD).Trim()
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_REPOSITORY -cne $repo -or
+              $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REF -cne $ref -or
+              $env:GITHUB_REF_NAME -cne $branch -or $env:GITHUB_WORKFLOW_REF -cne "$repo/.github/workflows/windows-control-center-ci.yml@$ref" -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:GITHUB_HEAD_REF -or $head -cnotmatch '^[a-f0-9]{40}$' -or
+              $head -cne $env:GITHUB_SHA -or $head -cne $env:GITHUB_WORKFLOW_SHA) {
+            throw 'PREPARED_DIRECTOR_JOURNAL_GREEN_CONTEXT_MISMATCH'
+          }
+          $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          if ($event.repository.full_name -cne $repo -or $event.ref -cnotin @($branch,$ref) -or
+              $event.PSObject.Properties.Name -contains 'pull_request' -or $event.inputs.runner_target -cne 'windows-2025') {
+            throw 'PREPARED_DIRECTOR_JOURNAL_GREEN_WRONG_EVENT'
+          }
+          $parent = @(git cat-file -p HEAD | Select-String -Pattern '^parent ([a-f0-9]{40})$')
+          if ($parent.Count -ne 1 -or $parent[0].Matches[0].Groups[1].Value -cne $base) {
+            throw 'PREPARED_DIRECTOR_JOURNAL_GREEN_SOURCE_MISMATCH'
+          }
+          $expected = @(
+            '.github/workflows/windows-control-center-ci.yml',
+            'windows/desktop/src/PicotooPet.Desktop.Core/Production/PreparedDirectorSubmissionFlow.cs',
+            'windows/desktop/src/PicotooPet.Desktop.Core/Production/PreparedDirectorSubmissionState.cs',
+            'windows/desktop/src/PicotooPet.Desktop.Core/Production/ProductionPendingRecovery.cs',
+            'windows/desktop/src/PicotooPet.Desktop.Core/Production/ProductionSubmissionJournal.cs',
+            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionExecutionService.cs',
+            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorJournalSmokeTests.cs'
+          )
+          $changes = @(git diff --name-only "$base..HEAD")
+          if ($LASTEXITCODE -ne 0 -or @(Compare-Object $expected $changes -CaseSensitive).Count -ne 0) {
+            throw 'PREPARED_DIRECTOR_JOURNAL_GREEN_EXTRA_CHANGE'
+          }
+          foreach ($pair in @(
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop.Core/Production/PreparedDirectorSubmissionFlow.cs'; tree = 'e696cf34b6c8f74603c681f0bd116796c057efba' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop.Core/Production/PreparedDirectorSubmissionState.cs'; tree = '81066c7c050267fcf2ae8dcd56e4836c9171805b' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop.Core/Production/ProductionPendingRecovery.cs'; tree = 'be7d0c56009ab590c48cc27ef284617c5202182e' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop.Core/Production/ProductionSubmissionJournal.cs'; tree = 'fdfdb210306faa8543b2e428dea3a2a20100900b' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionExecutionService.cs'; tree = 'b095116e91275cde02583c9bc5c3e9486e7364e5' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop.Core/Contracts/PreparedDirectorProjectContracts.cs'; tree = '32cbe7309206f678e3e02c8948dd4c2d03dd4d7a' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop.Core/Production/PreparedDirectorGraphBinding.cs'; tree = '3090571d025fa7c22781849d92ecb85e3fb68b11' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorNativeSmokeTests.cs'; tree = '745b71bb913389872c882a412ec789a8ae5412e8' },
+            @{ path = 'windows/desktop/src'; tree = 'ee8401d64e901cb0a34868246f5fb2f02e19ea0a' },
+            @{ path = 'windows/desktop/native'; tree = '4aaab6018ba125700a6207e0e84c3b357f5f5108' },
+            @{ path = 'windows/desktop/release'; tree = '5f4f2ae79a283b3ee2b65a55f069e52133d3d3b9' },
+            @{ path = 'src'; tree = '7f43e929dad43db2842694ae9547d8bd3e96b95c' },
+            @{ path = 'contracts'; tree = 'b13814015a3367d4c5aa30b7917aeeac275a9dfe' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/Program.cs'; tree = '3de98197f5c5479c2cd6805e81fce7aab51258fd' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorJournalSmokeTests.cs'; tree = '1649cb7b27e63efcc02b6b6bd39f8d25f23022ff' }
+          )) {
+            if ((git rev-parse ("HEAD:" + $pair.path)).Trim() -cne $pair.tree) {
+              throw 'PREPARED_DIRECTOR_JOURNAL_GREEN_TREE_OR_TEST_MISMATCH'
+            }
+          }
+          git diff --quiet HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'PREPARED_DIRECTOR_JOURNAL_GREEN_DIRTY' }
+          Write-Host 'PREPARED_DIRECTOR_JOURNAL_CANDIDATE_PIN=PASS; CORE_CONTRACT_NATIVE_RUNTIME_UNCHANGED=TRUE'
+      - name: Set up exact .NET SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: windows/desktop/global.json
+      - name: Build native smoke harness with warnings as errors
+        shell: pwsh
+        run: |
+          dotnet build windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --nologo -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'PREPARED_DIRECTOR_JOURNAL_GREEN_HARNESS_BUILD_FAILED' }
+      - name: Verify exact journal and recovery tests, temp-only mock transport
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $lines = @(dotnet run --project windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --no-build -- --prepared-director-journal-only 2>&1 | ForEach-Object { $_.ToString() })
+          $code = $LASTEXITCODE
+          $lines | Write-Host
+          $exact = @($lines | Where-Object { $_ -ceq 'PREPARED_DIRECTOR_JOURNAL=PASS; SYNTHETIC_ONLY; NO_RENDERER' })
+          if ($code -ne 0 -or $exact.Count -ne 1) { throw "PREPARED_DIRECTOR_JOURNAL_TARGETED_GREEN_NOT_PROVEN; EXIT=$code" }
+          Write-Host 'PREPARED_DIRECTOR_JOURNAL_TARGETED_GREEN_CONFIRMED; TEMP_FIXTURES; MOCK_TRANSPORT_ONLY; FORMAL_RELEASE=NO; NO_RENDERER; NO_MEDIA'
           $global:LASTEXITCODE = 0
           exit 0
 

@@ -14,10 +14,12 @@ public sealed record ProductionSubmission(string JobId, string TaskId, string Pl
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Renderer = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? VendorStartFrameAssetId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RejectionEvidenceSha256 = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RejectionEvidenceKind = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RejectionEvidenceKind = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PreparedDirectorSubmissionState? PreparedDirector = null)
 {
     public const string LtxRenderer = "ltx.desktop.local.i2v.v1";
     public const string KeyframeResearchRenderer = "qwen.keyframe.research.v1";
+    public const string PreparedDirectorRenderer = "production.prepared-director-comfyui.v1";
 
     // 01. An archived rejection does not change the frozen graph or task.
     //     Prepared means no potentially enqueued POST for the next send.
@@ -30,6 +32,8 @@ public sealed record ProductionSubmission(string JobId, string TaskId, string Pl
     public bool IsLtx => Renderer == LtxRenderer;
     [JsonIgnore]
     public bool IsKeyframeResearch => Renderer == KeyframeResearchRenderer;
+    [JsonIgnore]
+    public bool IsPreparedDirector => Renderer == PreparedDirectorRenderer;
 }
 
 public sealed class ProductionWorkerException(string code) : Exception(code)
@@ -161,7 +165,8 @@ public sealed class ProductionSubmissionJournal
         if (pending.Length > 1000) throw new ProductionWorkerException("MEDIA_JOURNAL_INVALID");
         if (pruneSettled)
         {
-            foreach (var old in records.Where(r => r.Value.Phase == "Settled")
+            // Prepared-director prior failure/terminal receipts remain until an explicit verified Core retention policy exists.
+            foreach (var old in records.Where(r => r.Value.Phase == "Settled" && !r.Value.IsPreparedDirector)
                 .OrderByDescending(r => File.GetLastWriteTimeUtc(r.File)).ThenBy(r => r.File, StringComparer.Ordinal).Skip(128))
                 File.Delete(old.File);
         }
@@ -173,13 +178,44 @@ public sealed class ProductionSubmissionJournal
         {
             if ((File.GetAttributes(file) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0
                 || new FileInfo(file).Length is <= 0 or > 16384) throw new JsonException();
-            var value = JsonSerializer.Deserialize<ProductionSubmission>(File.ReadAllBytes(file), Strict) ?? throw new JsonException();
+            // Read the existing bounded marker through one handle; no unbounded replacement read.
+            byte[] data;
+            using (var input = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                if (input.Length is <= 0 or > 16384) throw new JsonException();
+                data = new byte[(int)input.Length]; input.ReadExactly(data);
+                if (input.ReadByte() != -1) throw new JsonException();
+            }
+            // New journal identities may never contain duplicate JSON keys, including a duplicate renderer tag.
+            using (var document = JsonDocument.Parse(data))
+            {
+                var root = document.RootElement;
+                if (root.ValueKind == JsonValueKind.Object && root.EnumerateObject().Any(static p =>
+                    p.NameEquals("PreparedDirector") || p.NameEquals("Renderer") && p.Value.ValueKind == JsonValueKind.String
+                        && p.Value.GetString() == ProductionSubmission.PreparedDirectorRenderer))
+                    RejectDuplicatePreparedFields(root);
+            }
+            var value = JsonSerializer.Deserialize<ProductionSubmission>(data, Strict) ?? throw new JsonException();
             Validate(value);
             if (Path.GetFullPath(file) != FileFor(value.JobId, value.TaskId)) throw new JsonException();
             return value;
         }
         catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException)
         { throw new ProductionWorkerException("MEDIA_JOURNAL_INVALID"); }
+    }
+    private static void RejectDuplicatePreparedFields(JsonElement element)
+    {
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var property in element.EnumerateObject())
+            {
+                if (!seen.Add(property.Name)) throw new JsonException();
+                RejectDuplicatePreparedFields(property.Value);
+            }
+        }
+        else if (element.ValueKind == JsonValueKind.Array)
+            foreach (var item in element.EnumerateArray()) RejectDuplicatePreparedFields(item);
     }
     // 02. One bounded repair of a first Wan reservation, never an arbitrary
     //     reset. The original rejection evidence remains in every later phase.
@@ -208,9 +244,40 @@ public sealed class ProductionSubmissionJournal
 
     public void Save(ProductionSubmission value)
     {
-        Validate(value); EnsureRoot();
+        Validate(value);
+        if (value.IsPreparedDirector) throw new ProductionWorkerException("MEDIA_PREPARED_DIRECTOR_CAS_REQUIRED");
+        EnsureRoot();
         using var gate = Acquire("journal.lock");
         var target = FileFor(value.JobId, value.TaskId);
+        if (File.Exists(target) && ReadFile(target).IsPreparedDirector)
+            throw new ProductionWorkerException("MEDIA_PREPARED_DIRECTOR_CAS_REQUIRED");
+        WriteAtomic(value,target);
+    }
+
+    // Existing global GPU lease and journal.lock fence the new profile's exact possible-POST transitions.
+    // No caller-supplied authority is created or verified here; the typed producer integration must do that separately.
+    internal ProductionSubmission CompareAndSavePreparedDirector(ProductionSubmission? expected,ProductionSubmission next,GpuLease gpu)
+    {
+        gpu.RequireOwnedBy(this);
+        PreparedDirectorJournalPolicy.ValidateTransition(expected,next);
+        EnsureRoot();
+        using var gate = Acquire("journal.lock");
+        var target = FileFor(next.JobId,next.TaskId);
+        var current = File.Exists(target) ? ReadFile(target) : null;
+        PreparedDirectorJournalPolicy.Require(current == expected,"MEDIA_SUBMISSION_IDENTITY_CONFLICT");
+        foreach (var file in Directory.EnumerateFiles(_root,"*.submission.json"))
+        {
+            var marker=ReadFile(file);
+            PreparedDirectorJournalPolicy.Require(marker.Phase=="Settled" || marker==current,"MEDIA_PENDING_RECONCILIATION");
+        }
+        gpu.RequireOwnedBy(this);
+        WriteAtomic(next,target);
+        return next;
+    }
+
+    // Caller holds the same existing journal.lock; flush before atomic replace.
+    private void WriteAtomic(ProductionSubmission value,string target)
+    {
         var temporary = Path.Combine(_root, Guid.NewGuid().ToString("N") + ".tmp");
         try
         {
@@ -219,13 +286,14 @@ public sealed class ProductionSubmissionJournal
                 stream.Write(JsonSerializer.SerializeToUtf8Bytes(value));
                 stream.Flush(flushToDisk: true);
             }
-            if (File.Exists(target)) _ = ReadFile(target);
             File.Move(temporary, target, overwrite: true);
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
     private static void Validate(ProductionSubmission s)
     {
+        if (s.IsPreparedDirector) { PreparedDirectorJournalPolicy.Validate(s); return; }
+        if (s.PreparedDirector is not null) throw new ProductionWorkerException("MEDIA_JOURNAL_INVALID");
         // 03. LTX uses an explicitly tagged generation ID, never a Comfy
         //     prompt. Preserve asset identity once the upload is acknowledged.
         if ((s.RejectionEvidenceSha256 is null) != (s.RejectionEvidenceKind is null)

@@ -189,6 +189,7 @@ internal static class PreparedDirectorJournalSmokeTests
         Reject(()=>Cas(j,failure,Edit(next,x=>State(x)["RunId"]=RunOne),gpu),"retry cannot reuse old process/run");
         Reject(()=>Cas(j,failure,Edit(next,x=>State(x)["ReservationSha256"]=State(To(failure))["ReservationSha256"]!.DeepClone()),gpu),"retry requires new reservation");
         Reject(()=>Cas(j,failure,Edit(next,x=>State(x)["DispatcherFingerprint"]=Hash("other recipe")),gpu),"retry cannot change fingerprint");
+        Reject(()=>Cas(j,failure,Edit(next,x=>State(x)["ApprovalSha256"]=Hash("other owner approval")),gpu),"retry cannot change the immutable project approval");
         Cas(j,failure,next,gpu);Same(j,next,"attempt2 preserves exact prior failure");
         var second=await Send(j,gpu,next,graph,ExactProof,ObserveSend).ConfigureAwait(false);
         SmokeAssert.Equal(2,sends,"one send per known approved attempt");
@@ -304,5 +305,20 @@ internal static class PreparedDirectorJournalSmokeTests
             Same(j,p with{Phase="Submitting"},"lease lost after intent retained conservative ambiguity");
         }
         SmokeAssert.Equal(2,sends,"lease disposal added no external send");
+        j=new ProductionSubmissionJournal(Path.Combine(root,"new-other-pending"));using(var gpu=j.AcquireGpu())
+        {
+            Cas(j,null,p,gpu);var clocks=0;
+            var other=new ProductionSubmission("legacy-other-job","legacy-other-task",Hash("old plan"),Hash("old graph"),"Submitting",null);
+            DateTimeOffset IntroducePending()
+            {
+                if(++clocks==2){Same(j,p with{Phase="Submitting"},"global check after durable intent");j.Save(other);}
+                return Now;
+            }
+            await RejectAsync(()=>Send(j,gpu,p,graph,ExactProof,SendProbe,IntroducePending),"unrelated new pending before send").ConfigureAwait(false);
+            Same(j,p with{Phase="Submitting"},"own intent retained after global barrier");
+            Same(j,other,"unrelated pending also left unchanged");
+            SmokeAssert.Equal(2,j.Pending(pruneSettled:false).Count,"global barrier preserves both uncertain facts");
+        }
+        SmokeAssert.Equal(2,sends,"new unrelated pending added no external send");
     }
 }

@@ -14,6 +14,8 @@ public sealed class ProductionPendingRecovery(ProductionSubmissionJournal journa
         using var gpu = journal.AcquireGpu();
         var pending = journal.Pending();
         if (pending.Count == 0) return new(false, null);
+        // Only a dedicated future authenticated prepared-director recovery may resolve these markers.
+        if (pending.Any(p => p.IsPreparedDirector)) return new(true, null);
         // Research never falls into Wan/LTX recovery or automatic resubmission.
         if (pending.Any(p => p.IsKeyframeResearch)) return new(true, null);
         // 01. Never send a Desktop generation ID to the Comfy reconciler.
@@ -61,6 +63,7 @@ public sealed class ProductionPendingRecovery(ProductionSubmissionJournal journa
     public static async Task ReconcileTerminalAsync(ProductionSubmissionJournal journal, IComfyPromptReconciler reconciler,
         ProductionSubmission item, CancellationToken ct = default)
     {
+        if (item.IsPreparedDirector) throw new ProductionWorkerException("MEDIA_PREPARED_DIRECTOR_RECOVERY_REQUIRED");
         if (item.Phase == "Settled") return;
         if (item.IsKeyframeResearch) throw new ProductionWorkerException("MEDIA_RESEARCH_RECONCILIATION_REQUIRED");
         // 02. Direct terminal reconciliation must also fail closed.
