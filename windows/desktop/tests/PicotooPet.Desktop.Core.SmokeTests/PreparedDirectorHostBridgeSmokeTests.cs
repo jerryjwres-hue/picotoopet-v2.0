@@ -21,7 +21,7 @@ internal static class PreparedDirectorHostBridgeSmokeTests
     private const string Job="20000000-0000-4000-8000-000000000001";
     private const string Shot="20000000-0000-4000-8000-00000000000b";
     private const string RunId="30000000-0000-4000-8000-000000000003";
-    private const long Now=1798156845000L,Cutoff=Now+120000L;
+    private const long Now=1798156845000L,Cutoff=Now+119999L;
     private static readonly string FakeLease=new('8',64);
     private static readonly string[] PayloadFields=["revision_digest","approval_id","capability_id","accepted_witness_sha256"];
     private static MethodInfo? _slot,_fresh;
@@ -222,7 +222,7 @@ internal static class PreparedDirectorHostBridgeSmokeTests
             =>PreparedDirectorCoreTransport.SendAsync(client,current,PreparedDirectorCoreOperation.ReservationWitness,
                 Text(reservation,"revision_digest"),null,witness,FakeLease,ct);
         async Task Negative(string name,JsonObject coreResponse,Func<CancellationToken,Task<byte[]>>? measuredScope,
-            Func<bool> stop,Func<long> clock,int expectedCalls,bool lose=false,Action? after=null,bool allowPrepared=false,bool releaseDuringMeasurement=false)
+            Func<bool> stop,Func<long> clock,int expectedCalls,bool lose=false,Action? after=null,bool allowPrepared=false,bool releaseDuringMeasurement=false,PreparedDirectorBoundGraph? alternativeGraph=null)
         {
             // Independent synthetic fixture per scenario. No actual reuse of a reservation nonce or
             // true response in one journal, and one active shared GPU lease at a time.
@@ -235,10 +235,10 @@ internal static class PreparedDirectorHostBridgeSmokeTests
             {sends++;throw new InvalidOperationException("unsafe mock renderer POST");}
             if(lose)
             {
-                try{_=await Fresh(journal,gpu,graph,expected,signed,key,provider,AcceptFresh,ForbiddenSend,current,stop,clock).ConfigureAwait(false);}
+                try{_=await Fresh(journal,gpu,alternativeGraph??graph,expected,signed,key,provider,AcceptFresh,ForbiddenSend,current,stop,clock).ConfigureAwait(false);}
                 catch(IOException){}catch(HttpRequestException){}catch(ProductionWorkerException){}
             }
-            else await HeldAsync(()=>Fresh(journal,gpu,graph,expected,signed,key,provider,AcceptFresh,ForbiddenSend,current,stop,clock),name).ConfigureAwait(false);
+            else await HeldAsync(()=>Fresh(journal,gpu,alternativeGraph??graph,expected,signed,key,provider,AcceptFresh,ForbiddenSend,current,stop,clock),name).ConfigureAwait(false);
             SmokeAssert.Equal(calls+expectedCalls,handler.Calls,"exact fresh Core call count: "+name);
             SmokeAssert.Equal(priorSends,sends,"no mock renderer POST: "+name);
             var marker=journal.Read(Job,Shot);
@@ -251,10 +251,14 @@ internal static class PreparedDirectorHostBridgeSmokeTests
         await Negative("wrong-measured",response,WrongMeasured,()=>false,()=>Now,0).ConfigureAwait(false);
         Task<byte[]> WrongApproval(CancellationToken _)=>Task.FromResult(Raw(Edit(expected,x=>x["approval_scope_sha256"]=Pin("wrong-approval"))));
         await Negative("wrong-approval",response,WrongApproval,()=>false,()=>Now,0).ConfigureAwait(false);
+        var (_,wrongGraph)=PreparedDirectorNativeSmokeTests.MakeRendererFixture("first",97,Guid.Parse(Shot));
+        await Negative("wrong-bound-graph",response,Measured,()=>false,()=>Now,0,alternativeGraph:wrongGraph).ConfigureAwait(false);
         await Negative("released-gpu",response,Measured,()=>false,()=>Now,0,releaseDuringMeasurement:true).ConfigureAwait(false);
         await Negative("no-post-or-replay",noPost,Measured,()=>false,()=>Now,1).ConfigureAwait(false);
         var foreign=Clone(response);foreign["runtime_manifest_sha256"]=Pin("different-core-runtime");ReceiptHash(foreign);
         await Negative("foreign-receipt",foreign,Measured,()=>false,()=>Now,1).ConfigureAwait(false);
+        var excessive=Clone(response);excessive["reservation_expires_unix_ms"]=Cutoff+1;ReceiptHash(excessive);
+        await Negative("excessive-cutoff",excessive,Measured,()=>false,()=>Now,1).ConfigureAwait(false);
         var held=Clone(response);held["hold_reason"]="LEASE_EXPIRED";
         await Negative("held-response",held,Measured,()=>false,()=>Now,1).ConfigureAwait(false);
         await Negative("lost-receipt",response,Measured,()=>false,()=>Now,1,lose:true).ConfigureAwait(false);
@@ -263,6 +267,8 @@ internal static class PreparedDirectorHostBridgeSmokeTests
         await Negative("session-after",response,Measured,()=>false,()=>Now,1,after:()=>sessionValid=false).ConfigureAwait(false);
         var clock=Now;
         await Negative("cutoff-after",response,Measured,()=>false,()=>clock,1,after:()=>clock=Cutoff).ConfigureAwait(false);
+        clock=Now;
+        await Negative("clock-before-reserved-at",response,Measured,()=>false,()=>clock,1,after:()=>clock=Now-2).ConfigureAwait(false);
         var rechecks=0;var scopeChanged=false;
         Task<byte[]> ChangedMeasured(CancellationToken _)
         {rechecks++;return Task.FromResult(!scopeChanged?(byte[])expected.Clone():Raw(Edit(expected,x=>x["capability_id"]="40000000-0000-4000-8000-000000000099")));}

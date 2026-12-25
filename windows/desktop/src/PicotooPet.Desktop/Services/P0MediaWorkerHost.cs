@@ -130,6 +130,24 @@ public static class P0MediaWorkerHost
                             () => stopSignal.WaitOne(0), cancellationToken, deliveryCursor).ConfigureAwait(false);
                         if (poll is null) break;
                         deliveryCursor = poll.Cursor;
+                        // The prepared task stays in the existing Task Center and exclusive worker slot.
+                        // No real selected measured local provider is connected yet: do not manufacture a
+                        // selection, key, capability, runtime, fresh receipt or renderer from the task listing.
+                        // Any prepared pending uncertainty blocks ALL legacy GPU work. Unselected protected
+                        // tasks are not routed through existing Goal/Wan/LTX executors.
+                        Action? preparedSessionGuard = null;
+                        var preparedSlot = await DispatchPreparedDirectorSlotAsync(journal,
+                            session.Snapshot.State.Tasks.Tasks, selectedRevision: null, localHandoff: null,
+                            producer: null, recover: null,
+                            () => (preparedSessionGuard ??= session.CreateProductionSessionGuard())(),
+                            () => { if (stopSignal.WaitOne(0)) explicitStop = true; return explicitStop; },
+                            cancellationToken).ConfigureAwait(false);
+                        if (explicitStop) break;
+                        if (preparedSlot is "Held" or "Handled")
+                        {
+                            await Task.Delay(PollInterval, cancellationToken).ConfigureAwait(false);
+                            continue;
+                        }
                         var pending = poll.Pending;
                         if (pending.HasPending)
                         {
@@ -373,6 +391,15 @@ public static class P0MediaWorkerHost
             await logger.DisposeAsync().ConfigureAwait(false);
         }
     }
+
+    internal static Task<string> DispatchPreparedDirectorSlotAsync(ProductionSubmissionJournal journal,
+        System.Collections.Generic.IReadOnlyList<TaskRecord> tasks, PreparedDirectorProjectRevision? selectedRevision,
+        byte[]? localHandoff,
+        Func<PreparedDirectorProjectRevision,TaskRecord,ProductionSubmissionJournal.GpuLease,CancellationToken,Task>? producer,
+        Func<ProductionSubmission,ProductionSubmissionJournal.GpuLease,CancellationToken,Task>? recover,
+        Action requireCurrentSession,Func<bool> stop,CancellationToken ct)
+        =>PreparedDirectorHostBridge.DispatchSlotAsync(journal,tasks,selectedRevision,localHandoff,producer,recover,
+            requireCurrentSession,stop,ct);
 
     internal static async Task<string?> FindExplicitPilotJobAsync(ControlCenterSession session,
         System.Collections.Generic.IReadOnlyList<ProductionJobRecord> jobs, CancellationToken ct)
