@@ -91,7 +91,7 @@ internal static class PreparedDirectorJournalPolicy
         const string invalid="MEDIA_PREPARED_DIRECTOR_TRANSITION_INVALID";
         Require(current.JobId==next.JobId && current.TaskId==next.TaskId && current.PlanDigest==next.PlanDigest
             && current.GraphDigest==next.GraphDigest && SameLogicalRecipe(current.PreparedDirector!,next.PreparedDirector!),invalid);
-        var from=current.PreparedDirector!; var to=next.PreparedDirector!;
+        var priorState=current.PreparedDirector!; var nextState=next.PreparedDirector!;
         switch(current.Phase)
         {
             case "Prepared":
@@ -99,10 +99,10 @@ internal static class PreparedDirectorJournalPolicy
             case "Submitting":
                 Require(next==(current with {Phase="Submitted",PromptId=next.PromptId}),invalid);break;
             case "Submitted":
-                Require(next==(current with {Phase="Settled",PreparedDirector=from with {Terminal=to.Terminal}}),invalid);break;
+                Require(next==(current with {Phase="Settled",PreparedDirector=(priorState with {Terminal=nextState.Terminal})}),invalid);break;
             case "Settled":
-                Require(from.Attempt==1 && from.Terminal is {Outcome:"known_failure"} && next.Phase=="Prepared"
-                    && to.Attempt==2 && to.PreviousFailure==new PreparedDirectorPreviousFailure(current.PromptId!,from),invalid);break;
+                Require(priorState.Attempt==1 && priorState.Terminal is {Outcome:"known_failure"} && next.Phase=="Prepared"
+                    && nextState.Attempt==2 && nextState.PreviousFailure==new PreparedDirectorPreviousFailure(current.PromptId!,priorState),invalid);break;
             default:throw new ProductionWorkerException(invalid);
         }
     }
