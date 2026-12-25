@@ -107,6 +107,19 @@ internal static class PreparedDirectorTerminalCompletion
             && Text(scope,"lease_token_sha256")==state.LeaseSha256 && Text(scope,"approval_scope_sha256")==state.ApprovalSha256
             && Text(scope,"claim_witness_sha256")==state.ProducerProofSha256
             && Text(scope,"submitted_journal_sha256")==checkpoint);
+        // The current reservation receipt is not proof of the actual first failed attempt.
+        // Both fresh and history-only completion must bind those four signed facts to the
+        // immutable PreviousFailure retained by the existing local journal. Its policy has
+        // already verified known_failure, same logical recipe/graph and immutable approval.
+        if(state.Attempt==2)
+        {
+            var prior=state.PreviousFailure!;var previous=prior.State;
+            Require(previous.Terminal is {Outcome:"known_failure"} knownFailure
+                && Text(scope,"previous_terminal_receipt_sha256")==knownFailure.CoreReceiptSha256
+                && Text(scope,"previous_reservation_receipt_sha256")==previous.ReservationSha256
+                && Text(scope,"previous_run_id")==previous.RunId
+                && Text(scope,"previous_prompt_id")==prior.PromptId);
+        }
         var reservedAt=ValidateReservation(reservationBytes,scope,state);
         Require(now>=reservedAt);
 
