@@ -80,6 +80,12 @@ internal static class Program
                 Console.WriteLine("PREPARED_DIRECTOR_STARTUP_PROGRESS=PASS; SYNTHETIC_MONOTONIC_AND_TEMP_SIDECAR; NO_RUNTIME");
                 return 0;
             }
+            if (args is ["--prepared-director-installed-launch-profile-only"])
+            {
+                await PreparedDirectorRuntimeCandidateSmokeTests.RunInstalledProfileAsync().ConfigureAwait(false);
+                Console.WriteLine("PREPARED_DIRECTOR_INSTALLED_LAUNCH_PROFILE=PASS; SYNTHETIC_PINNED_LAYOUT; NO_RUNTIME_OR_AUTHORITY");
+                return 0;
+            }
             if (args.Contains("--prepared-director-runtime-candidate-only", StringComparer.Ordinal))
             {
                 await PreparedDirectorRuntimeCandidateSmokeTests.RunAsync().ConfigureAwait(false);
