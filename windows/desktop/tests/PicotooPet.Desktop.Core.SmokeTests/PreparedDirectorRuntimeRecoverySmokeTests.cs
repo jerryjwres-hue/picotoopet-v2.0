@@ -12,13 +12,13 @@ namespace PicotooPet.Desktop.Core.SmokeTests;
 /// No real marker, process, GPU, runtime, Core, key, media or recovery invocation.</summary>
 internal static class PreparedDirectorRuntimeRecoverySmokeTests
 {
-    private const string Run="30000000-0000-4000-8000-000000000099";
+    private const string RunId="30000000-0000-4000-8000-000000000099";
     private const int Parent=11001,Child=11002;
     private const long ParentCreation=134000000000000000,ChildCreation=134000000000010000;
     private const int HResult=unchecked((int)0x80131501);
     private const string MarkerName="prepared-director-runtime-in-progress.json";
-    private const string ArchiveName="prepared-director-runtime-reconciled-"+Run+".marker.json";
-    private const string ReceiptName="prepared-director-runtime-reconciled-"+Run+".receipt.json";
+    private const string ArchiveName="prepared-director-runtime-reconciled-"+RunId+".marker.json";
+    private const string ReceiptName="prepared-director-runtime-reconciled-"+RunId+".receipt.json";
     private static readonly string[] DeniedTrueFields=["forced_stop","runtime_uncertainty_marker_absent","enrollment_allowed","runtime_readiness_verified","render_or_post_allowed"];
     private static readonly string[] DeniedFalseFields=["verified_child_marker","parent_exited","child_exited","protected_unchanged","official_payload_unchanged",
         "fixed_ports_idle","no_normal_product_after","authorized_scope_no_install_core_key_project_media_or_post","sampling_not_sandbox"];
@@ -44,7 +44,7 @@ internal static class PreparedDirectorRuntimeRecoverySmokeTests
         CheckGuard();
         var root=Path.Combine(Path.GetFullPath(Path.GetTempPath()),"PicotooPet-R9-runtime-recovery-synthetic-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
-        try{CheckProof();CheckJournal(root);CheckStartup(root);}
+        try{CheckProof();CheckJournal(root);CheckStartup(root);CheckReuseStartup(root);}
         finally
         {
             if(Directory.Exists(root) && Path.GetDirectoryName(root)==Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()))
@@ -105,7 +105,7 @@ internal static class PreparedDirectorRuntimeRecoverySmokeTests
         var parent=new JsonObject{["pid"]=Parent,["creation_filetime"]=ParentCreation,["mode"]="--p0-prepared-runtime-candidate",["exe_sha256"]=Pin("build")};
         var outer=new JsonObject{["scope"]="R9_OFFICIAL_ISOLATED_CONTROLLED_RUNTIME_CANDIDATE",["state"]="HELD",
             ["source"]=new string('a',40),["github_run_id"]="1234567",["build_sha256"]=Pin("build"),["manifest_sha256"]=Pin("manifest"),
-            ["own_parent_pid"]=Parent,["own_child_pid"]=Child,["child_creation_filetime"]=ChildCreation,["runtime_run_id"]=Run,
+            ["own_parent_pid"]=Parent,["own_child_pid"]=Child,["child_creation_filetime"]=ChildCreation,["runtime_run_id"]=RunId,
             ["marker_phase_last"]="OwnedWaiting",["sample_count"]=10,["child_samples"]=3,["listener_samples"]=0,["parent_endpoint_samples"]=0,
             ["verified_child_marker"]=true,["parent_exited"]=true,["child_exited"]=true,["unexpected_processes"]=new JsonArray(),
             ["remaining_child_count"]=0,["exit_code"]=3,["forced_stop"]=false,["elapsed_ms"]=5000,["protected_count"]=40,
@@ -136,7 +136,7 @@ internal static class PreparedDirectorRuntimeRecoverySmokeTests
         }
         Changed("state","OBSERVED_PENDING_INDEPENDENT_REVIEW");Changed("marker_phase_last","StartIssued");
         Changed("own_parent_pid",Child);Changed("own_child_pid",Parent);Changed("child_creation_filetime",ParentCreation-1);
-        Changed("runtime_run_id",Run+"x");
+        Changed("runtime_run_id",RunId+"x");
         Changed("unexpected_processes",new JsonArray(new JsonObject{["pid"]=123}));Changed("remaining_child_count",1);
         Changed("listener_samples",1);Changed("parent_endpoint_samples",1);Changed("child_samples",0);
         Changed("protected_count",39);Changed("exit_code",0);Changed("observation_sha256",Pin("not-held"));
@@ -158,7 +158,7 @@ internal static class PreparedDirectorRuntimeRecoverySmokeTests
         {
             var path=Path.Combine(root,name);var journal=new ProductionSubmissionJournal(path);
             using(var gpu=journal.AcquireGpu())
-            using(var intent=journal.BeginPreparedDirectorRuntime(gpu,Run,Pin("manifest"),revision))
+            using(var intent=journal.BeginPreparedDirectorRuntime(gpu,RunId,Pin("manifest"),revision))
             {intent.MarkStartIssued();intent.RecordOwnedProcess(child,ChildCreation);}
             var marker=Path.Combine(path,MarkerName);return (journal,path,File.ReadAllBytes(marker));
         }
@@ -168,6 +168,17 @@ internal static class PreparedDirectorRuntimeRecoverySmokeTests
             SmokeAssert.True(File.ReadAllBytes(Path.Combine(f.Path,MarkerName)).AsSpan().SequenceEqual(f.Raw),"exact prior marker unchanged");
             SmokeAssert.True(!File.Exists(Path.Combine(f.Path,ArchiveName)) && !File.Exists(Path.Combine(f.Path,ReceiptName)),"no unapproved archive/receipt");
             Deny(()=>{using var unused=f.Journal.AcquireGpu();},"global prior marker still blocks GPU");
+        }
+        var livePath=Path.Combine(root,"active-gpu");var liveJournal=new ProductionSubmissionJournal(livePath);
+        using(var liveGpu=liveJournal.AcquireGpu())
+        {
+            using(var liveIntent=liveJournal.BeginPreparedDirectorRuntime(liveGpu,RunId,Pin("manifest"),null))
+            {liveIntent.MarkStartIssued();liveIntent.RecordOwnedProcess(Child,ChildCreation);}
+            var liveRaw=File.ReadAllBytes(Path.Combine(livePath,MarkerName));var liveChecks=0;
+            Deny(()=>Recover(liveJournal,Parse(MakeProof(Hash(liveRaw))),()=>liveChecks++),"actively owned GPU lease cannot be bypassed");
+            SmokeAssert.Equal(0,liveChecks,"recovery never reaches current callback under conflicting actual lease");
+            SmokeAssert.True(File.ReadAllBytes(Path.Combine(livePath,MarkerName)).AsSpan().SequenceEqual(liveRaw)
+                && !File.Exists(Path.Combine(livePath,ArchiveName)) && !File.Exists(Path.Combine(livePath,ReceiptName)),"actual live lease marker retained");
         }
         var f=Create("wrong-marker");Deny(()=>Recover(f.Journal,Parse(MakeProof(Pin("wrong"))),static()=>{}),"wrong marker raw SHA");StillHeld(f);
         f=Create("not-candidate",Pin("revision"));Deny(()=>Recover(f.Journal,Parse(MakeProof(Hash(f.Raw))),static()=>{}),"production-bound marker never candidate recovery");StillHeld(f);
@@ -190,11 +201,28 @@ internal static class PreparedDirectorRuntimeRecoverySmokeTests
         f=Create("receipt-collision");collision=Path.Combine(f.Path,ReceiptName);File.WriteAllText(collision,"unknown receipt");
         Deny(()=>Recover(f.Journal,Parse(MakeProof(Hash(f.Raw))),static()=>{}),"existing receipt not overwritten");
         SmokeAssert.Equal("unknown receipt",File.ReadAllText(collision),"unknown receipt retained");SmokeAssert.True(File.Exists(Path.Combine(f.Path,MarkerName)),"marker held on receipt collision");
-        f=Create("valid");var proof=Parse(MakeProof(Hash(f.Raw)));checks=0;Recover(f.Journal,proof,()=>checks++);
+        f=Create("archive-move-blocked");
+        using(var blocker=new FileStream(Path.Combine(f.Path,MarkerName),FileMode.Open,FileAccess.Read,FileShare.Read))
+        {
+            Deny(()=>Recover(f.Journal,Parse(MakeProof(Hash(f.Raw))),static()=>{}),"actual marker rename denied by external read-only handle");
+            SmokeAssert.True(File.ReadAllBytes(Path.Combine(f.Path,MarkerName)).AsSpan().SequenceEqual(f.Raw)
+                && !File.Exists(Path.Combine(f.Path,ArchiveName)),"actual move failure never erases prior marker");
+            if(File.Exists(Path.Combine(f.Path,ReceiptName)))
+            {
+                var intent=JsonNode.Parse(File.ReadAllBytes(Path.Combine(f.Path,ReceiptName)))!.AsObject();
+                SmokeAssert.Equal("CANDIDATE_HOLD_ARCHIVE_INTENT",intent["state"]!.GetValue<string>(),"durable pre-move receipt never asserts completed archive");
+            }
+        }
+        f=Create("valid");var proof=Parse(MakeProof(Hash(f.Raw)));checks=0;Recover(f.Journal,proof,()=>
+        {
+            SmokeAssert.Equal(0,f.Journal.Pending(pruneSettled:false).Count,"callback actual journal lock acquired outside recovery journal lock");
+            checks++;
+        });
         SmokeAssert.Equal(2,checks,"actual two current checks");
         SmokeAssert.True(!File.Exists(Path.Combine(f.Path,MarkerName)) && File.ReadAllBytes(Path.Combine(f.Path,ArchiveName)).AsSpan().SequenceEqual(f.Raw),"exact original marker archived not deleted");
         var receipt=JsonNode.Parse(File.ReadAllBytes(Path.Combine(f.Path,ReceiptName)))!.AsObject();
         SmokeAssert.Equal(Hash(f.Raw),receipt["marker_sha256"]!.GetValue<string>(),"durable receipt binds original marker raw SHA");
+        SmokeAssert.Equal("CANDIDATE_HOLD_ARCHIVE_INTENT",receipt["state"]!.GetValue<string>(),"receipt durable before move; actual archive separately proves completion");
         SmokeAssert.True(receipt["prior_guard_failed"]!.GetValue<bool>() && !receipt["prior_clean_stop_verified"]!.GetValue<bool>()
             && !receipt["runtime_readiness_verified"]!.GetValue<bool>() && !receipt["enrollment_allowed"]!.GetValue<bool>()
             && !receipt["render_or_post_allowed"]!.GetValue<bool>(),"archival never claims previous clean job or new runtime authority");
@@ -203,6 +231,31 @@ internal static class PreparedDirectorRuntimeRecoverySmokeTests
         SmokeAssert.True(File.ReadAllBytes(Path.Combine(f.Path,ArchiveName)).AsSpan().SequenceEqual(f.Raw),"original archived bytes preserved");
     }
 
+    private static void CheckReuseStartup(string root)
+    {
+        var snapshot=Path.Combine(root,"verified-snapshot");var fresh=Path.Combine(root,"new-run");var manifest=Path.Combine(root,"candidate.json");
+        string[] args=["--p0-prepared-runtime-candidate-reuse",manifest,Pin("manifest"),snapshot,fresh];
+        string Classify(string[] values)=>_classify!.Invoke(null,[values])!.ToString()!;
+        SmokeAssert.Equal("PreparedRuntimeCandidateReuse",Classify(args),"exact candidate reuse mode only");
+        foreach(var bad in new string[][]{
+            [args[0]], [args[0],manifest,args[2],snapshot,snapshot], [args[0],manifest,args[2],snapshot,Path.Combine(snapshot,"nested")],
+            [args[0],manifest,args[2],snapshot,@"\\server\share\run"], [args[0].ToUpperInvariant(),manifest,args[2],snapshot,fresh],
+            [args[0],manifest,args[2],snapshot,fresh,"--p0-media-worker"]})
+            SmokeAssert.Equal("Invalid",Classify(bad),"same/mixed/unsafe candidate reuse entry denied");
+        var startup=typeof(P0MediaWorkerHost).Assembly.GetType("PicotooPet.Desktop.Program")!
+            .GetMethod("TryRunPreparedDirectorRuntimeCandidateReuseStartup",BindingFlags.NonPublic|BindingFlags.Static);
+        SmokeAssert.True(startup is not null,"actual early same-EXE candidate reuse seam");
+        var calls=0;int Start(string m,string sha,string retained,string newRoot)
+        {
+            calls++;SmokeAssert.Equal(manifest,m,"exact candidate manifest");SmokeAssert.Equal(args[2],sha,"approved manifest identity");
+            SmokeAssert.Equal(snapshot,retained,"existing verified private code snapshot");SmokeAssert.Equal(fresh,newRoot,"distinct new media/cache root");return 31;
+        }
+        object?[] invocation=[args,(Func<string,string,string,string,int>)Start,0];
+        SmokeAssert.True((bool)startup!.Invoke(null,invocation)!,"exact reuse route calls only scoped delegate");
+        SmokeAssert.Equal(31,(int)invocation[2]!,"actual reuse route code");
+        invocation=[new string[]{args[0],manifest},(Func<string,string,string,string,int>)Start,0];
+        SmokeAssert.True(!(bool)startup.Invoke(null,invocation)! && calls==1,"invalid reuse never invokes startup");
+    }
     private static void CheckStartup(string root)
     {
         var path=Path.Combine(root,"outer-acceptance-private.json");

@@ -3634,7 +3634,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $base = '87887204de87395deec040b0a3e6ac7d44a3c870'
+          $base = 'ffdef058b11cc1e75b7a5c4bec4dfba363c2e314'
           $branch = 'validation/r9-prepared-director-runtime-recovery-red-20261225'
           $ref = "refs/heads/$branch"
           $repo = 'jerryjwres-hue/picotoopet-v2.0'
@@ -3658,8 +3658,8 @@ jobs:
           }
           $expected = @(
             '.github/workflows/windows-control-center-ci.yml',
-            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/Program.cs',
-            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorRuntimeRecoverySmokeTests.cs'
+            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorRuntimeRecoverySmokeTests.cs',
+            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorRuntimeCandidateSmokeTests.cs'
           )
           $changes = @(git diff --name-only "$base..HEAD")
           if ($LASTEXITCODE -ne 0 -or @(Compare-Object $expected $changes -CaseSensitive).Count -ne 0) {
@@ -3685,7 +3685,7 @@ jobs:
             @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorCompletionSmokeTests.cs'; tree = '0350a26a8a07a6578284495971ee0429b89efbfd' },
             @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorRendererWireSmokeTests.cs'; tree = 'ed6e2474c4a586e50557fb64a2452ff64d77a22c' },
             @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorOwnedRuntimeSmokeTests.cs'; tree = '16971b45108f311193461699f0d89e03e6d96d83' },
-            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorRuntimeCandidateSmokeTests.cs'; tree = '0c8c66247decc88421116f2b336ef0de635eaa80' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorRuntimeCandidateSmokeTests.cs'; tree = '3953afa4ba2934b35a1f9960cc583f7598a0391c' },
             @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorLocalSelectionSmokeTests.cs'; tree = 'bb952c37f21774b381451817e9e915f9b6d403ea' },
             @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorHostBridgeSmokeTests.cs'; tree = '3801deb4b874a1e30422f51b6b7b17a285c7a9c1' },
             @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorCoreTransportSmokeTests.cs'; tree = 'a112e7c0925b06bb464c46033d16bcf003877948' },
@@ -3703,7 +3703,7 @@ jobs:
             @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCandidateCommand.cs'; tree = '592160b277bbd1ca5763178bccb004693c484c89' },
             @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCandidatePins.cs'; tree = 'df212a30bb20870a09b3042d44556c4a9ecb83e3' },
             @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeSnapshot.cs'; tree = '56a0f102794aa8b66a918327652c82d2a75e0bc8' },
-            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorRuntimeRecoverySmokeTests.cs'; tree = '38638edf863de7bad6a14655870f0884551575fd' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorRuntimeRecoverySmokeTests.cs'; tree = '7349b5b39dfdd2591e8ba8f23e329cc86608c622' },
             @{ path = 'src/picotoopet_core'; tree = '707e8e8dfd7e38a4936f76f0343dcb2134555057' },
             @{ path = '.github/workflows/windows-ui-preview-release.yml'; tree = '930f6706577c23b80684d112db4febcacc1c3ea6' },
             @{ path = '.github/workflows/macos-core-slice-b-ci.yml'; tree = '7246539512d048de6631f9ed0cad6bf2f97736c1' },
