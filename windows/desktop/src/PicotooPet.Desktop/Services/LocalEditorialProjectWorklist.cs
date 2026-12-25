@@ -35,7 +35,7 @@ public sealed record LocalEditorialProjectWorklist(
         (PlanFormat == "BudgetSpans" ? " · 按原始预算累计区间" : " · 原作区间") +
         (ReceiptSha256 is null ? " · 未选择对照回执" :
         $" · 回执精确坐标匹配 {MatchedFrames} 帧；未对应回执行 {UnmatchedReceiptRows} 条");
-    public string Detail => "只读项目计划。源镜头帧数为作者预算，非实测生成。对照回执仅核验独立文件及镜头坐标，" +
+    public string Detail { get; } = "只读项目计划。源镜头帧数为作者预算，非实测生成。对照回执仅核验独立文件及镜头坐标，" +
         "无计划版本绑定，不代表审片、实际播放、完片、生产或发布批准。";
 }
 
