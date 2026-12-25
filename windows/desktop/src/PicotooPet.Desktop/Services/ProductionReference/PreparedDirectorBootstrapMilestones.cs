@@ -103,6 +103,17 @@ def _prepared_bootstrap_observe(body, targets, stop_stage, callback_limit):
             finish(91)
             return False
         return True
+    # Only the fixed invocation map declares nested phases. Count every callback
+    # before checking eligibility; an early occurrence must remain discoverable
+    # when the exact enclosing main/import anchor is subsequently observed.
+    def phase_state(stages):
+        window = stages.get('phase')
+        if window is None:
+            return 1
+        before, after = window
+        if last_stage >= after:
+            return 2
+        return 1 if before in emitted else 0
     def on_start(code, offset):
         if not count():
             return None
@@ -113,6 +124,11 @@ def _prepared_bootstrap_observe(body, targets, stop_stage, callback_limit):
             # A daemon seeing the same code must not disable discovery for main.
             if threading.get_ident() != main_thread:
                 return None
+            state = phase_state(stages)
+            if state == 0:
+                return None
+            if state == 2:
+                return monitor.DISABLE
             if code not in selected:
                 if len(selected) >= 16:
                     finish(92)
@@ -130,7 +146,13 @@ def _prepared_bootstrap_observe(body, targets, stop_stage, callback_limit):
         try:
             if threading.get_ident() != main_thread:
                 return None
-            stage = selected[code].get(line)
+            stages = selected[code]
+            state = phase_state(stages)
+            if state == 0:
+                return None
+            if state == 2:
+                return monitor.DISABLE
+            stage = stages.get(line)
             if stage is None:
                 return monitor.DISABLE
             if stage in emitted:
@@ -183,10 +205,10 @@ def _prepared_bootstrap_observe(body, targets, stop_stage, callback_limit):
 _prepared_bootstrap_observe(
     lambda: runpy.run_path(sys.argv[0],run_name='__main__'),
     {(source+r'\main.py','<module>',1):{240:1,242:4,254:5,258:6,266:7,268:20},
-     (py+r'\Lib\mimetypes.py','init',387):{395:2,397:3},
-     (source+r'\comfy\utils.py','<module>',1):{20:8,21:19},
-     (packages+r'\torch\__init__.py','<module>',1):{280:9,281:16,431:17,434:18},
-     (packages+r'\torch\__init__.py','_load_dll_libraries',161):{251:10,256:11,257:12,270:13,271:14,278:15}},
+     (py+r'\Lib\mimetypes.py','init',387):{395:2,397:3,'phase':(1,4)},
+     (source+r'\comfy\utils.py','<module>',1):{20:8,21:19,'phase':(7,20)},
+     (packages+r'\torch\__init__.py','<module>',1):{280:9,281:16,431:17,434:18,'phase':(8,19)},
+     (packages+r'\torch\__init__.py','_load_dll_libraries',161):{251:10,256:11,257:12,270:13,271:14,278:15,'phase':(9,16)}},
     20,65536)
 """;
 
