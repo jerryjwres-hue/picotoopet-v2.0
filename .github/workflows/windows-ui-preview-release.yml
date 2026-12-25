@@ -297,7 +297,9 @@ jobs:
             @('--prepared-director-runtime-candidate-only','PREPARED_DIRECTOR_RUNTIME_CANDIDATE=PASS; PINNED_TEMP_SNAPSHOT_AND_MARKER; NO_RUNTIME_EXECUTED'),
             @('--prepared-director-runtime-recovery-only','PREPARED_DIRECTOR_RUNTIME_RECOVERY=PASS; SYNTHETIC_FIRST_FAILURE_AND_TEMP_ARCHIVE_CAS; NO_RUNTIME_OR_REAL_MARKER'),
             @('--prepared-director-reviewed-host-security-only','PREPARED_DIRECTOR_REVIEWED_HOST_SECURITY=PASS; SYNTHETIC_PIN_AND_TEMP_FILE_CUSTODY; NO_PROVIDER_LOADED'),
-            @('--prepared-director-reuse-recovery-only','PREPARED_DIRECTOR_REUSE_RECOVERY=PASS; SYNTHETIC_EXACT_PROOF_AND_TEMP_ARCHIVE_CAS; NO_REAL_MARKER')
+            @('--prepared-director-reuse-recovery-only','PREPARED_DIRECTOR_REUSE_RECOVERY=PASS; SYNTHETIC_EXACT_PROOF_AND_TEMP_ARCHIVE_CAS; NO_REAL_MARKER'),
+            @('--prepared-director-startup-progress-only','PREPARED_DIRECTOR_STARTUP_PROGRESS=PASS; SYNTHETIC_MONOTONIC_AND_TEMP_SIDECAR; NO_RUNTIME'),
+            @('--prepared-director-clean-stop-successor-only','PREPARED_DIRECTOR_CLEAN_STOP_SUCCESSOR=PASS; SYNTHETIC_CROSS_BUILD_AND_TEMP_CUSTODY; NO_RUNTIME_OR_AUTHORITY')
           )) {
             $lines = @(dotnet run --project windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --no-build -- $case[0] 2>&1 | ForEach-Object { $_.ToString() })
             $code = $LASTEXITCODE

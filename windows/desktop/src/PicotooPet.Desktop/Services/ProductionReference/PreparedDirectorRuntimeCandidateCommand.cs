@@ -24,8 +24,12 @@ internal static class PreparedDirectorRuntimeCandidateCommand
         string reviewedPin,string reviewedPinSha,CancellationToken ct)
         =>RunCoreAsync(manifest,expectedSha,snapshotRoot,root,reviewedPin,reviewedPinSha,ct);
 
+    internal static Task<int> RunCleanStopSuccessorAsync(string manifest,string expectedSha,string snapshotRoot,string root,
+        string successorPin,string successorPinSha,CancellationToken ct)
+        =>RunCoreAsync(manifest,expectedSha,snapshotRoot,root,successorPin,successorPinSha,ct,cleanStopSuccessor:true);
+
     private static async Task<int> RunCoreAsync(string manifest,string expectedSha,string? snapshotRoot,string root,
-        string? reviewedPin,string? reviewedPinSha,CancellationToken ct)
+        string? reviewedPin,string? reviewedPinSha,CancellationToken ct,bool cleanStopSuccessor=false)
     {
         using var overall=CancellationTokenSource.CreateLinkedTokenSource(ct);overall.CancelAfter(TimeSpan.FromMinutes(20));
         ct=overall.Token;string stage="process_image";
@@ -38,8 +42,11 @@ internal static class PreparedDirectorRuntimeCandidateCommand
             using var hold=P0ThreeShotAcceptanceGate.RequireRecoveryHoldAtPath(P0ThreeShotAcceptanceGate.DefaultPath);
             var journal=new ProductionSubmissionJournal(ProductionSubmissionJournal.DefaultRoot);
             using var gpu=journal.AcquireGpu();
-            using var security=reviewedPin is null?null:await PreparedDirectorReviewedHostSecurityLease.OpenReviewedAsync(
-                reviewedPin,reviewedPinSha!,expectedSha,executable.Sha256,snapshotRoot!,root,ct).ConfigureAwait(false);
+            using var security=cleanStopSuccessor
+                ? await PreparedDirectorReviewedHostSecurityLease.OpenSuccessorAsync(reviewedPin!,reviewedPinSha!,expectedSha,executable.Sha256,
+                    snapshotRoot!,root,journal,gpu,ct).ConfigureAwait(false)
+                : reviewedPin is null?null:await PreparedDirectorReviewedHostSecurityLease.OpenReviewedAsync(
+                    reviewedPin,reviewedPinSha!,expectedSha,executable.Sha256,snapshotRoot!,root,ct).ConfigureAwait(false);
             using var pins=await PreparedDirectorRuntimeCandidatePins.OpenAsync(manifest,expectedSha,ct).ConfigureAwait(false);
             stage="private_snapshot";
             root=PreparedDirectorRuntimeCandidatePaths.Local(root);
@@ -87,7 +94,10 @@ internal static class PreparedDirectorOwnedRuntime
         using var intent=journal.BeginPreparedDirectorRuntime(gpu,runId,snapshot.ManifestSha256,null);
         using var job=WindowsProcessJob.TryCreateSingleProcess()??throw new InvalidDataException("PREPARED_DIRECTOR_JOB_UNVERIFIED");
         _=job.RequireSingleProcessLimits();
+        var elapsed=Stopwatch.StartNew();
+        var progress=new PreparedDirectorStartupProgress(()=>elapsed.ElapsedMilliseconds);
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);deadline.CancelAfter(StartupBudget);
+        progress.Mark(PreparedDirectorStartupProgress.Checkpoint.DeadlineStarted);
         using var stopped=CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
         using var pipeStop=new CancellationTokenSource();
         using var process=new Process{StartInfo=start};
@@ -95,36 +105,52 @@ internal static class PreparedDirectorOwnedRuntime
         Task? outputTask=null,errorTask=null,monitor=null;OwnedGuard? guard=null;
         var stage="prestart";var started=false;var adopted=false;var identityRecorded=false;
         JsonObject? result=null;Exception? failure=null;
+        var stopPointRecorded=false;var deadlineAtStop=false;var callerAtStop=false;
+        void RecordStopRequest()
+        {
+            if(stopPointRecorded)return;
+            stopPointRecorded=true;progress.Mark(PreparedDirectorStartupProgress.Checkpoint.StopRequested);
+            deadlineAtStop=deadline.IsCancellationRequested;callerAtStop=ct.IsCancellationRequested;
+            // This is observation before our explicit stop, not an invented time of cancellation.
+            if(stopped.IsCancellationRequested)progress.Mark(PreparedDirectorStartupProgress.Checkpoint.CancellationObserved);
+        }
         try
         {
+            security?.SetStartupProgress(progress);
             gpu.RequireOwnedBy(journal);PreparedDirectorRuntimeNetworkOwnership.RequirePortsIdle();security?.RequireFreshRunRoot(ct);
-            intent.MarkStartIssued();stage="start_issued";security?.RequireCurrent(ct);
+            intent.MarkStartIssued();stage="start_issued";progress.Mark(PreparedDirectorStartupProgress.Checkpoint.StartIssued);
+            security?.RequireCurrent(ct);security?.RequireSuccessorPreStartCurrent(ct);
             if(!process.Start())throw new InvalidDataException("PREPARED_DIRECTOR_RUNTIME_START_FAILED");
-            started=true;
+            started=true;progress.Mark(PreparedDirectorStartupProgress.Checkpoint.ChildStarted);
             _=process.SafeHandle;var creation=process.StartTime.ToUniversalTime().ToFileTimeUtc();
             intent.RecordOwnedProcess(process.Id,creation);identityRecorded=true;
+            progress.Mark(PreparedDirectorStartupProgress.Checkpoint.IdentityRecorded);
             errorTask=stderr.ReadAsync(process.StandardError,pipeStop.Token);
-            stage="before_permit";guard=new OwnedGuard(process,job,snapshot,creation,journal,gpu,security);
+            stage="before_permit";guard=new OwnedGuard(process,job,snapshot,creation,journal,gpu,security,progress);
             guard.Adopt();
-            adopted=true;
+            adopted=true;progress.Mark(PreparedDirectorStartupProgress.Checkpoint.JobAdopted);
             guard.Check(observeModules:false);
             monitor=guard.MonitorAsync(stopped);
             using var prepermit=CancellationTokenSource.CreateLinkedTokenSource(stopped.Token);prepermit.CancelAfter(TimeSpan.FromSeconds(15));
             var marker=await PreparedDirectorRuntimePipe.ReadMarkerAsync(process.StandardOutput,128,prepermit.Token).ConfigureAwait(false);
-            Require(marker==Waiting);guard.Check(observeModules:true);guard.RequireInterpreterImage();
+            Require(marker==Waiting);progress.Mark(PreparedDirectorStartupProgress.Checkpoint.WaitingReceived);
+            guard.Check(observeModules:true);guard.RequireInterpreterImage();
             outputTask=stdout.ReadAsync(process.StandardOutput,pipeStop.Token);
-            stage="permit";
+            stage="permit";progress.Mark(PreparedDirectorStartupProgress.Checkpoint.PermitChecksStarted);
             guard.Check(observeModules:true);gpu.RequireOwnedBy(journal);
             pins.RequirePrivateModelPins(stopped.Token);snapshot.Recheck(stopped.Token);
             guard.Check(observeModules:true);guard.Advance(PreparedDirectorRuntimePhase.Startup);
+            progress.Mark(PreparedDirectorStartupProgress.Checkpoint.PermitChecksCompleted);
             await process.StandardInput.BaseStream.WriteAsync("G"u8.ToArray(),stopped.Token).ConfigureAwait(false);
             await process.StandardInput.BaseStream.FlushAsync(stopped.Token).ConfigureAwait(false);
+            progress.Mark(PreparedDirectorStartupProgress.Checkpoint.GFlushed);
             stage="listener";
             while(!guard.HasListener())
             {
                 CheckPipes(outputTask,errorTask);stopped.Token.ThrowIfCancellationRequested();
                 await Task.Delay(100,stopped.Token).ConfigureAwait(false);
             }
+            progress.Mark(PreparedDirectorStartupProgress.Checkpoint.ListenerObserved);
             guard.Advance(PreparedDirectorRuntimePhase.Ready);
             stage="owned_readiness";
             await using(var client=ComfyProductionClient.CreatePreparedReadiness())
@@ -162,13 +188,13 @@ internal static class PreparedDirectorOwnedRuntime
                     ["no_prompt_sent"]=true,["no_project_media"]=true,["clean_stop_verified"]=false};
                 // Final complete ownership sample precedes intentional parent socket close
                 // and immediate own-process stop; do not mistake our own FIN for a foreign peer.
-                stopped.Cancel();Require(await JoinAsync(monitor).ConfigureAwait(false) && !guard.Failed && !guard.ExitedBeforeStop);
+                RecordStopRequest();stopped.Cancel();Require(await JoinAsync(monitor).ConfigureAwait(false) && !guard.Failed && !guard.ExitedBeforeStop);
             }
         }
         catch(Exception error)when(error is not OutOfMemoryException and not StackOverflowException){failure=error;}
         finally
         {
-            stopped.Cancel();
+            RecordStopRequest();stopped.Cancel();
             // Terminate only the process whose own handle we retained (or its proven strict job).
             // An unverified child, endpoint, identity or accounting observation retains the marker.
             var clean=false;
@@ -180,6 +206,7 @@ internal static class PreparedDirectorOwnedRuntime
                     else if(!process.HasExited)process.Kill(entireProcessTree:false);
                     using var stopTimeout=new CancellationTokenSource(StopBudget);
                     await process.WaitForExitAsync(stopTimeout.Token).ConfigureAwait(false);
+                    progress.Mark(PreparedDirectorStartupProgress.Checkpoint.ChildExitConfirmed);
                     clean=adopted && identityRecorded && process.HasExited
                         && await job.WaitUntilEmptyAsync(StopBudget).ConfigureAwait(false)
                         && job.RequireActiveProcessCount()==0 && job.RequireTotalProcessCount()==1 && job.RequireTerminatedProcessCount()==0;
@@ -192,6 +219,7 @@ internal static class PreparedDirectorOwnedRuntime
             // interpreted as renderer failure or new authority. The marker is retired only if
             // every actual ownership check was trustworthy and strict stop was established.
             var monitorJoined=await JoinAsync(monitor).ConfigureAwait(false);
+            if(monitor is not null && monitorJoined)progress.Mark(PreparedDirectorStartupProgress.Checkpoint.MonitorJoined);
             if(!monitorJoined)guard?.RecordMonitorJoinFailure();
             var outputClean=await JoinAsync(outputTask).ConfigureAwait(false);
             var errorClean=await JoinAsync(errorTask).ConfigureAwait(false);
@@ -200,13 +228,16 @@ internal static class PreparedDirectorOwnedRuntime
             // may not be mistaken for actual pipe teardown or a safe marker retirement.
             if(!outputClean || !errorClean || stdout.Truncated || stderr.Truncated)
                 failure??=new InvalidDataException("PREPARED_DIRECTOR_RUNTIME_PIPE_UNVERIFIED");
-            var pipesJoined=await JoinAsync(outputTask,allowCancellation:true).ConfigureAwait(false)
-                & await JoinAsync(errorTask,allowCancellation:true).ConfigureAwait(false);
+            var outputJoined=await JoinAsync(outputTask,allowCancellation:true).ConfigureAwait(false);
+            var errorJoined=await JoinAsync(errorTask,allowCancellation:true).ConfigureAwait(false);
+            var pipesJoined=outputJoined & errorJoined;
+            if(outputTask is not null && outputJoined)progress.Mark(PreparedDirectorStartupProgress.Checkpoint.StdoutJoined);
+            if(errorTask is not null && errorJoined)progress.Mark(PreparedDirectorStartupProgress.Checkpoint.StderrJoined);
             if(!pipesJoined)
                 pipesJoined=(outputTask is null || outputTask.IsCompleted) && (errorTask is null || errorTask.IsCompleted);
             if(clean && guard is not null && !guard.Failed && monitorJoined && pipesJoined)
             {
-                try{gpu.RequireOwnedBy(journal);intent.CompleteAfterVerifiedStop();}
+                try{gpu.RequireOwnedBy(journal);intent.CompleteAfterVerifiedStop();progress.Mark(PreparedDirectorStartupProgress.Checkpoint.MarkerRetired);}
                 catch(Exception error)when(error is not OutOfMemoryException and not StackOverflowException)
                 {failure??=error;clean=false;}
             }
@@ -217,6 +248,12 @@ internal static class PreparedDirectorOwnedRuntime
                 result=null;
                 failure??=new InvalidDataException("PREPARED_DIRECTOR_RUNTIME_STOP_UNVERIFIED");
             }
+            progress.Mark(PreparedDirectorStartupProgress.Checkpoint.CleanupFinished);
+            security?.SetStartupProgress(null);
+            // Extra numeric evidence is independent of the existing safety receipt/result.
+            // A missing/unwritable report never changes guard, cleanup or readiness decisions.
+            try{_=progress.Freeze(monitor is not null && monitorJoined,deadlineAtStop,callerAtStop);}
+            catch(Exception error)when(error is not OutOfMemoryException and not StackOverflowException){}
             // Private bounded diagnostic only. Never copy raw interpreter output into
             // console, a Core proof, or public CI. The candidate root is exclusively new.
             try
@@ -233,6 +270,7 @@ internal static class PreparedDirectorOwnedRuntime
                 await WritePrivateAsync(Path.Combine(runRoot,"candidate-stderr-private.txt"),stderr.Bytes(),CancellationToken.None).ConfigureAwait(false);
             }
             catch(Exception error)when(error is not OutOfMemoryException and not StackOverflowException){failure??=error;}
+            _=await progress.TryWriteFrozenAsync(runRoot,WritePrivateAsync).ConfigureAwait(false);
         }
         if(failure is not null || result is null)throw new InvalidDataException("PREPARED_DIRECTOR_RUNTIME_CANDIDATE_HELD",failure);
         return result;
@@ -317,7 +355,8 @@ internal static class PreparedDirectorOwnedRuntime
     // Only observations from the retained owned PID. Windows/driver files are measured
     // as candidate identities, not automatically made part of a runtime trust allowlist.
     private sealed class OwnedGuard(Process process,WindowsProcessJob job,PreparedDirectorRuntimeSnapshot snapshot,long creation,
-        ProductionSubmissionJournal journal,ProductionSubmissionJournal.GpuLease gpu,PreparedDirectorReviewedHostSecurityLease? security)
+        ProductionSubmissionJournal journal,ProductionSubmissionJournal.GpuLease gpu,PreparedDirectorReviewedHostSecurityLease? security,
+        PreparedDirectorStartupProgress progress)
     {
         private readonly object _lock=new();
         private readonly HashSet<string> _observed=new(StringComparer.OrdinalIgnoreCase);
@@ -386,6 +425,7 @@ internal static class PreparedDirectorOwnedRuntime
         internal void CheckReady()=>Check(observeModules:false);
         internal void Check(bool observeModules)
         {
+            using var measurement=progress.Measure(PreparedDirectorStartupProgress.MeasureKind.GuardCheck);
             lock(_lock)
             {
                 var stage="gpu_lease";var facts=new JsonObject();
