@@ -143,7 +143,7 @@ public static class P0MediaWorkerHost
                             () => { if (stopSignal.WaitOne(0)) explicitStop = true; return explicitStop; },
                             cancellationToken).ConfigureAwait(false);
                         if (explicitStop) break;
-                        if (preparedSlot is "Held" or "Handled")
+                        if (preparedSlot is "Held" or "Handled" || P0ThreeShotAcceptanceGate.HasPreparedDirectorReservation())
                         {
                             await Task.Delay(PollInterval, cancellationToken).ConfigureAwait(false);
                             continue;

@@ -14,7 +14,7 @@ internal static partial class P0ThreeShotAcceptanceGate
         "PicotooPetV2", "MediaWorker", "v1", "three-shot-acceptance.json");
 
     // ── 首次看到验收配置就写入持久 armed 标记；进程重启不解除门禁。 ──
-    private enum Mode { Unattended, Hold, Allow, AllowLtxBatch, DelegatedWan, ScopedWan }
+    private enum Mode { Unattended, Hold, Allow, AllowLtxBatch, DelegatedWan, ScopedWan, ScopedPreparedDirector, PreparedDirectorHeld }
     private sealed record Entry(string JobId, string PlanDigest);
     private sealed record Snapshot(Mode Mode, string? JobId = null, string? PlanDigest = null,
         Entry[]? Batch = null, ScopedGrant? Scoped = null)
@@ -716,9 +716,18 @@ internal static partial class P0ThreeShotAcceptanceGate
             using var stream = OpenGate(path);
             return stream is null ? new(Mode.Unattended) : Parse(stream);
         }
+        catch (ProductionWorkerException error) when (error.Code == "PREPARED_DIRECTOR_POLICY_ARMED_REQUIRED")
+        {
+            // A recognizable prepared reservation without its durable armed marker is still
+            // excluded from old work; it never arms itself or becomes legacy research HOLD.
+            return new(Mode.PreparedDirectorHeld);
+        }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
-            return new(Mode.Hold);
+            // An unreadable/oversized/reparse or otherwise ambiguous policy cannot be
+            // distinguished from a prepared reservation. Existing parsed legacy modes
+            // retain their semantics; ordinary missing/unattended is unchanged.
+            return new(Mode.PreparedDirectorHeld);
         }
     }
 
@@ -761,11 +770,20 @@ internal static partial class P0ThreeShotAcceptanceGate
             {
                 try
                 {
-                    if (candidate.Length <= 512 && Parse(candidate).Mode == Mode.ScopedWan)
+                    if (candidate.Length > PreparedDirectorScopedPolicy.MaximumBytes)
+                        throw new IOException("P0_ACCEPTANCE_FILE_INVALID");
+                    var scopedMode = Parse(candidate).Mode;
+                    if (scopedMode is Mode.ScopedPreparedDirector or Mode.PreparedDirectorHeld)
+                        throw new ProductionWorkerException("PREPARED_DIRECTOR_POLICY_ARMED_REQUIRED");
+                    if (candidate.Length <= 512 && scopedMode == Mode.ScopedWan)
                         throw new IOException("P0_ACCEPTANCE_MARKER_INVALID");
                 }
                 catch (JsonException)
                 {
+                    // Do not let recognizable truncated prepared metadata create an armed
+                    // marker. Preserve the established generic legacy-corrupt first-read rule.
+                    if (ContainsPreparedModeToken(candidate))
+                        throw new ProductionWorkerException("PREPARED_DIRECTOR_POLICY_ARMED_REQUIRED");
                     // Malformed legacy content still arms HOLD before parsing again.
                     // Deleting the corrupt policy later must never restore unattended.
                 }
@@ -787,6 +805,16 @@ internal static partial class P0ThreeShotAcceptanceGate
         return stream;
     }
 
+    private static bool ContainsPreparedModeToken(Stream stream)
+    {
+        // Only inspect already held, bounded bytes; no unbounded parse or read, and no
+        // path reopen. Valid JSON recognition is authoritative before this conservative guard.
+        if (stream.Length > PreparedDirectorScopedPolicy.MaximumBytes) return true;
+        stream.Position = 0;
+        var bytes = new byte[(int)stream.Length];
+        stream.ReadExactly(bytes);
+        return bytes.AsSpan().IndexOf("scoped_prepared_director"u8) >= 0;
+    }
     private static bool MarkerExists(string markerPath)
     {
         try
@@ -804,6 +832,18 @@ internal static partial class P0ThreeShotAcceptanceGate
     {
         using var document = JsonDocument.Parse(stream);
         var root = document.RootElement;
+        // Never reinterpret a recognizable prepared mode with malformed fields as the legacy
+        // research-permitted HOLD. Only an explicit new-format exact permit can later select it.
+        if (PreparedDirectorScopedPolicy.Recognizes(root))
+        {
+            try
+            {
+                if (stream.Length > PreparedDirectorScopedPolicy.MaximumBytes) return new(Mode.PreparedDirectorHeld);
+                _ = PreparedDirectorScopedPolicy.Parse(root);
+                return new(Mode.ScopedPreparedDirector);
+            }
+            catch (InvalidDataException) { return new(Mode.PreparedDirectorHeld); }
+        }
         if (root.ValueKind != JsonValueKind.Object
             || !root.TryGetProperty("schema_version", out var version)
             || version.ValueKind != JsonValueKind.String

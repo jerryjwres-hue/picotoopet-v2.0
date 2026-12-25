@@ -214,6 +214,20 @@ public static partial class LocalEditorialReviewReader
 
     /// <summary>Read explicit local authoring metadata and optionally compare a separately selected existing cut receipt.
     /// No scans, no inferred project approval, no queue, no media playback, and no writes.</summary>
+    // The new production preflight reuses the existing authored-only parser on the exact
+    // already-pinned plan bytes, not on a second path open or an inferred rendered timeline.
+    internal static LocalEditorialProjectWorklist ParsePinnedPreparedDirectorPlan(byte[] raw,string digest,CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        Require(raw.Length is > 0 and <= MaxReceiptBytes &&
+            Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(raw)) == digest,
+            "LOCAL_EDITORIAL_PROJECT_PLAN_BYTES_MISMATCH");
+        var offset = raw.AsSpan().StartsWith(new byte[] { 0xef, 0xbb, 0xbf }) ? 3 : 0;
+        _=new System.Text.UTF8Encoding(false,true).GetCharCount(raw.AsSpan(offset));
+        using var plan=JsonDocument.Parse(raw.AsMemory(offset),new JsonDocumentOptions { MaxDepth=32 });
+        FinalVideoQaMediaProbe.RejectDuplicates(plan.RootElement);
+        return ParseWorklist(plan.RootElement,digest,ct);
+    }
     public static async Task<LocalEditorialProjectWorklist> ReadProjectWorklistAsync(
         string root, string planFile, string? cutReceipt, CancellationToken ct)
     {

@@ -87,9 +87,9 @@ internal static class PreparedDirectorLocalSelectionSmokeTests
         return new(root,planPath,recipePath,guidePath,manifest,gate,activation,selection,grant,plan,fixture.Original,guide);
     }
 
-    private static async Task<IDisposable> Open(Fixture fixture,byte[]? expected=null,long now=Now,CancellationToken ct=default)
+    private static async Task<IDisposable> Open(Fixture fixture,byte[]? expected=null,Func<long>? clock=null,CancellationToken ct=default)
     {
-        var task=(Task)_open!.Invoke(null,[fixture.GatePath,fixture.ManifestPath,expected??Raw(fixture.Grant),now,ct])!;
+        var task=(Task)_open!.Invoke(null,[fixture.GatePath,fixture.ManifestPath,expected??Raw(fixture.Grant),clock??(()=>Now),ct])!;
         await task.ConfigureAwait(false);
         return (IDisposable)(task.GetType().GetProperty("Result")!.GetValue(task)
             ??throw new InvalidDataException("selection is held"));
@@ -105,12 +105,26 @@ internal static class PreparedDirectorLocalSelectionSmokeTests
         throw new InvalidOperationException("Local scoped selection admitted invalid evidence: "+reason);
     }
     private static async Task Deny(Fixture fixture,string reason,byte[]? expected=null,long now=Now)
-        =>await RejectAsync(async()=>{using var unexpected=await Open(fixture,expected,now).ConfigureAwait(false);},reason).ConfigureAwait(false);
+        =>await RejectAsync(async()=>{using var unexpected=await Open(fixture,expected,()=>now).ConfigureAwait(false);},reason).ConfigureAwait(false);
     private static void RequireWriteDenied(string path,byte[] bytes,string reason)
     {
         try{File.WriteAllBytes(path,bytes);}
         catch(IOException){return;}catch(UnauthorizedAccessException){return;}
         throw new InvalidOperationException("Scoped read lease did not protect "+reason);
+    }
+    private static void RequireRenameDenied(string path,bool directory,string reason)
+    {
+        var other=path+"-rename-test";
+        try{if(directory)Directory.Move(path,other);else File.Move(path,other);}
+        catch(IOException){return;}catch(UnauthorizedAccessException){return;}
+        if(directory)Directory.Move(other,path);else File.Move(other,path);
+        throw new InvalidOperationException("Scoped read lease did not prevent rename: "+reason);
+    }
+    private static void DenyResearch(string path)
+    {
+        try{P0ThreeShotAcceptanceGate.RequireNoScopedWanReservation(path);
+            throw new InvalidOperationException("other research accepted recognizable prepared scope");}
+        catch(ProductionWorkerException){}
     }
     private static void Rewrite(Fixture f)
     {
@@ -147,15 +161,49 @@ internal static class PreparedDirectorLocalSelectionSmokeTests
         try{using var old=P0ThreeShotAcceptanceGate.AcquireSubmissionPermitAtPath(IssuedShot.ToString("D"),Pin("legacy"),f.GatePath);
             throw new InvalidOperationException("old submission accepted protected prepared scope");}
         catch(ProductionWorkerException){}
-        try{P0ThreeShotAcceptanceGate.RequireNoScopedWanReservation(f.GatePath);
-            throw new InvalidOperationException("other research accepted protected prepared scope");}
-        catch(ProductionWorkerException){}
+        DenyResearch(f.GatePath);
+        var expired=Clone(f.Grant);expired["expires_unix_ms"]=1;
+        File.WriteAllBytes(f.GatePath,Raw(expired));File.WriteAllBytes(f.ActivationPath,Raw(expired));DenyResearch(f.GatePath);
+        var malformed=Clone(f.Grant);malformed["runtime_manifest_sha256"]="invalid";
+        File.WriteAllBytes(f.GatePath,Raw(malformed));File.WriteAllBytes(f.ActivationPath,Raw(malformed));DenyResearch(f.GatePath);
+        File.WriteAllBytes(f.GatePath,raw);File.WriteAllBytes(f.ActivationPath,[0]);DenyResearch(f.GatePath);
+        File.WriteAllBytes(f.ActivationPath,raw);
+        // Valid recognizable JSON with excessive trailing whitespace must never become
+        // permissive legacy HOLD or create a marker, even if policy parse is deliberately capped.
+        var oversized=raw.Concat(System.Text.Encoding.UTF8.GetBytes(new string(' ',1025))).ToArray();
+        File.WriteAllBytes(f.GatePath,oversized);DenyResearch(f.GatePath);
+        await Deny(f,"oversized policy with existing armed marker").ConfigureAwait(false);
+        File.Delete(f.GatePath+".armed");DenyResearch(f.GatePath);
+        await Deny(f,"oversized policy without armed marker").ConfigureAwait(false);
+        SmokeAssert.True(!File.Exists(f.GatePath+".armed"),"oversized/ambiguous policy never implicitly arms");
+        var partial=System.Text.Encoding.UTF8.GetBytes("{\"mode\":\"scoped_prepared_director\",");
+        File.WriteAllBytes(f.GatePath,partial);DenyResearch(f.GatePath);
+        SmokeAssert.True(!File.Exists(f.GatePath+".armed"),"recognizable truncated prepared policy never implicitly arms");
+        // The entire new schema is reserved even if its mode is omitted or malformed.
+        var badMode=Clone(f.Grant);badMode["mode"]="typo";
+        File.WriteAllBytes(f.GatePath,Raw(badMode));DenyResearch(f.GatePath);
+        SmokeAssert.True(!File.Exists(f.GatePath+".armed"),"new schema with wrong mode never arms");
+        badMode.Remove("mode");File.WriteAllBytes(f.GatePath,Raw(badMode));DenyResearch(f.GatePath);
+        SmokeAssert.True(!File.Exists(f.GatePath+".armed"),"new schema without mode never arms");
+        badMode["mode"]=17;File.WriteAllBytes(f.GatePath,Raw(badMode));DenyResearch(f.GatePath);
+        SmokeAssert.True(!File.Exists(f.GatePath+".armed"),"new schema with nonstring mode never arms");
+        File.WriteAllBytes(f.GatePath,raw);
+        var otherMarker=Path.Combine(Path.GetDirectoryName(f.GatePath)!,"synthetic-link-target.armed");
+        File.WriteAllBytes(otherMarker,[1]);File.CreateSymbolicLink(f.GatePath+".armed",otherMarker);
+        try{DenyResearch(f.GatePath);await Deny(f,"armed marker is a reparse point").ConfigureAwait(false);}
+        finally{File.Delete(f.GatePath+".armed");}
+        File.WriteAllBytes(f.GatePath+".armed",[1]);
+        using(var busy=new FileStream(f.GatePath,FileMode.Open,FileAccess.Read,FileShare.None))DenyResearch(f.GatePath);
+        File.WriteAllBytes(f.GatePath,hold);
+        P0ThreeShotAcceptanceGate.RequireNoScopedWanReservation(f.GatePath); // unchanged explicit legacy HOLD semantics.
+        File.WriteAllBytes(f.GatePath,raw);
     }
 
     private static async Task CheckPinnedSelectionAsync(Fixture f)
     {
         var selected=PreparedDirectorProjectRevision.Parse(Raw(Revision(f)));var shot=selected.Shots[0];
-        using(var lease=await Open(f).ConfigureAwait(false))
+        var now=Now;
+        using(var lease=await Open(f,clock:()=>now).ConfigureAwait(false))
         {
             var revision=(PreparedDirectorProjectRevision)_revision!.GetValue(lease)!;
             SmokeAssert.Equal(selected.CanonicalDigest,revision.CanonicalDigest,"actual local plan/recipe metadata pinned");
@@ -165,6 +213,10 @@ internal static class PreparedDirectorLocalSelectionSmokeTests
             SmokeAssert.Equal(direct.GraphDigest,bound.GraphDigest,"actual one-shot bytes into existing stock graph binder");
             await Recheck(lease).ConfigureAwait(false);
             RequireWriteDenied(f.GatePath,Raw(f.Grant),"existing policy");
+            RequireWriteDenied(f.GatePath+".armed",[1],"existing armed marker");
+            RequireRenameDenied(f.GatePath+".armed",false,"armed marker");
+            RequireRenameDenied(f.Root,true,"selected project root");
+            RequireRenameDenied(Path.GetDirectoryName(f.ManifestPath)!,true,"private manifest parent");
             RequireWriteDenied(f.ActivationPath,Raw(f.Grant),"activation receipt");
             RequireWriteDenied(f.ManifestPath,Raw(f.Manifest),"selection manifest");
             RequireWriteDenied(f.PlanPath,f.Plan,"authored plan");RequireWriteDenied(f.RecipePath,f.Recipe,"original recipe");
@@ -172,6 +224,8 @@ internal static class PreparedDirectorLocalSelectionSmokeTests
             await RejectAsync(()=>Bind(lease,"foreign-shot",IssuedShot),"unselected shot").ConfigureAwait(false);
             await RejectAsync(()=>Bind(lease,shot.ShotId,Guid.Empty),"nil issued ID").ConfigureAwait(false);
             await Recheck(lease).ConfigureAwait(false);
+            now=Expires;await RejectAsync(()=>Recheck(lease),"held gate expires under actual changing test clock").ConfigureAwait(false);
+            await RejectAsync(()=>Bind(lease,shot.ShotId,IssuedShot),"expired held selection cannot bind fresh graph").ConfigureAwait(false);
         }
         // On normal disposal all original read-only pins release; no mutation by provider.
         SmokeAssert.True(File.ReadAllBytes(f.PlanPath).AsSpan().SequenceEqual(f.Plan)
@@ -197,6 +251,16 @@ internal static class PreparedDirectorLocalSelectionSmokeTests
         var original=JsonNode.Parse(f.Recipe)!.AsObject();original["guide"]=outside;var other=Raw(original);
         File.WriteAllBytes(f.RecipePath,other);RecipePin(f)["recipe_sha256"]=Hash(other);RecipePin(f)["recipe_bytes"]=other.Length;Rewrite(f);
         await Deny(f,"original recipe references exact bytes outside selected root").ConfigureAwait(false);
+        f=Create(root,"reparse-role");var linked=Path.Combine(f.Root,"linked.png");
+        File.CreateSymbolicLink(linked,outside);
+        try
+        {
+            var reparseRecipe=JsonNode.Parse(f.Recipe)!.AsObject();reparseRecipe["guide"]=linked;var linkRecipe=Raw(reparseRecipe);
+            File.WriteAllBytes(f.RecipePath,linkRecipe);RecipePin(f)["recipe_sha256"]=Hash(linkRecipe);RecipePin(f)["recipe_bytes"]=linkRecipe.Length;
+            RecipeLocal(f)["materials"]![0]!["project_relative_file"]="linked.png";Rewrite(f);
+            await Deny(f,"actual reparse leaf targets same pinned digest outside selected root").ConfigureAwait(false);
+        }
+        finally{File.Delete(linked);}
         f=Create(root,"authored-range");var plan=JsonNode.Parse(f.Plan)!.AsObject();
         plan["total_frames"]=46;plan["cuts"]![0]!["timeline_out"]=46;plan["cuts"]![0]!["frames"]=46;
         var different=Raw(plan);File.WriteAllBytes(f.PlanPath,different);
@@ -208,6 +272,10 @@ internal static class PreparedDirectorLocalSelectionSmokeTests
         Revision(f)["plan_sha256"]=Hash(longPlan);Revision(f)["plan_bytes"]=longPlan.Length;Revision(f)["planned_frames"]=50;
         Revision(f)["shots"]![0]!["end_frame"]=50;Rewrite(f);
         await Deny(f,"planned span exceeds measured fixed candidate frame budget").ConfigureAwait(false);
+        f=Create(root,"expires-during-open");var reads=0;
+        await RejectAsync(async()=>{using var unexpected=await Open(f,clock:()=>++reads==1?Now:Expires).ConfigureAwait(false);},
+            "actual clock expires before the slow selection open returns").ConfigureAwait(false);
+        SmokeAssert.True(reads>=2,"open rechecks current time after held file measurement");
         f=Create(root,"cancellation");using var cancel=new CancellationTokenSource();cancel.Cancel();
         try{using var unexpected=await Open(f,ct:cancel.Token).ConfigureAwait(false);throw new InvalidOperationException("cancelled selected file open");}
         catch(OperationCanceledException){}

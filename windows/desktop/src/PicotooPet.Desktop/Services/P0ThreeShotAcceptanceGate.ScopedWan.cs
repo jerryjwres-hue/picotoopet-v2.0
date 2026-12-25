@@ -35,8 +35,11 @@ internal static partial class P0ThreeShotAcceptanceGate
     // execute in legacy HOLD. It must not use a scoped Wan production window.
     internal static void RequireNoScopedWanReservation(string? path = null)
     {
-        if (ReadAt(path ?? DefaultPath).Mode == Mode.ScopedWan)
+        var mode = ReadAt(path ?? DefaultPath).Mode;
+        if (mode == Mode.ScopedWan)
             throw new ProductionWorkerException("SCOPED_WAN_OTHER_MEDIA_HELD");
+        if (mode is Mode.ScopedPreparedDirector or Mode.PreparedDirectorHeld)
+            throw new ProductionWorkerException("PREPARED_DIRECTOR_OTHER_MEDIA_HELD");
     }
 
     // Recheck after slow file/network work, not just when the gate handle was taken.
