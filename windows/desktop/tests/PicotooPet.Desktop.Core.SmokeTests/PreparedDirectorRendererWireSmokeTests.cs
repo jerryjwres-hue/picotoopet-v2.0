@@ -72,14 +72,14 @@ internal static class PreparedDirectorRendererWireSmokeTests
         catch(InvalidDataException){return;}
         throw new InvalidOperationException("Prepared renderer accepted invalid evidence: "+test);
     }
-    private static JsonObject ResponseJson()=>new(){["prompt_id"]=RunId,["number"]=0,["node_errors"]=new JsonObject()};
+    internal static JsonObject ResponseJson()=>new(){["prompt_id"]=RunId,["number"]=0,["node_errors"]=new JsonObject()};
     // Installed server serializes queue/history prompt tuples as first five entries, sensitive sixth removed.
     private static JsonArray Tuple(JsonObject graph,string prompt=RunId,string client=RunId)
         =>new(JsonValue.Create(0),JsonValue.Create(prompt),graph.DeepClone(),
             new JsonObject{["client_id"]=client,["create_time"]=1798156845000L},new JsonArray(JsonValue.Create("42")));
-    private static JsonObject Queue(JsonArray? running=null,JsonArray? pending=null)
+    internal static JsonObject Queue(JsonArray? running=null,JsonArray? pending=null)
         =>new(){["queue_running"]=running??new JsonArray(),["queue_pending"]=pending??new JsonArray()};
-    private static JsonObject Active(JsonObject graph)=>Queue(new JsonArray(Tuple(graph)));
+    internal static JsonObject Active(JsonObject graph)=>Queue(new JsonArray(Tuple(graph)));
     private static JsonArray Event(string name,string prompt=RunId)=>new(JsonValue.Create(name),
         new JsonObject{["prompt_id"]=prompt,["timestamp"]=name=="execution_success"?1798156847000L:1798156846000L});
     private static JsonArray Cached()=>new(JsonValue.Create("execution_cached"),
@@ -94,7 +94,7 @@ internal static class PreparedDirectorRendererWireSmokeTests
     private static JsonObject Output()=>new(){["42"]=new JsonObject{
         ["images"]=new JsonArray(new JsonObject{["filename"]=Filename,["subfolder"]="candidate",["type"]="output"}),
         ["animated"]=new JsonArray(JsonValue.Create(true))}};
-    private static JsonObject History(JsonObject graph,bool success,JsonArray? events=null,JsonObject? outputs=null)
+    internal static JsonObject History(JsonObject graph,bool success,JsonArray? events=null,JsonObject? outputs=null)
         =>new(){[RunId]=new JsonObject{
             ["prompt"]=Tuple(graph),["outputs"]=outputs??(success?Output():new JsonObject()),["meta"]=new JsonObject(),
             ["status"]=new JsonObject{["status_str"]=success?"success":"error",["completed"]=success,
