@@ -100,7 +100,7 @@ internal static class PreparedDirectorClaimWitnessSmokeTests
 
     private static void RebindMapping(JsonObject claim) => claim["shot_mapping_sha256"] = Hash(Raw(Mapping(claim)));
 
-    private static JsonObject Fixture(byte[] seed, int count = 19)
+    internal static JsonObject Fixture(byte[] seed, int count = 19)
     {
         var availability = PreparedDirectorAvailabilitySmokeTests.Fixture();
         if (count != 19)
