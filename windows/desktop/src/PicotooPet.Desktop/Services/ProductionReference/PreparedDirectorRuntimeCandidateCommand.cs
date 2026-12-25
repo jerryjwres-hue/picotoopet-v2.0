@@ -24,8 +24,12 @@ internal static class PreparedDirectorRuntimeCandidateCommand
         string reviewedPin,string reviewedPinSha,CancellationToken ct)
         =>RunCoreAsync(manifest,expectedSha,snapshotRoot,root,reviewedPin,reviewedPinSha,ct);
 
+    internal static Task<int> RunCleanStopSuccessorAsync(string manifest,string expectedSha,string snapshotRoot,string root,
+        string successorPin,string successorPinSha,CancellationToken ct)
+        =>RunCoreAsync(manifest,expectedSha,snapshotRoot,root,successorPin,successorPinSha,ct,cleanStopSuccessor:true);
+
     private static async Task<int> RunCoreAsync(string manifest,string expectedSha,string? snapshotRoot,string root,
-        string? reviewedPin,string? reviewedPinSha,CancellationToken ct)
+        string? reviewedPin,string? reviewedPinSha,CancellationToken ct,bool cleanStopSuccessor=false)
     {
         using var overall=CancellationTokenSource.CreateLinkedTokenSource(ct);overall.CancelAfter(TimeSpan.FromMinutes(20));
         ct=overall.Token;string stage="process_image";
@@ -38,8 +42,11 @@ internal static class PreparedDirectorRuntimeCandidateCommand
             using var hold=P0ThreeShotAcceptanceGate.RequireRecoveryHoldAtPath(P0ThreeShotAcceptanceGate.DefaultPath);
             var journal=new ProductionSubmissionJournal(ProductionSubmissionJournal.DefaultRoot);
             using var gpu=journal.AcquireGpu();
-            using var security=reviewedPin is null?null:await PreparedDirectorReviewedHostSecurityLease.OpenReviewedAsync(
-                reviewedPin,reviewedPinSha!,expectedSha,executable.Sha256,snapshotRoot!,root,ct).ConfigureAwait(false);
+            using var security=cleanStopSuccessor
+                ? await PreparedDirectorReviewedHostSecurityLease.OpenSuccessorAsync(reviewedPin!,reviewedPinSha!,expectedSha,executable.Sha256,
+                    snapshotRoot!,root,journal,gpu,ct).ConfigureAwait(false)
+                : reviewedPin is null?null:await PreparedDirectorReviewedHostSecurityLease.OpenReviewedAsync(
+                    reviewedPin,reviewedPinSha!,expectedSha,executable.Sha256,snapshotRoot!,root,ct).ConfigureAwait(false);
             using var pins=await PreparedDirectorRuntimeCandidatePins.OpenAsync(manifest,expectedSha,ct).ConfigureAwait(false);
             stage="private_snapshot";
             root=PreparedDirectorRuntimeCandidatePaths.Local(root);
@@ -112,7 +119,7 @@ internal static class PreparedDirectorOwnedRuntime
             security?.SetStartupProgress(progress);
             gpu.RequireOwnedBy(journal);PreparedDirectorRuntimeNetworkOwnership.RequirePortsIdle();security?.RequireFreshRunRoot(ct);
             intent.MarkStartIssued();stage="start_issued";progress.Mark(PreparedDirectorStartupProgress.Checkpoint.StartIssued);
-            security?.RequireCurrent(ct);
+            security?.RequireCurrent(ct);security?.RequireSuccessorPreStartCurrent(ct);
             if(!process.Start())throw new InvalidDataException("PREPARED_DIRECTOR_RUNTIME_START_FAILED");
             started=true;progress.Mark(PreparedDirectorStartupProgress.Checkpoint.ChildStarted);
             _=process.SafeHandle;var creation=process.StartTime.ToUniversalTime().ToFileTimeUtc();

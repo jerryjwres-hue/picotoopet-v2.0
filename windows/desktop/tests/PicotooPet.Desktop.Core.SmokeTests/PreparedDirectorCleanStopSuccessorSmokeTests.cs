@@ -33,7 +33,7 @@ internal static class PreparedDirectorCleanStopSuccessorSmokeTests
     private static readonly string[] PositiveOuterFlags=["reviewed_pin_and_proof_unchanged","prior_archive_unchanged","snapshot_reuse_requested",
         "verified_child_marker","parent_exited","child_exited","protected_unchanged","official_payload_unchanged","fixed_ports_idle",
         "runtime_uncertainty_marker_absent","no_normal_product_after","authorized_scope_no_install_core_key_project_media_or_post","sampling_not_sandbox"];
-    private static MethodInfo? _open,_oldOpen,_classify,_fresh,_observe,_measure;
+    private static MethodInfo? _open,_oldOpen,_classify,_fresh,_observe,_measure,_current,_finalPreStart;
     private static string Pin(string purpose)=>ProductionSubmissionJournal.Hash("invented-clean-stop-successor-"+purpose);
     private static string Hash(byte[] bytes)=>Convert.ToHexStringLower(SHA256.HashData(bytes));
     private static byte[] Raw(JsonNode value)=>CanonicalJson.Serialize(value);
@@ -60,10 +60,12 @@ internal static class PreparedDirectorCleanStopSuccessorSmokeTests
         _open=lease?.GetMethod("OpenSuccessorCoreAsync",BindingFlags.NonPublic|BindingFlags.Static);
         _oldOpen=lease?.GetMethod("OpenCoreAsync",BindingFlags.NonPublic|BindingFlags.Static);
         _fresh=lease?.GetMethod("RequireFreshRunRoot",BindingFlags.NonPublic|BindingFlags.Instance);
+        _current=lease?.GetMethod("RequireCurrent",BindingFlags.NonPublic|BindingFlags.Instance);
+        _finalPreStart=lease?.GetMethod("RequireSuccessorPreStartCurrent",BindingFlags.NonPublic|BindingFlags.Instance);
         _observe=lease?.GetMethod("RequireObservedModule",BindingFlags.NonPublic|BindingFlags.Instance);
         _measure=lease?.GetMethod("MeasureObservedModule",BindingFlags.NonPublic|BindingFlags.Instance);
         _classify=desktop.GetType("PicotooPet.Desktop.Program")?.GetMethod("ClassifyLaunch",BindingFlags.NonPublic|BindingFlags.Static);
-        SmokeAssert.True(_open is not null&&_oldOpen is not null&&_fresh is not null&&_observe is not null&&_measure is not null&&_classify is not null,
+        SmokeAssert.True(_open is not null&&_oldOpen is not null&&_fresh is not null&&_observe is not null&&_measure is not null&&_classify is not null&&_current is not null&&_finalPreStart is not null,
             "PREPARED_DIRECTOR_CLEAN_STOP_SUCCESSOR_RED: distinct clean-stop successor lease absent");
         PreparedDirectorRuntimeRecoverySmokeTests.RunReuseRecovery(forCleanStopSuccessor:true);
     }
@@ -135,7 +137,7 @@ internal static class PreparedDirectorCleanStopSuccessorSmokeTests
         File.WriteAllBytes(Path.Combine(proofRoot,"recovery-receipt.json"),recoveryRaw);
         File.WriteAllBytes(Path.Combine(proofRoot,"reconciled-outer-receipt.json"),reconciledOuter);
         File.WriteAllBytes(Path.Combine(proofRoot,"reconciled-diagnostic.json"),reconciledDiagnostic);
-        var trustCalls=0;var activePid=0;var blockedPortPid=0;
+        var trustCalls=0;var activePid=0;var blockedPortPid=0;var driftAtTrustCall=0;
         var processPairs=new HashSet<(int,int)>();var portPairs=new HashSet<(int,int)>();
         var trust=new JsonObject{["verify_status"]=0,["close_status"]=0,["revocation_checks"]=1,["provider_flags"]=0x1080,
             ["ui_choice"]=2,["selected_leaf_der_sha256"]=Pin("leaf"),["publisher"]=Publisher,["selected_leaf_from_wvt"]=true};
@@ -145,7 +147,7 @@ internal static class PreparedDirectorCleanStopSuccessorSmokeTests
         Func<string,SafeFileHandle,JsonObject> verify=(path,handle)=>{
             SmokeAssert.Equal(module,path,"successor revalidates exact historical module");
             SmokeAssert.True(!handle.IsClosed&&!handle.IsInvalid,"retained ordinary module handle");
-            trustCalls++;return Copy(trust);};
+            trustCalls++;if(trustCalls==driftAtTrustCall)activePid=OldChild;return Copy(trust);};
         Func<string,JsonObject> readRegistry=clsid=>{
             SmokeAssert.Equal(Clsid,clsid,"same exact reviewed registration");return Copy(registry);};
         Func<SafeFileHandle,string> heldName=handle=>{
@@ -156,15 +158,17 @@ internal static class PreparedDirectorCleanStopSuccessorSmokeTests
             portPairs.Add((p,c));if(p==blockedPortPid||c==blockedPortPid)throw new InvalidDataException("invented active fixed port");};
 
         async Task<FixtureLease> Open(JsonObject pin,JsonObject? old=null,JsonObject? clean=null,JsonObject? cleanParent=null,JsonObject? cleanDiag=null,
-            string? currentBuild=null,string? currentManifest=null,string? currentFresh=null,string? currentSnapshot=null,string? actualSha=null)
+            string? currentBuild=null,string? currentManifest=null,string? currentFresh=null,string? currentSnapshot=null,string? actualSha=null,
+            byte[]? rawPin=null,byte[]? rawOuter=null,string? actualPinPath=null)
         {
-            File.WriteAllBytes(pinPath,Raw(pin));File.WriteAllBytes(v1Path,Raw(old??oldPin));
-            File.WriteAllBytes(outerPath,Raw(clean??outer));File.WriteAllBytes(parentPath,Raw(cleanParent??parent));
+            var path=actualPinPath??pinPath;var pinBytes=rawPin??Raw(pin);
+            File.WriteAllBytes(path,pinBytes);File.WriteAllBytes(v1Path,Raw(old??oldPin));
+            File.WriteAllBytes(outerPath,rawOuter??Raw(clean??outer));File.WriteAllBytes(parentPath,Raw(cleanParent??parent));
             File.WriteAllBytes(diagnosticPath,Raw(cleanDiag??diagnostic));
             var gpu=journal.AcquireGpu();
             try
             {
-                var task=(Task)_open!.Invoke(null,[pinPath,actualSha??Hash(Raw(pin)),currentManifest??manifest,currentBuild??newBuild,
+                var task=(Task)_open!.Invoke(null,[path,actualSha??Hash(pinBytes),currentManifest??manifest,currentBuild??newBuild,
                     currentSnapshot??snapshot,currentFresh??fresh,journalRoot,journal,gpu,verify,readRegistry,heldName,processes,ports,CancellationToken.None])!;
                 await task.ConfigureAwait(false);
                 return new((IDisposable)task.GetType().GetProperty("Result")!.GetValue(task)!,gpu);
@@ -208,6 +212,19 @@ internal static class PreparedDirectorCleanStopSuccessorSmokeTests
         malformed=Copy(valid);malformed["extra"]=true;await BadPin(malformed,"closed successor pin").ConfigureAwait(false);
         malformed=Copy(valid);malformed.Remove("prior_clean_stop_parent_receipt_sha256");await BadPin(malformed,"missing historical binding").ConfigureAwait(false);
         await Deny(async()=>{using var rejected=await Open(valid,actualSha:Pin("wrong-pin")).ConfigureAwait(false);},"externally expected raw successor pin SHA").ConfigureAwait(false);
+        static byte[] Duplicate(JsonObject value,string field,string rawValue)
+        {
+            var text=System.Text.Encoding.UTF8.GetString(Raw(value));
+            var token="\u0022"+field+"\u0022:"+rawValue;
+            var copy=text.Replace(token,token+","+token,StringComparison.Ordinal);
+            SmokeAssert.True(copy!=text,"actual duplicate fixture");
+            return System.Text.Encoding.UTF8.GetBytes(copy);
+        }
+        var duplicatePin=Duplicate(valid,"candidate_only","true");
+        await Deny(async()=>{using var rejected=await Open(valid,rawPin:duplicatePin).ConfigureAwait(false);},"raw duplicate successor pin").ConfigureAwait(false);
+        var duplicateOuter=Duplicate(outer,"state","\u0022HELD\u0022");var duplicateOuterPin=Copy(valid);
+        duplicateOuterPin["prior_clean_stop_outer_receipt_sha256"]=Hash(duplicateOuter);
+        await Deny(async()=>{using var rejected=await Open(duplicateOuterPin,rawOuter:duplicateOuter).ConfigureAwait(false);},"raw duplicate clean-stop outer").ConfigureAwait(false);
         var archiveMutation=archive.ToArray();archiveMutation[0]^=1;
         File.WriteAllBytes(archivePath,archiveMutation);
         try{await BadPin(valid,"actual original archive tamper").ConfigureAwait(false);}
@@ -277,6 +294,34 @@ internal static class PreparedDirectorCleanStopSuccessorSmokeTests
         File.WriteAllBytes(module,"invented changed provider"u8.ToArray());
         try{await BadPin(valid,"actual current module byte identity changed").ConfigureAwait(false);}
         finally{File.WriteAllBytes(module,ModuleBytes);}
+        var alternateDirectory=Path.Combine(root,"alternate-provider");Directory.CreateDirectory(alternateDirectory);
+        var alternate=Path.Combine(alternateDirectory,Path.GetFileName(module));File.WriteAllBytes(alternate,ModuleBytes);
+        var alternateOld=Copy(oldPin);alternateOld["module"]!["canonical_path"]=alternate;
+        var alternateOuter=Copy(outer);alternateOuter["reviewed_host_security_pin_sha256"]=Hash(Raw(alternateOld));
+        var priorTrustCalls=trustCalls;
+        await Deny(async()=>{
+            using var rejected=await Open(NewPin(alternateOld,alternateOuter,parent,diagnostic),old:alternateOld,clean:alternateOuter).ConfigureAwait(false);
+        },"self-consistent rehashed old+new module still contradicts exact archived observed path").ConfigureAwait(false);
+        SmokeAssert.Equal(priorTrustCalls,trustCalls,"alternate historical observed path refused before current trust");
+        var enclosingJournal=Copy(valid);enclosingJournal["fresh_run_root"]=Path.Combine(journalRoot,"new-run");
+        await Deny(async()=>{using var rejected=await Open(enclosingJournal,currentFresh:Text(enclosingJournal,"fresh_run_root")).ConfigureAwait(false);},
+            "fresh run cannot occupy journal namespace").ConfigureAwait(false);
+        var journalProof=Path.Combine(journalRoot,"proof");Directory.CreateDirectory(journalProof);
+        foreach(var leaf in Directory.EnumerateFiles(proofRoot))
+            File.Copy(leaf,Path.Combine(journalProof,Path.GetFileName(leaf)));
+        // All exact evidence copied into a forbidden namespace still cannot grant scope.
+        File.WriteAllBytes(Path.Combine(journalProof,"prior-reviewed-host-security-pin.json"),Raw(oldPin));
+        File.WriteAllBytes(Path.Combine(journalProof,"clean-stop-outer-receipt.json"),Raw(outer));
+        File.WriteAllBytes(Path.Combine(journalProof,"clean-stop-parent-receipt.json"),Raw(parent));
+        File.WriteAllBytes(Path.Combine(journalProof,"clean-stop-diagnostic.json"),Raw(diagnostic));
+        await Deny(async()=>{using var rejected=await Open(valid,actualPinPath:Path.Combine(journalProof,Path.GetFileName(pinPath))).ConfigureAwait(false);},
+            "proof namespace cannot be within journal even with exact held bytes").ConfigureAwait(false);
+        var journalHistorical=Path.Combine(journalRoot,"old-run");Directory.CreateDirectory(journalHistorical);
+        var oldInJournal=Copy(oldPin);oldInJournal["fresh_run_root"]=journalHistorical;
+        var outerInJournal=Copy(outer);outerInJournal["reviewed_host_security_pin_sha256"]=Hash(Raw(oldInJournal));
+        var pinInJournal=NewPin(oldInJournal,outerInJournal,parent,diagnostic);pinInJournal["prior_run_root"]=journalHistorical;
+        await Deny(async()=>{using var rejected=await Open(pinInJournal,old:oldInJournal,clean:outerInJournal).ConfigureAwait(false);},
+            "historical run cannot alias shared journal").ConfigureAwait(false);
         activePid=OldParent;
         await Deny(async()=>{using var rejected=await Open(valid).ConfigureAwait(false);},"prior clean-stop process still present").ConfigureAwait(false);activePid=0;
         blockedPortPid=OldChild;
@@ -311,7 +356,51 @@ internal static class PreparedDirectorCleanStopSuccessorSmokeTests
         try{await BadPin(valid,"fresh root must be absent").ConfigureAwait(false);}
         finally{Directory.Delete(fresh);}
 
-        var beforeCalls=trustCalls;
+        // Drift is introduced by the FINAL successful held-file trust check,
+        // after the earlier absence observation. Do not issue a start on old facts.
+        using(var lease=await Open(valid).ConfigureAwait(false))
+        {
+            Directory.CreateDirectory(fresh);driftAtTrustCall=trustCalls+2;
+            try
+            {
+                await Deny(()=>{_fresh!.Invoke(lease.Inner,[CancellationToken.None]);return Task.CompletedTask;},
+                    "final trust in fresh-root check observes newly active prior identity").ConfigureAwait(false);
+                SmokeAssert.Equal(OldChild,activePid,"late fake trust actually changed identity");
+            }
+            finally{activePid=0;driftAtTrustCall=0;}
+        }
+        Directory.Delete(fresh);
+        using(var lease=await Open(valid).ConfigureAwait(false))
+        {
+            Directory.CreateDirectory(fresh);_fresh!.Invoke(lease.Inner,[CancellationToken.None]);
+            driftAtTrustCall=trustCalls+1;
+            try
+            {
+                _current!.Invoke(lease.Inner,[CancellationToken.None]);
+                SmokeAssert.Equal(OldChild,activePid,"final before-start trust actually changed identity");
+                await Deny(()=>{_finalPreStart!.Invoke(lease.Inner,[CancellationToken.None]);return Task.CompletedTask;},
+                    "fresh current prior absence immediately after last trust before own start").ConfigureAwait(false);
+            }
+            finally{activePid=0;driftAtTrustCall=0;}
+        }
+        Directory.Delete(fresh);
+
+        using(var lease=await Open(valid).ConfigureAwait(false))
+        {
+            Directory.CreateDirectory(fresh);_fresh!.Invoke(lease.Inner,[CancellationToken.None]);
+            File.WriteAllText(fluxPath,"late invented flux uncertainty");
+            try
+            {
+                _current!.Invoke(lease.Inner,[CancellationToken.None]);
+                await Deny(()=>{_finalPreStart!.Invoke(lease.Inner,[CancellationToken.None]);return Task.CompletedTask;},
+                    "late actual flux marker after acquired shared lease blocks start").ConfigureAwait(false);
+                SmokeAssert.Equal("late invented flux uncertainty",File.ReadAllText(fluxPath),"no late flux marker cleanup or rewrite");
+            }
+            finally{File.Delete(fluxPath);}
+        }
+        Directory.Delete(fresh);
+
+        processPairs.Clear();portPairs.Clear();var beforeCalls=trustCalls;
         using(var lease=await Open(valid).ConfigureAwait(false))
         {
             SmokeAssert.True(trustCalls>beforeCalls,"actual new lease repeats current trust");

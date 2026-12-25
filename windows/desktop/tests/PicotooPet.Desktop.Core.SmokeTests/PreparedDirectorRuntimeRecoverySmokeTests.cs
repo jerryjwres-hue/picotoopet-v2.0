@@ -175,7 +175,8 @@ internal static class PreparedDirectorRuntimeRecoverySmokeTests
         Directory.CreateDirectory(root);
         try
         {
-            var journal=new ProductionSubmissionJournal(root);var markerPath=Path.Combine(root,MarkerName);
+            var journalRoot=forCleanStopSuccessor?Path.Combine(root,"journal"):root;
+            var journal=new ProductionSubmissionJournal(journalRoot);var markerPath=Path.Combine(journalRoot,MarkerName);
             var priorModule=@"C:\synthetic\exact-host-module.dll";
             if(forCleanStopSuccessor)
                 priorModule=PreparedDirectorCleanStopSuccessorSmokeTests.CreateSyntheticModule(desktop,root);
@@ -186,7 +187,7 @@ internal static class PreparedDirectorRuntimeRecoverySmokeTests
             var marker=File.ReadAllBytes(markerPath);var priorProof=MakeProof(Hash(marker));
             var old=Parse(priorProof);
             _reconcile!.Invoke(journal,[old,(Action)Current]);
-            var archivePath=Path.Combine(root,ArchiveName);var intentPath=Path.Combine(root,ReceiptName);
+            var archivePath=Path.Combine(journalRoot,ArchiveName);var intentPath=Path.Combine(journalRoot,ReceiptName);
             var oldArchive=File.ReadAllBytes(archivePath);var oldIntent=File.ReadAllBytes(intentPath);
             SmokeAssert.True(marker.AsSpan().SequenceEqual(oldArchive),"prior actual archived byte identity");
             var priorRecovery=new JsonObject{
@@ -273,7 +274,7 @@ internal static class PreparedDirectorRuntimeRecoverySmokeTests
             Deny(()=>Read(wrong,previous:rawPrevious,intent:rawIntent),"self-consistent forged previous clean-stop claim");
             SmokeAssert.True(File.ReadAllBytes(markerPath).AsSpan().SequenceEqual(newMarker),"pure negative reuse checks do not alter marker");
             var verified=Read(valid);_reconcile!.Invoke(journal,[verified,(Action)Current]);
-            var newArchive=Path.Combine(root,"prepared-director-runtime-reconciled-"+reuseRun+".marker.json");
+            var newArchive=Path.Combine(journalRoot,"prepared-director-runtime-reconciled-"+reuseRun+".marker.json");
             SmokeAssert.True(!File.Exists(markerPath)&&File.ReadAllBytes(newArchive).AsSpan().SequenceEqual(newMarker),"exact new candidate marker archive only");
             SmokeAssert.True(File.ReadAllBytes(archivePath).AsSpan().SequenceEqual(oldArchive)&&File.ReadAllBytes(intentPath).AsSpan().SequenceEqual(oldIntent),
                 "prior actual archive and durable intent unchanged");
@@ -283,7 +284,7 @@ internal static class PreparedDirectorRuntimeRecoverySmokeTests
             var recoveryArchive=proof!.GetMethod("RequireArchivedRecovery",BindingFlags.NonPublic|BindingFlags.Static)!;
             var observedPath=proof.GetMethod("RequireReconciledReuseOuter",BindingFlags.NonPublic|BindingFlags.Static)!;
             var secondArchive=File.ReadAllBytes(newArchive);
-            var secondIntent=File.ReadAllBytes(Path.Combine(root,"prepared-director-runtime-reconciled-"+reuseRun+".receipt.json"));
+            var secondIntent=File.ReadAllBytes(Path.Combine(journalRoot,"prepared-director-runtime-reconciled-"+reuseRun+".receipt.json"));
             var secondRecovery=priorRecovery.DeepClone().AsObject();
             secondRecovery["source"]=new string('c',40);secondRecovery["github_run_id"]="1234569";secondRecovery["build_sha256"]=Pin("later-build");
             secondRecovery["prior_run_id"]=reuseRun;secondRecovery["prior_marker_sha256"]=Hash(secondArchive);
@@ -309,8 +310,8 @@ internal static class PreparedDirectorRuntimeRecoverySmokeTests
             Deny(()=>observedPath.Invoke(null,[Raw(valid.Outer),Raw(valid.Diagnostic),disagreement]),
                 "self-consistent archive intent and recovery cannot disagree with prior outer diagnostic digest");
             if(forCleanStopSuccessor)
-                PreparedDirectorCleanStopSuccessorSmokeTests.CheckAsync(root,journal,priorModule,secondRecovery,secondArchive,secondIntent,
-                    Raw(valid.Outer),Raw(valid.Diagnostic),newArchive,Path.Combine(root,"prepared-director-runtime-reconciled-"+reuseRun+".receipt.json"))
+                PreparedDirectorCleanStopSuccessorSmokeTests.CheckAsync(journalRoot,journal,priorModule,secondRecovery,secondArchive,secondIntent,
+                    Raw(valid.Outer),Raw(valid.Diagnostic),newArchive,Path.Combine(journalRoot,"prepared-director-runtime-reconciled-"+reuseRun+".receipt.json"))
                     .GetAwaiter().GetResult();
         }
         finally

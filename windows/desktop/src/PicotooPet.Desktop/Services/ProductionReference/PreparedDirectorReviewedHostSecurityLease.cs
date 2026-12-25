@@ -41,6 +41,7 @@ internal sealed class PreparedDirectorReviewedHostSecurityLease:IDisposable
     private ulong _observedBase;
     private bool _failed,_disposed;
     private PreparedDirectorStartupProgress? _startupProgress;
+    private Action<CancellationToken>? _successorPreStart;
     internal string PinSha256{get;}
     internal string ModulePath=>_modulePath;
 
@@ -93,6 +94,52 @@ internal sealed class PreparedDirectorReviewedHostSecurityLease:IDisposable
         catch{scope.Dispose();throw;}
     }
 
+    // Distinct, explicit newer-build clean-stop context. No v1 receipt relaxation
+    // or marker recovery. The one actual production path supplies the same shared
+    // journal/GPU lease plus hard-wired process, endpoint and host observations.
+    internal static Task<PreparedDirectorReviewedHostSecurityLease> OpenSuccessorAsync(string pinPath,string pinSha,
+        string manifestSha,string buildSha,string snapshotRoot,string freshRoot,ProductionSubmissionJournal journal,
+        ProductionSubmissionJournal.GpuLease gpu,CancellationToken ct)
+        =>OpenSuccessorCoreAsync(pinPath,pinSha,manifestSha,buildSha,snapshotRoot,freshRoot,ProductionSubmissionJournal.DefaultRoot,
+            journal,gpu,VerifyAuthenticodePinned,ReadRegistration,ReadHeldNtName,WindowsProcessJob.RequireCandidateRecoveryProcessesAbsent,
+            PreparedDirectorRuntimeNetworkOwnership.RequireCandidateRecoveryPortsIdle,ct);
+
+    private static async Task<PreparedDirectorReviewedHostSecurityLease> OpenSuccessorCoreAsync(string pinPath,string pinSha,
+        string manifestSha,string buildSha,string snapshotRoot,string freshRoot,string journalRoot,ProductionSubmissionJournal journal,
+        ProductionSubmissionJournal.GpuLease gpu,Func<string,SafeFileHandle,JsonObject> verify,Func<string,JsonObject> registry,
+        Func<SafeFileHandle,string> heldName,Action<int,int> requireProcessesAbsent,Action<int,int> requirePortsIdle,CancellationToken ct)
+    {
+        gpu.RequireOwnedBy(journal);ct.ThrowIfCancellationRequested();Require(journal.Pending(pruneSettled:false).Count==0);
+        var scope=new RuntimeFileScope();
+        try
+        {
+            var proof=await PreparedDirectorRuntimeCleanStopSuccessorProof.ReadAsync(scope,pinPath,pinSha,manifestSha,buildSha,
+                snapshotRoot,freshRoot,journalRoot,ct).ConfigureAwait(false);
+            void Current(CancellationToken token)
+            {
+                token.ThrowIfCancellationRequested();gpu.RequireOwnedBy(journal);scope.Recheck(token);
+                Require(journal.Pending(pruneSettled:false).Count==0);
+                Require(!PreparedDirectorRuntimeCandidatePins.PathExists(Path.Combine(proof.JournalRoot,"flux-draft-in-progress.json")));
+                requireProcessesAbsent(proof.ArchivedParentPid,proof.ArchivedChildPid);
+                requireProcessesAbsent(proof.RecoveryPid,proof.ArchivedChildPid);
+                requireProcessesAbsent(proof.CleanParentPid,proof.CleanChildPid);
+                requirePortsIdle(proof.ArchivedParentPid,proof.ArchivedChildPid);
+                requirePortsIdle(proof.RecoveryPid,proof.ArchivedChildPid);
+                requirePortsIdle(proof.CleanParentPid,proof.CleanChildPid);
+                scope.Recheck(token);token.ThrowIfCancellationRequested();
+            }
+            Current(ct);
+            var lease=await OpenModuleLeaseAsync(scope,proof.FutureParent,proof.FreshRoot,pinSha,proof.Module,
+                verify,registry,heldName,ct).ConfigureAwait(false);
+            try
+            {
+                Current(ct);lease._successorPreStart=Current;return lease;
+            }
+            catch{lease.Dispose();throw;}
+        }
+        catch{scope.Dispose();throw;}
+    }
+
     // One private deterministic boundary. Only OpenReviewedAsync is called by the
     // candidate route with hardwired actual measurement; synthetic fixtures use
     // reflection and owned temporary files, never live registry or a provider.
@@ -121,20 +168,30 @@ internal sealed class PreparedDirectorReviewedHostSecurityLease:IDisposable
             Require(Path.Combine(parent.Last.FinalPath,Path.GetFileName(freshRoot))==freshRoot);
             var m=root.GetProperty("module");PreparedDirectorJson.Exact(m,"canonical_path","bytes","sha256","provider_clsid","publisher","signer_leaf_der_sha256","threading_model");
             var path=PreparedDirectorJson.Text(m,"canonical_path");
-            Require(path==PreparedDirectorJson.Text(expected.RootElement,"observed_module_path")
-                && path==Local(path)&&path.EndsWith(".dll",StringComparison.OrdinalIgnoreCase)
-                && !path.StartsWith(freshRoot+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase));
-            var size=PreparedDirectorJson.Integer(m,"bytes",1,ModuleLimit);var sha=Hash(m,"sha256");
-            var clsid=PreparedDirectorJson.Text(m,"provider_clsid");Require(PreparedDirectorJournalPolicy.IsId(clsid));
-            var publisher=PreparedDirectorJson.Text(m,"publisher");Require(publisher.Length is >=1 and <=256&&!publisher.Any(char.IsControl));
-            var leaf=Hash(m,"signer_leaf_der_sha256");var threading=PreparedDirectorJson.Text(m,"threading_model");Require(threading=="Both");
-            var file=scope.Pin(path,null,size,size);Require(file.Identity.FinalPath==path);
-            await file.RequireHashAsync(sha,ct).ConfigureAwait(false);
-            var ntPath=heldName(file.Handle);Require(ValidNtPath(ntPath));
-            var lease=new PreparedDirectorReviewedHostSecurityLease(scope,file,parent,freshRoot,pinSha,sha,clsid,publisher,leaf,threading,ntPath,verify,registry,heldName);
-            lease.RequireCurrent(ct);return lease;
+            Require(path==PreparedDirectorJson.Text(expected.RootElement,"observed_module_path"));
+            return await OpenModuleLeaseAsync(scope,parent,freshRoot,pinSha,m,verify,registry,heldName,ct).ConfigureAwait(false);
         }
         catch{scope.Dispose();throw;}
+    }
+
+    private static async Task<PreparedDirectorReviewedHostSecurityLease> OpenModuleLeaseAsync(RuntimeFileScope scope,
+        LocalEditorialDirectoryChain parent,string freshRoot,string pinSha,JsonElement m,Func<string,SafeFileHandle,JsonObject> verify,
+        Func<string,JsonObject> registry,Func<SafeFileHandle,string> heldName,CancellationToken ct)
+    {
+        // Exactly the same ordinary-file identity, signer, registry and mapped
+        // module lease as v1. The successor parser cannot broaden the module row.
+        var path=PreparedDirectorJson.Text(m,"canonical_path");
+        Require(path==Local(path)&&path.EndsWith(".dll",StringComparison.OrdinalIgnoreCase)
+            && !path.StartsWith(freshRoot+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase));
+        var size=PreparedDirectorJson.Integer(m,"bytes",1,ModuleLimit);var sha=Hash(m,"sha256");
+        var clsid=PreparedDirectorJson.Text(m,"provider_clsid");Require(PreparedDirectorJournalPolicy.IsId(clsid));
+        var publisher=PreparedDirectorJson.Text(m,"publisher");Require(publisher.Length is >=1 and <=256&&!publisher.Any(char.IsControl));
+        var leaf=Hash(m,"signer_leaf_der_sha256");var threading=PreparedDirectorJson.Text(m,"threading_model");Require(threading=="Both");
+        var file=scope.Pin(path,null,size,size);Require(file.Identity.FinalPath==path);
+        await file.RequireHashAsync(sha,ct).ConfigureAwait(false);
+        var ntPath=heldName(file.Handle);Require(ValidNtPath(ntPath));
+        var lease=new PreparedDirectorReviewedHostSecurityLease(scope,file,parent,freshRoot,pinSha,sha,clsid,publisher,leaf,threading,ntPath,verify,registry,heldName);
+        lease.RequireCurrent(ct);return lease;
     }
 
     private static bool ValidNtPath(string value)=>value.Length is >=8 and <=32767
@@ -190,7 +247,20 @@ internal sealed class PreparedDirectorReviewedHostSecurityLease:IDisposable
             var root=_scope.DirectoryFor(_futureRoot);
             Require(root.Last.FinalPath==_futureRoot&&root.HasAncestor(_futureParent.Last));
             if(_freshRoot is not null)Require(_freshRoot.Last.SameDirectory(root.Last));
-            _freshRoot=root;RequireCurrent(ct);
+            _freshRoot=root;RequireCurrent(ct);RequireSuccessorPreStartCurrent(ct);
+        }
+        catch{_failed=true;throw;}
+    }
+    // Successor only. After the final existing trust recheck, re-observe
+    // retained prior identities/ports/pending under the same GPU lease.
+    // The old v1 path has no callback and does not add any OS observations.
+    internal void RequireSuccessorPreStartCurrent(CancellationToken ct)
+    {
+        var current=_successorPreStart;if(current is null)return;
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed,this);Require(!_failed);
+            current(ct);
         }
         catch{_failed=true;throw;}
     }
