@@ -51,6 +51,130 @@ def capture(engine, body, targets, stop=20, cap=65536, expected_exception=None):
     return result, rows(stderr.getvalue()), stdout.getvalue(), actual_error
 
 
+
+def phase_gated_runpy_fixture(raw, ns, engine):
+    # Exact production invocation/map with harmless line-aligned code objects.
+    # A daemon and an ordinary earlier call traverse the SAME nested code that
+    # the intended main phases later invoke, not a duplicate function or mock.
+    import runpy
+    import tempfile
+    import types
+
+    match = re.search(r'internal const string InvokeMonitor\s*=\s*"""\r?\n(.*?)\r?\n""";', raw, re.DOTALL)
+    require(match is not None, "exact production monitor map absent")
+    invoke = compile(match.group(1), "<first-party-bootstrap-invocation>", "exec")
+
+    def aligned(entries):
+        return "\n".join(entries.get(n, "") for n in range(1, max(entries)+1)) + "\n"
+
+    with tempfile.TemporaryDirectory(prefix="prepared-phase-fixture-") as temporary:
+        root = Path(temporary)
+        source = root / "source"
+        py = root / "python"
+        packages = root / "site-packages"
+        source.mkdir()
+        main_path = source / "main.py"
+        mime_path = str(py / "Lib" / "mimetypes.py")
+        utils_path = str(source / "comfy" / "utils.py")
+        torch_path = str(packages / "torch" / "__init__.py")
+
+        def case(skip_nested=False, partial_mime=False):
+            actions = []
+            mime_scope = {"actions": actions}
+            # Explicit return leaves the second line unobserved when partial.
+            mime_def = compile(aligned({
+                387: "def init(partial=False):",
+                395: "    actions.append('mime-first')",
+                396: "    if partial: return",
+                397: "    actions.append('mime-second')",
+            }), mime_path, "exec")
+            exec(mime_def, mime_scope)
+            mime = mime_scope["init"]
+            torch_code = compile(aligned({
+                161: "def _load_dll_libraries():",
+                251: "    actions.append('loader-enter')",
+                256: "    actions.append('first-dll')",
+                257: "    actions.append('first-return')",
+                270: "    actions.append('fallback')",
+                271: "    actions.append('fallback-return')",
+                278: "    actions.append('loader-return')",
+                280: "_load_dll_libraries()",
+                281: "actions.append('torch-loader-return')",
+                431: "actions.append('c-enter')",
+                434: "actions.append('c-return')",
+            }), torch_path, "exec")
+
+            def torch():
+                exec(torch_code, {"actions": actions})
+
+            utils_code = compile(aligned({
+                20: "torch()",
+                21: "actions.append('utils-return')",
+            }), utils_path, "exec")
+
+            def utils():
+                exec(utils_code, {"torch": torch, "actions": actions})
+
+            def early():
+                mime()
+                utils()
+
+            def daemon():
+                thread = threading.Thread(target=early)
+                thread.start()
+                thread.join()
+
+            state = types.ModuleType("_prepared_phase_fixture_state")
+            state.daemon, state.early, state.mime, state.utils = daemon, early, mime, utils
+            state.actions = actions
+            state.tool_clean = lambda: tool_clean(mime.__code__, utils_code, torch_code)
+            state.skip = skip_nested
+            state.partial = partial_mime
+            main_path.write_text(aligned({
+                1: "import _prepared_phase_fixture_state as state",
+                2: "state.daemon()",
+                3: "state.early()",
+                240: "state.actions.append('main1') if state.skip else state.mime(state.partial)",
+                242: "state.actions.append('main4')",
+                243: "if state.partial: state.mime()",
+                254: "state.actions.append('main5')",
+                258: "state.actions.append('main6')",
+                266: "state.actions.append('main7') if state.skip else state.utils()",
+                268: "state.tool_clean()",
+                269: "print('PHASE_APP_OUTPUT')",
+            }), encoding="utf-8")
+            require(state.__name__ not in sys.modules, "synthetic fixture module already occupied")
+            old_argv = sys.argv[:]
+            stderr, stdout = io.StringIO(), io.StringIO()
+            try:
+                sys.modules[state.__name__] = state
+                sys.argv = [str(main_path)]
+                # Invoke the exact production runpy wrapper and exact map.
+                with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(stdout):
+                    exec(invoke, {**ns, "runpy": runpy, "source": str(source), "py": str(py),
+                                  "packages": str(packages), "_prepared_bootstrap_observe": engine})
+            finally:
+                sys.argv = old_argv
+                del sys.modules[state.__name__]
+            tool_clean(mime.__code__, utils_code, torch_code)
+            require(stdout.getvalue() == "PHASE_APP_OUTPUT\n", "synthetic application output changed")
+            require(actions.count("mime-first") == (2 if skip_nested else 4 if partial_mime else 3),
+                    "synthetic MIME application work changed")
+            require(actions.count("loader-enter") == (2 if skip_nested else 3), "synthetic torch work changed")
+            observed = rows(stderr.getvalue())
+            return [item[0] for item in observed], actions
+
+        actual, _ = case()
+        # Existing ungated monitor emits nested 2/3 during early() and stops at
+        # a contradictory ordering, reproducing the lost main/torch milestones.
+        require(actual == list(range(21)) + [90],
+                "PREPARED_DIRECTOR_BOOTSTRAP_PHASE_RED: premature nested marker or lost later phase")
+        skipped, _ = case(skip_nested=True)
+        require(skipped == [0, 1, 4, 5, 6, 7, 20, 90], "already-loaded nested stages must remain absent")
+        partial, _ = case(partial_mime=True)
+        require(partial == [0, 1, 2, *range(4, 21), 90], "selected line outside closed phase emitted")
+
+
 def main():
     require(os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_OS") == "Windows"
             and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
@@ -187,6 +311,7 @@ def main():
         finally:
             sys.monitoring.free_tool_id(occupied)
         tool_clean()
+    phase_gated_runpy_fixture(raw, ns, engine)
     print("PREPARED_DIRECTOR_BOOTSTRAP_MONITOR=PASS; HOSTED_PYTHON_3_13_12; SYNTHETIC_BOUNDED_MONITOR; NO_RENDERER")
     return 0
 

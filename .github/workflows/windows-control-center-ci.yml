@@ -33,7 +33,7 @@ concurrency:
 
 jobs:
   impact:
-    if: github.ref != 'refs/heads/validation/local-editorial-playback-admission-r6-red-retry1-20261224' && github.ref != 'refs/heads/validation/local-editorial-playback-admission-r6-green-retry1-20261224' && github.ref != 'refs/heads/validation/r9-prepared-director-native-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-native-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-journal-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-journal-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-availability-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-availability-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-claim-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-claim-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-reservation-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-reservation-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-renderer-terminal-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-renderer-terminal-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-completion-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-completion-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-continuation-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-continuation-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-retry-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-retry-codec-green-local-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-retry-local-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-core-transport-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-core-transport-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-host-bridge-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-host-bridge-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-local-selection-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-local-selection-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-owned-runtime-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-owned-runtime-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-owned-runtime-gui-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-runtime-candidate-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-runtime-candidate-green-20261225' && github.ref != 'refs/heads/validation/r9-parent-startup-progress-red-20261225' && github.ref != 'refs/heads/validation/r9-parent-startup-progress-green-20261225' && github.ref != 'refs/heads/validation/r9-clean-stop-successor-red-20261225' && github.ref != 'refs/heads/validation/r9-clean-stop-successor-green-20261225' && github.ref != 'refs/heads/validation/r9-bootstrap-diagnostic-history-red-20261225' && github.ref != 'refs/heads/validation/r9-bootstrap-diagnostic-history-green-20261225'
+    if: github.ref != 'refs/heads/validation/local-editorial-playback-admission-r6-red-retry1-20261224' && github.ref != 'refs/heads/validation/local-editorial-playback-admission-r6-green-retry1-20261224' && github.ref != 'refs/heads/validation/r9-prepared-director-native-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-native-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-journal-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-journal-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-availability-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-availability-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-claim-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-claim-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-reservation-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-reservation-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-renderer-terminal-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-renderer-terminal-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-completion-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-completion-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-continuation-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-continuation-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-retry-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-retry-codec-green-local-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-retry-local-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-core-transport-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-core-transport-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-host-bridge-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-host-bridge-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-local-selection-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-local-selection-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-owned-runtime-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-owned-runtime-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-owned-runtime-gui-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-runtime-candidate-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-runtime-candidate-green-20261225' && github.ref != 'refs/heads/validation/r9-parent-startup-progress-red-20261225' && github.ref != 'refs/heads/validation/r9-parent-startup-progress-green-20261225' && github.ref != 'refs/heads/validation/r9-clean-stop-successor-red-20261225' && github.ref != 'refs/heads/validation/r9-clean-stop-successor-green-20261225' && github.ref != 'refs/heads/validation/r9-bootstrap-diagnostic-history-red-20261225' && github.ref != 'refs/heads/validation/r9-bootstrap-diagnostic-history-green-20261225' && github.ref != 'refs/heads/validation/r9-bootstrap-phase-gate-red-20261225'
     name: Detect Windows impact
     runs-on: ubuntu-22.04
     timeout-minutes: 5
@@ -4973,4 +4973,106 @@ jobs:
             }
           }
           Write-Host 'LOCAL_EDITORIAL_PLAYBACK_ADMISSION_GREEN_CONFIRMED; DECODING=UNVERIFIED; ACTUAL_ENTRY_NOT_RUN; FORMAL_RELEASE=NO'
+          exit 0
+
+  prepared-director-bootstrap-phase-gate-r9-red:
+    if: github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/validation/r9-bootstrap-phase-gate-red-20261225' && inputs.runner_target == 'windows-2025'
+    name: Prepared director exact early nested bootstrap phase RED
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+      - name: Verify exact hosted manual ref, reviewed test and frozen product
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = '52e41e9242c0c7ef437b73a13575c1b824aa70c5'
+          $branch = 'validation/r9-bootstrap-phase-gate-red-20261225'
+          $ref = "refs/heads/$branch"
+          $repo = 'jerryjwres-hue/picotoopet-v2.0'
+          $head = (git rev-parse HEAD).Trim()
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_REPOSITORY -cne $repo -or
+              $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REF -cne $ref -or
+              $env:GITHUB_REF_NAME -cne $branch -or $env:GITHUB_WORKFLOW_REF -cne "$repo/.github/workflows/windows-control-center-ci.yml@$ref" -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:GITHUB_HEAD_REF -or $head -cnotmatch '^[a-f0-9]{40}$' -or
+              $head -cne $env:GITHUB_SHA -or $head -cne $env:GITHUB_WORKFLOW_SHA) {
+            throw 'PREPARED_DIRECTOR_BOOTSTRAP_PHASE_RED_CONTEXT_MISMATCH'
+          }
+          $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          if ($event.repository.full_name -cne $repo -or $event.ref -cnotin @($branch,$ref) -or
+              $event.PSObject.Properties.Name -contains 'pull_request' -or $event.inputs.runner_target -cne 'windows-2025') {
+            throw 'PREPARED_DIRECTOR_BOOTSTRAP_PHASE_RED_WRONG_EVENT'
+          }
+          $parent = @(git cat-file -p HEAD | Select-String -Pattern '^parent ([a-f0-9]{40})$')
+          if ($parent.Count -ne 1 -or $parent[0].Matches[0].Groups[1].Value -cne $base) {
+            throw 'PREPARED_DIRECTOR_BOOTSTRAP_PHASE_RED_SOURCE_MISMATCH'
+          }
+          $expected = @(
+            '.github/workflows/windows-control-center-ci.yml',
+            'windows/desktop/tests/fixtures/Test-PreparedDirectorBootstrapMilestones.py'
+          )
+          $changes = @(git diff --name-only "$base..HEAD")
+          if ($LASTEXITCODE -ne 0 -or @(Compare-Object $expected $changes -CaseSensitive).Count -ne 0) {
+            throw 'PREPARED_DIRECTOR_BOOTSTRAP_PHASE_RED_EXTRA_CHANGE'
+          }
+          foreach ($pair in @(
+            @{ path = 'windows/desktop'; tree = '88446939e3274a2cb01c665569f35b718eb9b93f' },
+            @{ path = 'windows/desktop/src'; tree = 'f2a80500297fb7f2a3090044f20af1ce772d4217' },
+            @{ path = 'windows/desktop/tests'; tree = 'b3c838033b4da9e52c79b6321186579dab7ccb8e' },
+            @{ path = 'windows/desktop/tests/fixtures/Test-PreparedDirectorBootstrapMilestones.py'; tree = '3c3a8d05dad035c59f9c21dcbf0b522dd3b304d3' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorBootstrapMilestones.cs'; tree = '397c17ede4c80ac93b4911e5dd23013a1cce3dfb' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeSnapshot.cs'; tree = 'ce89824c9adb78975aa5e9c2acdc8e2e528b3e07' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeDiagnosticHistoryProof.cs'; tree = 'ce0b9d88c0b6d73c7b1255c686637e8308a4d93d' },
+            @{ path = 'windows/desktop/native'; tree = '4aaab6018ba125700a6207e0e84c3b357f5f5108' },
+            @{ path = 'windows/desktop/release'; tree = '5f4f2ae79a283b3ee2b65a55f069e52133d3d3b9' },
+            @{ path = 'windows/desktop/scripts'; tree = '351ba1c1a8362dca02f0a8a447df79c243eb82e5' },
+            @{ path = 'src'; tree = '986196c591233b7b567c75cc346caade61e53cb9' },
+            @{ path = 'src/picotoopet_core'; tree = '707e8e8dfd7e38a4936f76f0343dcb2134555057' },
+            @{ path = 'tests'; tree = 'b2c19ffe94cec44b0bbcabb2777705e27c5dc85d' },
+            @{ path = 'contracts'; tree = 'b13814015a3367d4c5aa30b7917aeeac275a9dfe' },
+            @{ path = '.github/workflows/windows-ui-preview-release.yml'; tree = '96fd2aa3d9d62be50e9180ae08d71cc6268a640e' },
+            @{ path = '.github/workflows/macos-core-slice-b-ci.yml'; tree = '1749b6b0f87fba688f21b915ff41e81273958e07' },
+            @{ path = 'scripts/ci/r9-reviewed-trees.json'; tree = '87883ba04271f60925f465673a12e1b2f8d944e1' }
+          )) {
+            if ((git rev-parse ("HEAD:" + $pair.path)).Trim() -cne $pair.tree) {
+              throw 'PREPARED_DIRECTOR_BOOTSTRAP_PHASE_RED_TREE_OR_TEST_MISMATCH'
+            }
+          }
+          git diff --quiet HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'PREPARED_DIRECTOR_BOOTSTRAP_PHASE_RED_DIRTY' }
+          Write-Host 'PREPARED_DIRECTOR_BOOTSTRAP_PHASE_REVIEWED_PIN=PASS; PRODUCT_UNCHANGED; FORMAL_RELEASE=NO'
+      - name: Set up exact hosted Python 3.13.12 for harmless synthetic monitor fixture
+        id: phase_fixture_python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13.12'
+          update-environment: false
+      - name: Confirm exact early nested phase RED on unchanged first-party monitor
+        shell: pwsh
+        timeout-minutes: 3
+        env:
+          PHASE_FIXTURE_PYTHON: ${{ steps.phase_fixture_python.outputs.python-path }}
+          PHASE_FIXTURE_VERSION: ${{ steps.phase_fixture_python.outputs.python-version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          if ($env:PHASE_FIXTURE_VERSION -cne '3.13.12' -or -not [IO.Path]::IsPathFullyQualified($env:PHASE_FIXTURE_PYTHON)) {
+            throw 'PREPARED_DIRECTOR_BOOTSTRAP_PHASE_EXACT_PYTHON_NOT_PROVEN'
+          }
+          $python = Get-Item -LiteralPath $env:PHASE_FIXTURE_PYTHON
+          if ($python.PSIsContainer -or ($python.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $python.Name -cne 'python.exe') {
+            throw 'PREPARED_DIRECTOR_BOOTSTRAP_PHASE_PYTHON_IMAGE_NOT_ORDINARY'
+          }
+          $lines = @(& $python.FullName -I -S -B windows/desktop/tests/fixtures/Test-PreparedDirectorBootstrapMilestones.py 2>&1 | ForEach-Object { $_.ToString() })
+          $code = $LASTEXITCODE
+          $lines | Write-Host
+          if ($code -ne 1 -or @($lines | Where-Object { $_ -ceq 'AssertionError: PREPARED_DIRECTOR_BOOTSTRAP_PHASE_RED: premature nested marker or lost later phase' }).Count -ne 1 -or
+              @($lines | Where-Object { $_ -clike 'PREPARED_DIRECTOR_BOOTSTRAP_MONITOR=PASS;*' }).Count -ne 0) {
+            throw "PREPARED_DIRECTOR_BOOTSTRAP_PHASE_RED_WRONG_RESULT; EXIT=$code"
+          }
+          Write-Host 'PREPARED_DIRECTOR_BOOTSTRAP_PHASE_RED_CONFIRMED; EXIT=1; EXACT_3_13_12; NO_RENDERER'
+          $global:LASTEXITCODE = 0
           exit 0
