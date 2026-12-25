@@ -53,7 +53,7 @@ internal static class PreparedDirectorCleanStopSuccessorSmokeTests
         public void Dispose(){Inner.Dispose();Gpu.Dispose();}
     }
 
-    internal static void Run()
+    internal static void Run(bool forDiagnosticHistory=false)
     {
         var desktop=typeof(P0MediaWorkerHost).Assembly;
         var lease=desktop.GetType("PicotooPet.Desktop.Services.ProductionReference.PreparedDirectorReviewedHostSecurityLease");
@@ -67,7 +67,7 @@ internal static class PreparedDirectorCleanStopSuccessorSmokeTests
         _classify=desktop.GetType("PicotooPet.Desktop.Program")?.GetMethod("ClassifyLaunch",BindingFlags.NonPublic|BindingFlags.Static);
         SmokeAssert.True(_open is not null&&_oldOpen is not null&&_fresh is not null&&_observe is not null&&_measure is not null&&_classify is not null&&_current is not null&&_finalPreStart is not null,
             "PREPARED_DIRECTOR_CLEAN_STOP_SUCCESSOR_RED: distinct clean-stop successor lease absent");
-        PreparedDirectorRuntimeRecoverySmokeTests.RunReuseRecovery(forCleanStopSuccessor:true);
+        PreparedDirectorRuntimeRecoverySmokeTests.RunReuseRecovery(forCleanStopSuccessor:true,forDiagnosticHistory:forDiagnosticHistory);
     }
     internal static string CreateSyntheticModule(Assembly desktop,string root)
     {
@@ -81,7 +81,7 @@ internal static class PreparedDirectorCleanStopSuccessorSmokeTests
     }
 
     internal static async Task CheckAsync(string journalRoot,ProductionSubmissionJournal journal,string module,
-        JsonObject recovery,byte[] archive,byte[] intent,byte[] reconciledOuter,byte[] reconciledDiagnostic,string archivePath,string intentPath)
+        JsonObject recovery,byte[] archive,byte[] intent,byte[] reconciledOuter,byte[] reconciledDiagnostic,string archivePath,string intentPath,bool forDiagnosticHistory=false)
     {
         var root=Path.GetDirectoryName(Path.GetDirectoryName(module)!)!;
         var proofRoot=Path.Combine(root,"proof");Directory.CreateDirectory(proofRoot);
@@ -419,6 +419,9 @@ internal static class PreparedDirectorCleanStopSuccessorSmokeTests
             SmokeAssert.Equal(Hash(ModuleBytes),Text(observed,"sha256"),"actual stored mapped identity only");
             await Deny(()=>{_observe!.Invoke(lease.Inner,[module+"x",0x100000UL,map,CancellationToken.None]);return Task.CompletedTask;},"unknown additional module remains denied").ConfigureAwait(false);
         }
+        if(forDiagnosticHistory)
+            await PreparedDirectorDiagnosticHistorySmokeTests.CheckAsync(root,journalRoot,journal,proofRoot,snapshot,fresh,valid,
+                oldPin,outer,parent,diagnostic,verify,readRegistry,heldName,processes,ports,archivePath,intentPath).ConfigureAwait(false);
         Directory.Delete(fresh);
         SmokeAssert.True(File.ReadAllBytes(archivePath).AsSpan().SequenceEqual(archive)&&File.ReadAllBytes(intentPath).AsSpan().SequenceEqual(intent),
             "original archive and intent bytes unchanged");

@@ -56,6 +56,18 @@ internal static class Program
                 Console.WriteLine("PREPARED_DIRECTOR_RUNTIME_RECOVERY=PASS; SYNTHETIC_FIRST_FAILURE_AND_TEMP_ARCHIVE_CAS; NO_RUNTIME_OR_REAL_MARKER");
                 return 0;
             }
+            if (args.Contains("--prepared-director-diagnostic-history-only", StringComparer.Ordinal))
+            {
+                PreparedDirectorDiagnosticHistorySmokeTests.Run();
+                Console.WriteLine("PREPARED_DIRECTOR_DIAGNOSTIC_HISTORY=PASS; SYNTHETIC_BOUNDED_CHAIN_AND_TEMP_CUSTODY; NO_RUNTIME_OR_AUTHORITY");
+                return 0;
+            }
+            if (args.Contains("--prepared-director-bootstrap-milestones-only", StringComparer.Ordinal))
+            {
+                PreparedDirectorBootstrapMilestonesSmokeTests.Run();
+                Console.WriteLine("PREPARED_DIRECTOR_BOOTSTRAP_MILESTONES=PASS; SYNTHETIC_CLOSED_BOUNDED_MARKERS; NO_RUNTIME");
+                return 0;
+            }
             if (args.Contains("--prepared-director-clean-stop-successor-only", StringComparer.Ordinal))
             {
                 PreparedDirectorCleanStopSuccessorSmokeTests.Run();
@@ -408,6 +420,8 @@ internal static class Program
             await PreparedDirectorReviewedHostSecuritySmokeTests.RunAsync().ConfigureAwait(false);
             PreparedDirectorRuntimeRecoverySmokeTests.RunReuseRecovery();
             PreparedDirectorCleanStopSuccessorSmokeTests.Run();
+            PreparedDirectorDiagnosticHistorySmokeTests.Run();
+            PreparedDirectorBootstrapMilestonesSmokeTests.Run();
             // The actual OS fixture must run in its dedicated hosted GUI PE build. Keep
             // the normal console suite intact; the dedicated target remains mandatory.
             if (PreparedDirectorOwnedRuntimeSmokeTests.IsHostedGuiFixture())

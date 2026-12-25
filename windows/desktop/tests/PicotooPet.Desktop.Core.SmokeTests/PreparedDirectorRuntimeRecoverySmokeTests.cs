@@ -158,7 +158,7 @@ internal static class PreparedDirectorRuntimeRecoverySmokeTests
 
     // New closed reuse failure only. All identities below are invented, and the archive
     // and marker operations use one actual temporary journal, never the live default root.
-    internal static void RunReuseRecovery(bool forCleanStopSuccessor=false)
+    internal static void RunReuseRecovery(bool forCleanStopSuccessor=false,bool forDiagnosticHistory=false)
     {
         var desktop=typeof(P0MediaWorkerHost).Assembly;
         var proof=desktop.GetType("PicotooPet.Desktop.Services.ProductionReference.PreparedDirectorRuntimeRecoveryProof");
@@ -311,7 +311,7 @@ internal static class PreparedDirectorRuntimeRecoverySmokeTests
                 "self-consistent archive intent and recovery cannot disagree with prior outer diagnostic digest");
             if(forCleanStopSuccessor)
                 PreparedDirectorCleanStopSuccessorSmokeTests.CheckAsync(journalRoot,journal,priorModule,secondRecovery,secondArchive,secondIntent,
-                    Raw(valid.Outer),Raw(valid.Diagnostic),newArchive,Path.Combine(journalRoot,"prepared-director-runtime-reconciled-"+reuseRun+".receipt.json"))
+                    Raw(valid.Outer),Raw(valid.Diagnostic),newArchive,Path.Combine(journalRoot,"prepared-director-runtime-reconciled-"+reuseRun+".receipt.json"),forDiagnosticHistory)
                     .GetAwaiter().GetResult();
         }
         finally
