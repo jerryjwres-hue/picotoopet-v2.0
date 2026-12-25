@@ -57,7 +57,7 @@ internal static class PreparedDirectorAvailabilitySmokeTests
         throw new InvalidOperationException("Availability codec accepted invalid proof: "+test);
     }
 
-    private static JsonObject Fixture()
+    internal static JsonObject Fixture()
     {
         var revision=PreparedDirectorNativeSmokeTests.Revision(19);
         var digest=Hash(Raw(revision));

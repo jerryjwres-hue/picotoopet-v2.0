@@ -15,6 +15,12 @@ internal static class Program
     {
         try
         {
+            if (args.Contains("--prepared-director-claim-only", StringComparer.Ordinal))
+            {
+                PreparedDirectorClaimWitnessSmokeTests.Run();
+                Console.WriteLine("PREPARED_DIRECTOR_CLAIM_CODEC=PASS; SYNTHETIC_ED25519; NO_LIVE_AUTHORITY");
+                return 0;
+            }
             if (args.Contains("--prepared-director-availability-only", StringComparer.Ordinal))
             {
                 PreparedDirectorAvailabilitySmokeTests.Run();
@@ -272,6 +278,7 @@ internal static class Program
             PreparedDirectorNativeSmokeTests.Run();
             await PreparedDirectorJournalSmokeTests.RunAsync().ConfigureAwait(false);
             PreparedDirectorAvailabilitySmokeTests.Run();
+            PreparedDirectorClaimWitnessSmokeTests.Run();
             await VerifyEmergencyLoggerAsync().ConfigureAwait(false);
             await BusinessPipelineClientSmokeTests.RunAsync().ConfigureAwait(false);
             await StudioAssetRegistryClientSmokeTests.RunAsync().ConfigureAwait(false);
