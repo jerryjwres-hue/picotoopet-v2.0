@@ -64,7 +64,7 @@ internal static class PreparedDirectorCompletionSmokeTests
         }
     }
 
-    private sealed record Fixture(ProductionSubmission Prepared,PreparedDirectorBoundGraph Graph,JsonObject Reservation,JsonObject ReservationReceipt);
+    internal sealed record Fixture(ProductionSubmission Prepared,PreparedDirectorBoundGraph Graph,JsonObject Reservation,JsonObject ReservationReceipt);
     private static byte[] Raw(JsonNode value)=>CanonicalJson.Serialize(value);
     private static string Hash(byte[] bytes)=>Convert.ToHexStringLower(SHA256.HashData(bytes));
     private static string Pin(string label)=>ProductionSubmissionJournal.Hash("public-synthetic-mock-"+label);
@@ -112,7 +112,7 @@ internal static class PreparedDirectorCompletionSmokeTests
     private static JsonObject SignTerminal(JsonObject value,byte[] seed)
         =>Sign(value,PreparedDirectorTerminalWitnessEncoding.UnsignedPayload(Raw(value)),seed);
 
-    private static Fixture Make(byte[] seed,byte[] key)
+    internal static Fixture Make(byte[] seed,byte[] key)
     {
         var (revision,graph)=PreparedDirectorNativeSmokeTests.MakeRendererFixture("first",49,Guid.Parse(Shot));
         var shot=revision.Shots[0];var recipe=shot.Recipe;
