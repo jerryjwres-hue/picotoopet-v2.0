@@ -42,7 +42,7 @@ if ($pins['windows/desktop/release'] -cne '5f4f2ae79a283b3ee2b65a55f069e52133d3d
     (!$r9 -and $pins['src'] -cne '7f43e929dad43db2842694ae9547d8bd3e96b95c') -or
     $pins['contracts'] -cne 'b13814015a3367d4c5aa30b7917aeeac275a9dfe') { throw 'R7_FROZEN_LIFECYCLE_CORE_OR_CONTRACT_CHANGED' }
 if ($r9 -and ($pins['src'] -cne '986196c591233b7b567c75cc346caade61e53cb9' -or
-    $pins['tests'] -cne '9a2dd1d88eaef8654b5af0f5fd7d7be933331d12' -or
+    $pins['tests'] -cne 'b2c19ffe94cec44b0bbcabb2777705e27c5dc85d' -or
     (git -C $env:GITHUB_WORKSPACE rev-parse 'HEAD:src/picotoopet_core').Trim() -cne '707e8e8dfd7e38a4936f76f0343dcb2134555057')) {
     throw 'R9_REVIEWED_CORE_OR_TEST_TREE_CHANGED'
 }
