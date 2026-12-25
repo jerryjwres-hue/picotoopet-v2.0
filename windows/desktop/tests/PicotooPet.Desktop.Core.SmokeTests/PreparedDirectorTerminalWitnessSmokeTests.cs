@@ -81,7 +81,7 @@ internal static class PreparedDirectorTerminalWitnessSmokeTests
         var result=Clone(unsigned);result["signature"]=Signature(alternate??Unsigned(unsigned),seed);return result;
     }
 
-    private static (JsonObject,JsonObject) Fixture(byte[] seed)
+    internal static (JsonObject,JsonObject) Fixture(byte[] seed)
     {
         // Bind the actual preceding canonical synthetic signed witness and receipt. No invented
         // runtime history or real output authority is implied by either fixture.

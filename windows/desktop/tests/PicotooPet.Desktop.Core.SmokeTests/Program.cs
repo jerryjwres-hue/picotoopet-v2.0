@@ -21,6 +21,12 @@ internal static class Program
                 Console.WriteLine("PREPARED_DIRECTOR_COMPLETION=PASS; SYNTHETIC_MOCK_CORE; NO_RENDERER");
                 return 0;
             }
+            if (args.Contains("--prepared-director-continuation-only", StringComparer.Ordinal))
+            {
+                PreparedDirectorLeaseContinuationSmokeTests.Run();
+                Console.WriteLine("PREPARED_DIRECTOR_CONTINUATION_CODEC=PASS; SYNTHETIC_ED25519; NO_LIVE_AUTHORITY");
+                return 0;
+            }
             if (args.Contains("--prepared-director-renderer-wire-only", StringComparer.Ordinal))
             {
                 await PreparedDirectorRendererWireSmokeTests.RunAsync().ConfigureAwait(false);
@@ -306,6 +312,7 @@ internal static class Program
             PreparedDirectorReservationWitnessSmokeTests.Run();
             await PreparedDirectorRendererWireSmokeTests.RunAsync().ConfigureAwait(false);
             PreparedDirectorTerminalWitnessSmokeTests.Run();
+            PreparedDirectorLeaseContinuationSmokeTests.Run();
             await PreparedDirectorCompletionSmokeTests.RunAsync().ConfigureAwait(false);
             await VerifyEmergencyLoggerAsync().ConfigureAwait(false);
             await BusinessPipelineClientSmokeTests.RunAsync().ConfigureAwait(false);
