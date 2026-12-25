@@ -30,16 +30,16 @@
           <TextBlock TextWrapping="Wrap"><Run Text="对照回执 SHA："/><Run Text="{Binding ReceiptSha256, Mode=OneWay, TargetNullValue=未选择}"/></TextBlock>
           <DataGrid x:Name="ProjectWorklistRows" ItemsSource="{Binding Rows}" AutoGenerateColumns="False" IsReadOnly="True"
                     CanUserAddRows="False" CanUserDeleteRows="False" CanUserSortColumns="False" ClipboardCopyMode="None"
-                    MaxHeight="360" Margin="0,4,0,4">
+                    HorizontalScrollBarVisibility="Auto" MaxHeight="360" Margin="0,4,0,4">
             <DataGrid.Columns>
               <DataGridTextColumn Header="镜头" Binding="{Binding ShotId}" Width="70" />
               <DataGridTextColumn Header="起帧（含）" Binding="{Binding StartFrame}" Width="94" />
               <DataGridTextColumn Header="止帧（不含）" Binding="{Binding EndFrame}" Width="100" />
               <DataGridTextColumn Header="源镜头帧预算" Binding="{Binding SourceRenderFrames, TargetNullValue=未声明}" Width="110" />
-              <DataGridTextColumn Header="动作/目的" Binding="{Binding Purpose}" Width="2*">
+              <DataGridTextColumn Header="动作/目的" Binding="{Binding Purpose}" Width="2*" MinWidth="180">
                 <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style></DataGridTextColumn.ElementStyle>
               </DataGridTextColumn>
-              <DataGridTextColumn Header="镜头语言" Binding="{Binding Camera, TargetNullValue=未声明}" Width="*">
+              <DataGridTextColumn Header="镜头语言" Binding="{Binding Camera, TargetNullValue=未声明}" Width="*" MinWidth="150">
                 <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style></DataGridTextColumn.ElementStyle>
               </DataGridTextColumn>
               <DataGridTextColumn Header="回执状态" Binding="{Binding StateLabel}" Width="146" />
