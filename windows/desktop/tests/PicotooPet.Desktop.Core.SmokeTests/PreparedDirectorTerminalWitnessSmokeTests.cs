@@ -31,6 +31,7 @@ internal static class PreparedDirectorTerminalWitnessSmokeTests
         "submitted_journal_sha256","history_sha256","output_sha256","media_probe_sha256"];
     private static readonly string[] SuccessFields=["output_sha256","output_bytes","output_width","output_height",
         "output_frames","output_fps","output_mime_type","media_probe_sha256"];
+    private static readonly string[] NumericFields=["expires_unix_ms","ordinal","frames","shot_attempt","output_bytes","output_width","output_height","output_frames","output_fps"];
     private static MethodInfo? _unsigned,_signed,_verify;
 
     internal static void Run()
@@ -166,7 +167,7 @@ internal static class PreparedDirectorTerminalWitnessSmokeTests
                 var x=Clone(shape);x[ExecutionIds[j]]=x[ExecutionIds[i]]!.DeepClone();
                 x["prompt_id"]=x["run_id"]!.DeepClone();Reject(()=>Unsigned(x),"six distinct operational IDs");
             }
-            foreach(var field in new[]{"expires_unix_ms","ordinal","frames","shot_attempt","output_bytes","output_width","output_height","output_frames","output_fps"}.Where(shape.ContainsKey))
+            foreach(var field in NumericFields.Where(shape.ContainsKey))
             {
                 var numeric=shape[field]!.ToJsonString();
                 foreach(var bad in new[]{JsonValue.Create(true)!,JsonValue.Create(numeric)!,JsonNode.Parse(numeric+".0")!,JsonNode.Parse(numeric+"e0")!})
