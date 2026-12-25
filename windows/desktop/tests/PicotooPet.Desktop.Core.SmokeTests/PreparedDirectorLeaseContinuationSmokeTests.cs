@@ -81,7 +81,7 @@ internal static class PreparedDirectorLeaseContinuationSmokeTests
         payload??=Unsigned(unsigned);var signature=new byte[64];Ed25519.Sign(seed,0,payload,0,payload.Length,signature,0);
         var result=Clone(unsigned);result["signature"]=Convert.ToHexStringLower(signature);return result;
     }
-    private static (JsonObject,JsonObject) Fixture(byte[] seed,byte[] key)
+    internal static (JsonObject,JsonObject) Fixture(byte[] seed,byte[] key)
     {
         // Reuse the actual prior pure fixture, which independently constructs prior signed
         // claim and canonical initial lease SHA. No actual lease or raw bearer is obtained.
@@ -95,8 +95,8 @@ internal static class PreparedDirectorLeaseContinuationSmokeTests
         heartbeat["prior_lease_id"]=prior["lease_id"]!.DeepClone();heartbeat["prior_lease_token_sha256"]=InitialTokenSha;
         heartbeat["prior_effective_lease_expires_unix_ms"]=PriorExpiry;heartbeat["continuation_index"]=1;
         heartbeat["next_lease_id"]=prior["lease_id"]!.DeepClone();heartbeat["next_lease_expires_unix_ms"]=ExtendedExpiry;
-        var signedHeartbeat=Sign(heartbeat,seed);
-        Verify(signedHeartbeat,heartbeat,key,HeartbeatNow);
+        var signedHeartbeat=Sign(heartbeat,seed,PreparedDirectorLeaseContinuationWitnessEncoding.UnsignedPayload(Raw(heartbeat)));
+        PreparedDirectorLeaseContinuationWitnessEncoding.VerifyExact(Raw(signedHeartbeat),Raw(heartbeat),key,HeartbeatNow);
         var receipt=Clone(heartbeat);receipt.Remove("nonce");receipt.Remove("expires_unix_ms");
         receipt["schema"]=ReceiptSchema;receipt["continuation_id"]="30000000-0000-4000-8000-000000000007";
         receipt["continuation_witness_sha256"]=Hash(Raw(signedHeartbeat));receipt["accepted_at_unix_ms"]=HeartbeatNow;
