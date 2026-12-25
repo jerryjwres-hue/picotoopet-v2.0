@@ -146,6 +146,8 @@ internal static class PreparedDirectorRuntimeRecoverySmokeTests
         wrong=MakeProof(Pin("marker"));wrong.Parent["exe_sha256"]=Pin("other");Deny(()=>Parse(wrong),"actual prior parent build matches outer");
         wrong=MakeProof(Pin("marker"));wrong.Diagnostic["guard_failed"]=false;wrong.Outer["diagnostic_sha256"]=Hash(Raw(wrong.Diagnostic));Deny(()=>Parse(wrong),"no prior guard failure fabricated");
         wrong=MakeProof(Pin("marker"));wrong.Outer["diagnostic_summary"]!["stderr_characters"]=77;Deny(()=>Parse(wrong),"actual diagnostic summary inconsistent");
+        wrong=MakeProof(Pin("marker"));wrong.Diagnostic["hresult"]=0;wrong.Outer["diagnostic_summary"]!["hresult"]=0;
+        wrong.Outer["diagnostic_sha256"]=Hash(Raw(wrong.Diagnostic));Deny(()=>Parse(wrong),"zero success HRESULT cannot represent the exact prior failed guard");
         wrong=MakeProof(Pin("marker"));wrong.Outer["failure"]!["code"]="OTHER";Deny(()=>Parse(wrong),"unknown prior failure not recoverable");
         wrong=MakeProof(Pin("marker"));wrong.Outer["entry_failure_fixed"]!["stage"]="private_snapshot";Deny(()=>Parse(wrong),"prestart failure not this owned recovery");
         var badRaw=Raw(valid.Outer);var duplicate=System.Text.Encoding.UTF8.GetBytes(System.Text.Encoding.UTF8.GetString(badRaw).Replace("\"state\":\"HELD\"","\"state\":\"HELD\",\"state\":\"HELD\"",StringComparison.Ordinal));
@@ -239,7 +241,7 @@ internal static class PreparedDirectorRuntimeRecoverySmokeTests
         SmokeAssert.Equal("PreparedRuntimeCandidateReuse",Classify(args),"exact candidate reuse mode only");
         foreach(var bad in new string[][]{
             [args[0]], [args[0],manifest,args[2],snapshot,snapshot], [args[0],manifest,args[2],snapshot,Path.Combine(snapshot,"nested")],
-            [args[0],manifest,args[2],snapshot,@"\\server\share\run"], [args[0].ToUpperInvariant(),manifest,args[2],snapshot,fresh],
+            [args[0],manifest,args[2],snapshot,@"\\server\share\run"], [args[0],manifest,args[2],snapshot,@"C:\synthetic\COM1"], [args[0],manifest,args[2],snapshot,@"C:\synthetic\..\run"], [args[0].ToUpperInvariant(),manifest,args[2],snapshot,fresh],
             [args[0],manifest,args[2],snapshot,fresh,"--p0-media-worker"]})
             SmokeAssert.Equal("Invalid",Classify(bad),"same/mixed/unsafe candidate reuse entry denied");
         var startup=typeof(P0MediaWorkerHost).Assembly.GetType("PicotooPet.Desktop.Program")!
@@ -265,7 +267,7 @@ internal static class PreparedDirectorRuntimeRecoverySmokeTests
         foreach(var bad in new string[][]{
             [args[0]], [args[0],path,args[2],args[3],"not-sha"],[args[0].ToUpperInvariant(),path,args[2],args[3],args[4]],
             [args[0],path,args[2],args[3],args[4],"--p0-media-worker"],["--local-editorial-review",args[0],path,args[2],args[3],args[4]],
-            [args[0],@"\\server\share\receipt.json",args[2],args[3],args[4]],[args[0],"relative.json",args[2],args[3],args[4]]})
+            [args[0],@"\\server\share\receipt.json",args[2],args[3],args[4]],[args[0],@"C:\synthetic\COM1.json",args[2],args[3],args[4]], [args[0],@"C:\synthetic\..\receipt.json",args[2],args[3],args[4]],[args[0],"relative.json",args[2],args[3],args[4]]})
             SmokeAssert.Equal("Invalid",Classify(bad),"mixed/unsafe recovery entry denied");
         SmokeAssert.Equal("Production",Classify([]),"ordinary startup remains unchanged");
         var calls=0;int Start(string receipt,string sha,string parentSha,string markerSha)

@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using PicotooPet.Desktop.Core.Contracts;
 
@@ -180,6 +181,83 @@ public sealed class ProductionSubmissionJournal
             gpu.RequireOwnedBy(this);File.Move(temporary,RuntimeMarkerPath,overwrite:true);
         }
         finally{if(File.Exists(temporary))File.Delete(temporary);}
+    }
+    // The only candidate-marker recovery transition. It never returns an unrestricted GPU
+    // lease, never touches a production-bound marker, and never authorizes new execution.
+    // Current proof callbacks run under the existing exclusive GPU lock, outside journal.lock.
+    internal void ReconcilePreparedDirectorCandidateRuntime(PreparedDirectorRuntimeCandidateRecovery evidence,Action requireCurrent)
+    {
+        ArgumentNullException.ThrowIfNull(evidence);ArgumentNullException.ThrowIfNull(requireCurrent);
+        static bool NonzeroSha(string value)=>Sha(value)&&value.Any(static c=>c!='0');
+        if(!PreparedDirectorJournalPolicy.IsId(evidence.RunId)||!NonzeroSha(evidence.ManifestSha256)
+            || !NonzeroSha(evidence.PriorBuildSha256)||!NonzeroSha(evidence.MarkerSha256)
+            || !NonzeroSha(evidence.OuterReceiptSha256)||!NonzeroSha(evidence.ParentReceiptSha256)||!NonzeroSha(evidence.DiagnosticSha256)
+            || evidence.ParentPid<=0||evidence.ChildPid<=0||evidence.ParentPid==evidence.ChildPid
+            || evidence.ParentCreationFiletime<=0||evidence.ChildCreationFiletime<evidence.ParentCreationFiletime)
+            throw new ProductionWorkerException("MEDIA_PREPARED_DIRECTOR_CANDIDATE_RECOVERY_INVALID");
+        // Private special acquisition solely for this one compare-and-archive operation.
+        // Ordinary AcquireGpu continues to HOLD any prior runtime marker.
+        using var gpu=new GpuLease(this,Acquire("gpu.lock"));
+        requireCurrent();
+        using(var gate=Acquire("journal.lock"))_ = RequireExactCandidateRecoveryMarker(evidence);
+        requireCurrent();
+        using(var gate=Acquire("journal.lock"))
+        {
+            gpu.RequireOwnedBy(this);
+            var original=RequireExactCandidateRecoveryMarker(evidence);
+            var archive=Path.Combine(_root,"prepared-director-runtime-reconciled-"+evidence.RunId+".marker.json");
+            var receipt=Path.Combine(_root,"prepared-director-runtime-reconciled-"+evidence.RunId+".receipt.json");
+            if(RecoveryPathExists(archive)||RecoveryPathExists(receipt))
+                throw new ProductionWorkerException("MEDIA_PREPARED_DIRECTOR_CANDIDATE_RECOVERY_EXISTS");
+            // An intent written before move is NOT a clean stop or a completed archive.
+            // A crash or failed rename retains the original marker and any written intent.
+            var bytes=CanonicalJson.Serialize(new JsonObject{
+                ["schema"]="picotoopet.prepared-director-runtime-candidate-reconciliation/1",
+                ["state"]="CANDIDATE_HOLD_ARCHIVE_INTENT",["run_id"]=evidence.RunId,
+                ["manifest_sha256"]=evidence.ManifestSha256,["prior_build_sha256"]=evidence.PriorBuildSha256,
+                ["marker_sha256"]=evidence.MarkerSha256,["outer_receipt_sha256"]=evidence.OuterReceiptSha256,
+                ["parent_receipt_sha256"]=evidence.ParentReceiptSha256,["diagnostic_sha256"]=evidence.DiagnosticSha256,
+                ["parent_pid"]=evidence.ParentPid,["parent_creation_filetime"]=evidence.ParentCreationFiletime,
+                ["child_pid"]=evidence.ChildPid,["child_creation_filetime"]=evidence.ChildCreationFiletime,
+                ["prior_guard_failed"]=true,["prior_clean_stop_verified"]=false,["no_post"]=true,
+                ["runtime_readiness_verified"]=false,["enrollment_allowed"]=false,["render_or_post_allowed"]=false});
+            using(var file=new FileStream(receipt,FileMode.CreateNew,FileAccess.Write,FileShare.None,4096,FileOptions.WriteThrough))
+            {file.Write(bytes);file.Flush(flushToDisk:true);}
+            gpu.RequireOwnedBy(this);
+            if(!RequireExactCandidateRecoveryMarker(evidence).AsSpan().SequenceEqual(original))
+                throw new ProductionWorkerException("MEDIA_PREPARED_DIRECTOR_CANDIDATE_RECOVERY_INVALID");
+            // Same ordinary journal namespace and exact known marker; never Delete or overwrite.
+            File.Move(RuntimeMarkerPath,archive,overwrite:false);
+            using var archived=new FileStream(archive,FileMode.Open,FileAccess.Read,FileShare.Read);
+            if(archived.Length!=original.Length)throw new ProductionWorkerException("MEDIA_PREPARED_DIRECTOR_CANDIDATE_RECOVERY_INVALID");
+            var actual=new byte[original.Length];archived.ReadExactly(actual);
+            if(!actual.AsSpan().SequenceEqual(original)||archived.ReadByte()!=-1)
+                throw new ProductionWorkerException("MEDIA_PREPARED_DIRECTOR_CANDIDATE_RECOVERY_INVALID");
+        }
+    }
+
+    private byte[] RequireExactCandidateRecoveryMarker(PreparedDirectorRuntimeCandidateRecovery evidence)
+    {
+        if(RecoveryPathExists(Path.Combine(_root,"flux-draft-in-progress.json"))
+            || Directory.EnumerateFiles(_root,"*.submission.json").Any(file=>ReadFile(file).Phase!="Settled")
+            || !RuntimeMarkerExists() || (File.GetAttributes(RuntimeMarkerPath)&(FileAttributes.ReparsePoint|FileAttributes.Directory))!=0)
+            throw new ProductionWorkerException("MEDIA_PREPARED_DIRECTOR_CANDIDATE_RECOVERY_INVALID");
+        var expected=JsonSerializer.SerializeToUtf8Bytes(new PreparedDirectorRuntimeMarker(RuntimeMarkerSchema,evidence.RunId,
+            evidence.ManifestSha256,null,"OwnedWaiting",evidence.ChildPid,evidence.ChildCreationFiletime));
+        using var fileStream=new FileStream(RuntimeMarkerPath,FileMode.Open,FileAccess.Read,FileShare.Read);
+        if(fileStream.Length!=expected.Length||fileStream.Length>4096)
+            throw new ProductionWorkerException("MEDIA_PREPARED_DIRECTOR_CANDIDATE_RECOVERY_INVALID");
+        var raw=new byte[expected.Length];fileStream.ReadExactly(raw);
+        if(fileStream.ReadByte()!=-1||!raw.AsSpan().SequenceEqual(expected)
+            || Convert.ToHexStringLower(SHA256.HashData(raw))!=evidence.MarkerSha256)
+            throw new ProductionWorkerException("MEDIA_PREPARED_DIRECTOR_CANDIDATE_RECOVERY_INVALID");
+        return raw;
+    }
+
+    private static bool RecoveryPathExists(string path)
+    {
+        try{_=File.GetAttributes(path);return true;}
+        catch(FileNotFoundException){return false;}catch(DirectoryNotFoundException){return false;}
     }
     public IDisposable AcquireRuntime() => Acquire("runtime.lock");
     private FileStream Acquire(string name)

@@ -284,6 +284,10 @@ internal static class PreparedDirectorRuntimeCandidateSmokeTests
             var image=fresh.FileName;fresh.FileName=Path.Combine(f.Python,"pythonw.exe");
             await RejectAsync(()=>{bind.Invoke(reopened,[fresh,nextRoot,CancellationToken.None]);return Task.CompletedTask;},"mutable reused descriptor cannot target original interpreter").ConfigureAwait(false);
             fresh.FileName=image;
+            var nestedOldRun=Path.Combine(nextRoot,"nested-new-run");
+            await RejectAsync(()=> (Task)_freshRun!.Invoke(reopened,[nestedOldRun,CancellationToken.None])!,
+                "actual held previous run ancestry cannot contain a new run").ConfigureAwait(false);
+            SmokeAssert.True(!Directory.Exists(nestedOldRun),"no new directory inside earlier held run");
             SmokeAssert.True(!fresh.ArgumentList.Contains(Path.Combine(snapshotRoot,"input")) && !fresh.ArgumentList.Contains(Path.Combine(snapshotRoot,"output"))
                 && !Directory.EnumerateFileSystemEntries(Path.Combine(nextRoot,"input")).Any()
                 && !Directory.EnumerateFileSystemEntries(Path.Combine(nextRoot,"output")).Any(),"fresh per-run empty media directories only");

@@ -160,6 +160,12 @@ internal sealed class PreparedDirectorRuntimeSnapshot : IDisposable
         Recheck(ct);root=Local(root);
         Require(!root.StartsWith(Root+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)
             && !Root.StartsWith(root+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase));
+        // Lexical distinction is insufficient on NTFS (e.g. an existing short alias).
+        // Compare the held actual parent ancestry against the retained code root and
+        // every previous fresh run in this snapshot lease before any new directory.
+        var parent=_scope.DirectoryFor(Path.GetDirectoryName(root)!);
+        Require(!parent.HasAncestor(_scope.DirectoryFor(Root).Last));
+        foreach(var prior in _runRoots)Require(!parent.HasAncestor(_scope.DirectoryFor(prior).Last));
         root=CreateNewRoot(root);
         return await PrepareRunAsync(root,ct).ConfigureAwait(false);
     }
@@ -171,6 +177,22 @@ internal sealed class PreparedDirectorRuntimeSnapshot : IDisposable
         return StartInfo(Root,Path.Combine(Root,"models-exact.yaml"));
     }
 
+    // Validate the actual fresh bound run and rebuild the trusted descriptor. The
+    // runtime never launches a mutable caller-selected executable, argv or environment.
+    internal ProcessStartInfo RequireRunBinding(ProcessStartInfo start,string root,CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(start);root=Local(root);Recheck(ct);
+        Require(_runRoots.Contains(root));RequireRunEmpty(root);
+        var expected=StartInfo(root,Path.Combine(root,"models-exact.yaml"));
+        Require(start.FileName==expected.FileName && start.WorkingDirectory==expected.WorkingDirectory
+            && !start.UseShellExecute && start.CreateNoWindow && start.RedirectStandardInput
+            && start.RedirectStandardOutput && start.RedirectStandardError && start.Arguments.Length==0
+            && start.ArgumentList.SequenceEqual(expected.ArgumentList)
+            && start.Environment.Count==expected.Environment.Count
+            && expected.Environment.All(pair=>start.Environment.TryGetValue(pair.Key,out var value)&&value==pair.Value));
+        // Return only the newly reconstructed closed descriptor, not the supplied instance.
+        return expected;
+    }
     private void RequireRunEmpty(string root)
     {
         foreach(var relative in RunDirectories)

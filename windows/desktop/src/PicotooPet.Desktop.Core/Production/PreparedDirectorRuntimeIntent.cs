@@ -54,3 +54,10 @@ internal sealed class PreparedDirectorRuntimeIntent : IDisposable
             _journal.CompareRuntimeMarker(_gpu,_current,null);
     }
 }
+
+/// <summary>Typed local, candidate-only prior identity. This is not a Core claim, a new
+/// approval, or evidence the former guard was clean. The trusted local recovery command
+/// must validate the exact reviewed outer/parent/diagnostic receipts and current HOLD.</summary>
+internal sealed record PreparedDirectorRuntimeCandidateRecovery(string RunId,string ManifestSha256,string PriorBuildSha256,
+    int ParentPid,long ParentCreationFiletime,int ChildPid,long ChildCreationFiletime,string MarkerSha256,
+    string OuterReceiptSha256,string ParentReceiptSha256,string DiagnosticSha256);

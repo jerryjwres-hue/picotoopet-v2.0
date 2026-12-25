@@ -14,7 +14,13 @@ namespace PicotooPet.Desktop.Services.ProductionReference;
 /// No prompt, production task, project material, renderer enrollment, signing, or publication.</summary>
 internal static class PreparedDirectorRuntimeCandidateCommand
 {
-    internal static async Task<int> RunAsync(string manifest,string expectedSha,string root,CancellationToken ct)
+    internal static Task<int> RunAsync(string manifest,string expectedSha,string root,CancellationToken ct)
+        =>RunCoreAsync(manifest,expectedSha,null,root,ct);
+
+    internal static Task<int> RunReuseAsync(string manifest,string expectedSha,string snapshotRoot,string root,CancellationToken ct)
+        =>RunCoreAsync(manifest,expectedSha,snapshotRoot,root,ct);
+
+    private static async Task<int> RunCoreAsync(string manifest,string expectedSha,string? snapshotRoot,string root,CancellationToken ct)
     {
         using var overall=CancellationTokenSource.CreateLinkedTokenSource(ct);overall.CancelAfter(TimeSpan.FromMinutes(20));
         ct=overall.Token;string stage="process_image";
@@ -22,20 +28,26 @@ internal static class PreparedDirectorRuntimeCandidateCommand
         {
             using var executable=await CoreWorkerChallengeClient.MeasureProcessImageAsync(ct).ConfigureAwait(false);
             stage="candidate_pins";
-            // The current real local GPU HOLD and existing shared journal are required, not changed.
+            // Exact existing HOLD and shared GPU lock before any snapshot/new run.
+            // An unresolved prior candidate marker cannot be bypassed by reuse or recopy.
             using var hold=P0ThreeShotAcceptanceGate.RequireRecoveryHoldAtPath(P0ThreeShotAcceptanceGate.DefaultPath);
+            var journal=new ProductionSubmissionJournal(ProductionSubmissionJournal.DefaultRoot);
+            using var gpu=journal.AcquireGpu();
             using var pins=await PreparedDirectorRuntimeCandidatePins.OpenAsync(manifest,expectedSha,ct).ConfigureAwait(false);
             stage="private_snapshot";
-            using var snapshot=await pins.PrepareSnapshotAsync(root,ct).ConfigureAwait(false);
-            var journal=new ProductionSubmissionJournal(ProductionSubmissionJournal.DefaultRoot);
+            root=PreparedDirectorRuntimeCandidatePaths.Local(root);
+            using var snapshot=snapshotRoot is null
+                ? await pins.PrepareSnapshotAsync(root,ct).ConfigureAwait(false)
+                : await pins.ReopenSnapshotAsync(snapshotRoot,ct).ConfigureAwait(false);
+            var start=snapshotRoot is null?snapshot.CreateStartInfo()
+                :await snapshot.CreateFreshRunAsync(root,ct).ConfigureAwait(false);
             stage="owned_runtime";
-            using var gpu=journal.AcquireGpu();
-            var result=await PreparedDirectorOwnedRuntime.ObserveCandidateAsync(pins,snapshot,journal,gpu,ct).ConfigureAwait(false);
+            var result=await PreparedDirectorOwnedRuntime.ObserveCandidateAsync(pins,snapshot,start,root,journal,gpu,ct).ConfigureAwait(false);
             stage="private_observation";
             await executable.RequireCurrentAsync(ct).ConfigureAwait(false);result["build_sha256"]=executable.Sha256;
-            await PreparedDirectorOwnedRuntime.WritePrivateAsync(Path.Combine(snapshot.Root,"candidate-observation.json"),
+            result["snapshot_reused"]=snapshotRoot is not null;
+            await PreparedDirectorOwnedRuntime.WritePrivateAsync(Path.Combine(root,"candidate-observation.json"),
                 CanonicalJson.Serialize(result),ct).ConfigureAwait(false);
-            // The observation is pending review, NOT an enrollment or a permission to render.
             Console.Out.WriteLine("PREPARED_DIRECTOR_RUNTIME_CANDIDATE=OBSERVED; REVIEW_REQUIRED; NO_POST; NO_ENROLLMENT");
             return 0;
         }
@@ -46,7 +58,6 @@ internal static class PreparedDirectorRuntimeCandidateCommand
         }
     }
 }
-
 // The same owned startup mechanism is the future P0 runtime provider boundary. The candidate
 // route observes and shuts it down; it has no transition into production or a generic client.
 internal static class PreparedDirectorOwnedRuntime
@@ -58,11 +69,11 @@ internal static class PreparedDirectorOwnedRuntime
     private static readonly TimeSpan StopBudget=TimeSpan.FromSeconds(10);
 
     internal static async Task<JsonObject> ObserveCandidateAsync(PreparedDirectorRuntimeCandidatePins pins,
-        PreparedDirectorRuntimeSnapshot snapshot,ProductionSubmissionJournal journal,ProductionSubmissionJournal.GpuLease gpu,CancellationToken ct)
+        PreparedDirectorRuntimeSnapshot snapshot,ProcessStartInfo start,string runRoot,ProductionSubmissionJournal journal,ProductionSubmissionJournal.GpuLease gpu,CancellationToken ct)
     {
-        gpu.RequireOwnedBy(journal);pins.RequirePrivateModelPins(ct);snapshot.Recheck(ct);
+        gpu.RequireOwnedBy(journal);pins.RequirePrivateModelPins(ct);
         PreparedDirectorRuntimeNetworkOwnership.RequirePortsIdle();
-        snapshot.RequireGuiInterpreterImage();var start=snapshot.CreateStartInfo();var runId=Guid.NewGuid().ToString("D");
+        snapshot.RequireGuiInterpreterImage();start=snapshot.RequireRunBinding(start,runRoot,ct);var runId=Guid.NewGuid().ToString("D");
         using var intent=journal.BeginPreparedDirectorRuntime(gpu,runId,snapshot.ManifestSha256,null);
         using var job=WindowsProcessJob.TryCreateSingleProcess()??throw new InvalidDataException("PREPARED_DIRECTOR_JOB_UNVERIFIED");
         _=job.RequireSingleProcessLimits();
@@ -84,7 +95,7 @@ internal static class PreparedDirectorOwnedRuntime
             intent.RecordOwnedProcess(process.Id,creation);identityRecorded=true;
             errorTask=stderr.ReadAsync(process.StandardError,pipeStop.Token);
             stage="before_permit";guard=new OwnedGuard(process,job,snapshot,creation,journal,gpu);
-            if(!job.AdoptSingle(process))throw new InvalidDataException("PREPARED_DIRECTOR_JOB_UNVERIFIED");
+            guard.Adopt();
             adopted=true;
             guard.Check(observeModules:false);
             monitor=guard.MonitorAsync(stopped);
@@ -122,7 +133,7 @@ internal static class PreparedDirectorOwnedRuntime
                 await process.StandardInput.BaseStream.WriteAsync("M"u8.ToArray(),stopped.Token).ConfigureAwait(false);
                 await process.StandardInput.BaseStream.FlushAsync(stopped.Token).ConfigureAwait(false);
                 process.StandardInput.Close();
-                var python=await ObservePythonAsync(snapshot,guard,outputTask,errorTask,stopped.Token).ConfigureAwait(false);
+                var python=await ObservePythonAsync(snapshot,runRoot,guard,outputTask,errorTask,stopped.Token).ConfigureAwait(false);
                 stage="actual_native_modules";
                 guard.Check(observeModules:true);
                 var native=await guard.MeasureObservedNativeAsync(stopped.Token).ConfigureAwait(false);
@@ -171,6 +182,7 @@ internal static class PreparedDirectorOwnedRuntime
             // interpreted as renderer failure or new authority. The marker is retired only if
             // every actual ownership check was trustworthy and strict stop was established.
             var monitorJoined=await JoinAsync(monitor).ConfigureAwait(false);
+            if(!monitorJoined)guard?.RecordMonitorJoinFailure();
             var outputClean=await JoinAsync(outputTask).ConfigureAwait(false);
             var errorClean=await JoinAsync(errorTask).ConfigureAwait(false);
             pipeStop.Cancel();
@@ -202,12 +214,13 @@ internal static class PreparedDirectorOwnedRuntime
                 Require((outputTask is null || outputTask.IsCompleted) && (errorTask is null || errorTask.IsCompleted));
                 var receipt=new JsonObject{["schema"]="picotoopet.prepared-director-runtime-diagnostic/1",
                     ["stage"]=stage,["clean_stop_verified"]=clean,["guard_failed"]=guard?.Failed??true,
+                    ["guard_first_failure"]=guard?.CopyFirstFailure(),
                     ["hresult"]=failure?.HResult??0,["stdout_characters"]=stdout.Count,["stderr_characters"]=stderr.Count,
                     ["stdout_truncated"]=stdout.Truncated,["stderr_truncated"]=stderr.Truncated,
                     ["candidate_only"]=true,["no_post"]=true,["enrollment_allowed"]=false};
-                await WritePrivateAsync(Path.Combine(snapshot.Root,"candidate-diagnostic.json"),CanonicalJson.Serialize(receipt),CancellationToken.None).ConfigureAwait(false);
-                await WritePrivateAsync(Path.Combine(snapshot.Root,"candidate-stdout-private.txt"),stdout.Bytes(),CancellationToken.None).ConfigureAwait(false);
-                await WritePrivateAsync(Path.Combine(snapshot.Root,"candidate-stderr-private.txt"),stderr.Bytes(),CancellationToken.None).ConfigureAwait(false);
+                await WritePrivateAsync(Path.Combine(runRoot,"candidate-diagnostic.json"),CanonicalJson.Serialize(receipt),CancellationToken.None).ConfigureAwait(false);
+                await WritePrivateAsync(Path.Combine(runRoot,"candidate-stdout-private.txt"),stdout.Bytes(),CancellationToken.None).ConfigureAwait(false);
+                await WritePrivateAsync(Path.Combine(runRoot,"candidate-stderr-private.txt"),stderr.Bytes(),CancellationToken.None).ConfigureAwait(false);
             }
             catch(Exception error)when(error is not OutOfMemoryException and not StackOverflowException){failure??=error;}
         }
@@ -233,20 +246,20 @@ internal static class PreparedDirectorOwnedRuntime
         await file.WriteAsync(bytes,ct).ConfigureAwait(false);file.Flush(flushToDisk:true);
     }
 
-    private static async Task<JsonObject> ObservePythonAsync(PreparedDirectorRuntimeSnapshot snapshot,OwnedGuard guard,Task output,Task error,CancellationToken ct)
+    private static async Task<JsonObject> ObservePythonAsync(PreparedDirectorRuntimeSnapshot snapshot,string runRoot,OwnedGuard guard,Task output,Task error,CancellationToken ct)
     {
-        var path=Path.Combine(snapshot.Root,"python-module-observation.json");
+        var path=Path.Combine(runRoot,"python-module-observation.json");
         while(!PreparedDirectorRuntimeCandidatePins.PathExists(path))
         {
             guard.CheckReady();CheckPipes(output,error);ct.ThrowIfCancellationRequested();await Task.Delay(100,ct).ConfigureAwait(false);
         }
         using var scope=new RuntimeFileScope();
-        var pin=scope.Pin(path,scope.DirectoryFor(snapshot.Root),1,MaxPythonObservation);
+        var pin=scope.Pin(path,scope.DirectoryFor(runRoot),1,MaxPythonObservation);
         var bytes=await pin.ReadBytesAsync(MaxPythonObservation,ct).ConfigureAwait(false);
         using var doc=PreparedDirectorJson.Parse(bytes,MaxPythonObservation);FinalVideoQaMediaProbe.RejectDuplicates(doc.RootElement);
         var value=doc.RootElement;PreparedDirectorJson.Exact(value,"path","pycache_prefix","site_loaded","dont_write_bytecode","modules");
         Require(value.GetProperty("site_loaded").ValueKind==JsonValueKind.False && value.GetProperty("dont_write_bytecode").ValueKind==JsonValueKind.True
-            && string.Equals(Local(PreparedDirectorJson.Text(value,"pycache_prefix")),Path.Combine(snapshot.Root,"cache","pycache"),StringComparison.OrdinalIgnoreCase));
+            && string.Equals(Local(PreparedDirectorJson.Text(value,"pycache_prefix")),Path.Combine(runRoot,"cache","pycache"),StringComparison.OrdinalIgnoreCase));
         var search=value.GetProperty("path");Require(search.ValueKind==JsonValueKind.Array && search.GetArrayLength() is >=5 and <=64);
         foreach(var directory in search.EnumerateArray())snapshot.RequirePrivateDirectory(Local(directory.GetString()!));
         var rows=value.GetProperty("modules");Require(rows.ValueKind==JsonValueKind.Array && rows.GetArrayLength() is >=1 and <=10000);
@@ -298,18 +311,66 @@ internal static class PreparedDirectorOwnedRuntime
     {
         private readonly object _lock=new();
         private readonly HashSet<string> _observed=new(StringComparer.OrdinalIgnoreCase);
+        private readonly PreparedDirectorRuntimeGuardEvidence _evidence=new();
         private PreparedDirectorRuntimePhase _phase=PreparedDirectorRuntimePhase.BeforePermit;
         private bool _failed,_exitedBeforeStop;
         internal bool Failed{get{lock(_lock)return _failed;}}
         internal bool ExitedBeforeStop{get{lock(_lock)return _exitedBeforeStop;}}
-        internal void Advance(PreparedDirectorRuntimePhase phase){lock(_lock){Require(!_failed && (int)phase>(int)_phase);_phase=phase;}}
+        internal JsonObject? CopyFirstFailure()=>_evidence.CopyFirst();
+        private void Fail(string stage,Exception error,JsonObject? actual)
+        {
+            lock(_lock)
+            {
+                _failed=true;
+                // A diagnostic shape error cannot swallow or replace the original failure.
+                try{_evidence.Record(stage,error.HResult,actual);}
+                catch(InvalidDataException){_evidence.Record(stage,error.HResult,null);}
+            }
+        }
+        internal void RecordMonitorJoinFailure()=>Fail("monitor_join",new InvalidDataException("PREPARED_DIRECTOR_MONITOR_UNVERIFIED"),null);
+        private static void ChildFacts(JsonObject facts,uint pid,uint parent,string? basename)
+        {
+            facts["observed_pid"]=pid;facts["observed_parent_pid"]=parent;
+            PreparedDirectorRuntimeGuardEvidence.AddIdentity(facts,"observed_basename",basename);
+        }
+        private static void MergeFacts(JsonObject facts,JsonObject observed)
+        {
+            foreach(var pair in observed)facts[pair.Key]=pair.Value?.DeepClone();
+        }
+
+        internal void Adopt()
+        {
+            lock(_lock)
+            {
+                var stage="job_adopt";var facts=new JsonObject();
+                try
+                {
+                    Require(job.AdoptSingleObserved(process,(pid,parent,name)=>
+                    {stage="child_identity";ChildFacts(facts,pid,parent,name);}));
+                }
+                catch(Exception error){Fail(stage,error,facts);throw;}
+            }
+        }
+        internal void Advance(PreparedDirectorRuntimePhase phase)
+        {
+            lock(_lock)
+            {
+                try{Require(!_failed && (int)phase>(int)_phase);_phase=phase;}
+                catch(Exception error){Fail("phase_transition",error,null);throw;}
+            }
+        }
         internal bool HasListener()
         {
             Check(observeModules:false);
             lock(_lock)
             {
-                try{return PreparedDirectorRuntimeNetworkOwnership.HasOwnedListener(process.Id);}
-                catch{_failed=true;throw;}
+                var stage="listener_owner";var facts=new JsonObject();
+                try
+                {
+                    return PreparedDirectorRuntimeNetworkOwnership.HasOwnedListenerObserved(process.Id,(reason,row)=>
+                    {stage=reason;MergeFacts(facts,row);});
+                }
+                catch(Exception error){Fail(stage,error,facts);throw;}
             }
         }
         internal void CheckReady()=>Check(observeModules:false);
@@ -317,29 +378,56 @@ internal static class PreparedDirectorOwnedRuntime
         {
             lock(_lock)
             {
+                var stage="gpu_lease";var facts=new JsonObject();
                 try
                 {
-                    Require(!_failed);gpu.RequireOwnedBy(journal);process.Refresh();
-                    if(process.HasExited && job.RequireTotalProcessCount()==1 && job.RequireTerminatedProcessCount()==0)
-                        {_exitedBeforeStop=true;throw new OwnedExitedException();}
-                    Require(!process.HasExited && process.StartTime.ToUniversalTime().ToFileTimeUtc()==creation
-                        && StringComparer.OrdinalIgnoreCase.Equals(process.MainModule?.FileName,snapshot.PythonExecutable)
-                        && job.RequireActiveProcessCount()==1 && job.RequireTotalProcessCount()==1 && job.RequireTerminatedProcessCount()==0);
-                    _=job.RequireSingleProcessLimits();WindowsProcessJob.RequireNoObservedChild(process.Id);
-                    PreparedDirectorRuntimeNetworkOwnership.RequireOwned(process.Id,_phase);
+                    Require(!_failed);gpu.RequireOwnedBy(journal);
+                    stage="process_identity";process.Refresh();facts["process_id"]=process.Id;
+                    var exited=process.HasExited;
+                    stage="job_accounting";
+                    var accounting=job.RequireSingleProcessAccounting();
+                    facts["job_active"]=accounting.Active;facts["job_total"]=accounting.Total;
+                    facts["job_limit_terminated"]=accounting.LimitTerminated;
+                    if(exited && accounting.Total==1 && accounting.LimitTerminated==0)
+                    {_exitedBeforeStop=true;throw new OwnedExitedException();}
+                    stage="process_identity";Require(!exited);
+                    var actualCreation=process.StartTime.ToUniversalTime().ToFileTimeUtc();
+                    if(actualCreation>0)facts["creation_filetime"]=actualCreation;
+                    var image=process.MainModule?.FileName;
+                    if(actualCreation!=creation||!StringComparer.OrdinalIgnoreCase.Equals(image,snapshot.PythonExecutable))
+                    {
+                        PreparedDirectorRuntimeGuardEvidence.AddIdentity(facts,"observed_path",image);Require(false);
+                    }
+                    stage="job_accounting";Require(accounting.Active==1&&accounting.Total==1&&accounting.LimitTerminated==0);
+                    stage="job_limits";var limits=job.RequireSingleProcessLimits();
+                    facts["job_limit_flags"]=limits.LimitFlags;facts["job_active_limit"]=limits.ActiveLimit;
+                    stage="child_table";WindowsProcessJob.RequireNoObservedChildWithEvidence(process.Id,(pid,parent,name)=>
+                    {stage="child_identity";ChildFacts(facts,pid,parent,name);});
+                    stage="endpoint_table";PreparedDirectorRuntimeNetworkOwnership.RequireOwnedObserved(process.Id,_phase,(reason,row)=>
+                    {stage=reason;MergeFacts(facts,row);});
                     if(_phase!=PreparedDirectorRuntimePhase.BeforePermit)
-                        PreparedDirectorRuntimeNetworkOwnership.RequireCandidateParentPeer(process.Id,Environment.ProcessId);
-                    if(observeModules)ObserveModules();
+                    {
+                        stage="endpoint_peer";PreparedDirectorRuntimeNetworkOwnership.RequireCandidateParentPeerObserved(process.Id,Environment.ProcessId,(reason,row)=>
+                        {stage=reason;MergeFacts(facts,row);});
+                    }
+                    if(observeModules){stage="module_inventory";ObserveModules(ref stage,facts);}
                 }
                 catch(OwnedExitedException){throw;}
-                catch{_failed=true;throw;}
+                catch(Exception error){Fail(stage,error,facts);throw;}
             }
         }
         internal void RequireInterpreterImage()
         {
             lock(_lock)
             {
-                if(!_observed.Contains(snapshot.PythonExecutable) || !_observed.Contains(Path.Combine(snapshot.Root,"python","python313.dll"))){_failed=true;throw new InvalidDataException("PREPARED_DIRECTOR_INTERPRETER_IMAGE_UNVERIFIED");}
+                var gui=_observed.Contains(snapshot.PythonExecutable);
+                var dll=_observed.Contains(Path.Combine(snapshot.Root,"python","python313.dll"));
+                if(!gui||!dll)
+                {
+                    var error=new InvalidDataException("PREPARED_DIRECTOR_INTERPRETER_IMAGE_UNVERIFIED");
+                    Fail("interpreter_image",error,new JsonObject{["module_count"]=_observed.Count,
+                        ["expected_image_observed"]=gui,["expected_dll_observed"]=dll});throw error;
+                }
             }
         }
         internal async Task MonitorAsync(CancellationTokenSource stop)
@@ -361,42 +449,66 @@ internal static class PreparedDirectorOwnedRuntime
             return path.StartsWith(Path.Combine(windows,"System32")+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)
                 || path.StartsWith(Path.Combine(windows,"WinSxS")+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase);
         }
-        private void ObserveModules()
+        private void ObserveModules(ref string stage,JsonObject facts)
         {
             foreach(ProcessModule module in process.Modules)
             {
-                var path=Local(module.FileName);
+                facts["module_count"]=_observed.Count;stage="module_scope";
+                var observed=module.FileName;
+                PreparedDirectorRuntimeGuardEvidence.AddIdentity(facts,"observed_path",observed);
+                var path=Local(observed);
                 Require(snapshot.TryRequirePrivateModule(path,out _) || IsObservedWindowsPath(path));
-                _observed.Add(path);Require(_observed.Count<=1024);
+                facts.Remove("observed_path");facts.Remove("identity_unavailable");
+                stage="module_inventory";_observed.Add(path);facts["module_count"]=_observed.Count;Require(_observed.Count<=1024);
             }
             Require(_observed.Count>0);
         }
         internal async Task<JsonArray> MeasureObservedNativeAsync(CancellationToken ct)
         {
             string[] observed;lock(_lock)observed=_observed.OrderBy(static path=>path,StringComparer.Ordinal).ToArray();
-            var rows=new JsonArray();long total=0;
-            foreach(var path in observed)
+            var rows=new JsonArray();long total=0;string? observedPath=null;
+            try
             {
-                ct.ThrowIfCancellationRequested();
-                if(snapshot.TryRequirePrivateModule(path,out var sha))
+                foreach(var path in observed)
                 {
-                    rows.Add(new JsonObject{["path"]=Path.GetRelativePath(snapshot.Root,path).Replace('\\','/'),
-                        ["scope"]="private_snapshot",["sha256"]=sha});continue;
+                    ct.ThrowIfCancellationRequested();observedPath=path;
+                    if(snapshot.TryRequirePrivateModule(path,out var sha))
+                    {
+                        rows.Add(new JsonObject{["path"]=Path.GetRelativePath(snapshot.Root,path).Replace('\\','/'),
+                            ["scope"]="private_snapshot",["sha256"]=sha});continue;
+                    }
+                    Require(IsObservedWindowsPath(path));
+                    // System-managed DLLs may be hard-linked. This observed identity is deliberately
+                    // not treated as an ordinary private file or a new production authorization.
+                    var attributes=File.GetAttributes(path);Require((attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint))==0);
+                    var before=new FileInfo(path);var length=before.Length;var written=before.LastWriteTimeUtc;
+                    Require(length>0 && length<=2L<<30);total=checked(total+length);Require(total<=4L<<30);
+                    using var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read,64<<10,FileOptions.SequentialScan);
+                    Require(file.Length==length);
+                    var digest=Convert.ToHexStringLower(await SHA256.HashDataAsync(file,ct).ConfigureAwait(false));
+                    var after=new FileInfo(path);Require(file.Length==length&&after.Length==length&&after.LastWriteTimeUtc==written);
+                    rows.Add(new JsonObject{["path"]=path,["scope"]="observed_windows_not_allowlisted",["bytes"]=length,["sha256"]=digest});
                 }
-                Require(IsObservedWindowsPath(path));
-                // System-managed DLLs may be hard-linked. This observed identity is deliberately
-                // not treated as an ordinary private file or a new production authorization.
-                var attributes=File.GetAttributes(path);Require((attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint))==0);
-                var before=new FileInfo(path);var length=before.Length;var written=before.LastWriteTimeUtc;
-                Require(length>0 && length<=2L<<30);total=checked(total+length);Require(total<=4L<<30);
-                using var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read,64<<10,FileOptions.SequentialScan);
-                Require(file.Length==length);
-                var digest=Convert.ToHexStringLower(await SHA256.HashDataAsync(file,ct).ConfigureAwait(false));
-                var after=new FileInfo(path);Require(file.Length==length&&after.Length==length&&after.LastWriteTimeUtc==written);
-                rows.Add(new JsonObject{["path"]=path,["scope"]="observed_windows_not_allowlisted",["bytes"]=length,["sha256"]=digest});
+                return rows;
             }
-            return rows;
+            catch(OperationCanceledException)when(ct.IsCancellationRequested){throw;}
+            catch(Exception error)
+            {
+                var facts=new JsonObject{["module_count"]=rows.Count};
+                PreparedDirectorRuntimeGuardEvidence.AddIdentity(facts,"observed_path",observedPath);
+                Fail("native_measurement",error,facts);throw;
+            }
         }
-        internal void RequireSameObservedNative(JsonArray measured){lock(_lock)Require(measured.Count==_observed.Count);}
+        internal void RequireSameObservedNative(JsonArray measured)
+        {
+            lock(_lock)
+            {
+                if(measured.Count!=_observed.Count)
+                {
+                    var error=new InvalidDataException("PREPARED_DIRECTOR_NATIVE_MODULE_SET_CHANGED");
+                    Fail("module_inventory",error,new JsonObject{["module_count"]=_observed.Count});throw error;
+                }
+            }
+        }
     }
 }
