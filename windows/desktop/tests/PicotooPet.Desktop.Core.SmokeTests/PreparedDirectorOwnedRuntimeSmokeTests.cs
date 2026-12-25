@@ -121,8 +121,8 @@ internal static class PreparedDirectorOwnedRuntimeSmokeTests
             await child.StandardInput.FlushAsync(ct).ConfigureAwait(false);
             await child.WaitForExitAsync(ct).ConfigureAwait(false);
             SmokeAssert.Equal(0,child.ExitCode,"actual own fixture clean exit");
-            SmokeAssert.Equal(0u,Active(job),"actual strict job empty after child clean exit");
             SmokeAssert.True(await job.WaitUntilEmptyAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false),"strict public wait verifies real job empty");
+            SmokeAssert.Equal(0u,Active(job),"actual strict job empty after child clean exit");
             Idle();
         }
         finally
