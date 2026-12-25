@@ -156,6 +156,133 @@ internal static class PreparedDirectorRuntimeRecoverySmokeTests
         throw new InvalidOperationException("RUNTIME_RECOVERY_ACCEPTED_INVALID: duplicate receipt field");
     }
 
+    // New closed reuse failure only. All identities below are invented, and the archive
+    // and marker operations use one actual temporary journal, never the live default root.
+    internal static void RunReuseRecovery()
+    {
+        var desktop=typeof(P0MediaWorkerHost).Assembly;
+        var proof=desktop.GetType("PicotooPet.Desktop.Services.ProductionReference.PreparedDirectorRuntimeRecoveryProof");
+        var parseReuse=proof?.GetMethod("ParseReuse",BindingFlags.NonPublic|BindingFlags.Static);
+        _parse=proof?.GetMethod("Parse",BindingFlags.NonPublic|BindingFlags.Static);
+        _reconcile=typeof(ProductionSubmissionJournal).GetMethod("ReconcilePreparedDirectorCandidateRuntime",BindingFlags.NonPublic|BindingFlags.Instance);
+        SmokeAssert.True(parseReuse is not null && _parse is not null && _reconcile is not null,
+            "PREPARED_DIRECTOR_REUSE_RECOVERY_RED: exact reuse failure proof absent");
+        const string reuseRun="30000000-0000-4000-8000-000000000101";
+        const int reuseParent=12001,reuseChild=12002,recoveryParent=11501;
+        const long recoveryCreation=134000000000020000,reuseParentCreation=134000000000030000,reuseChildCreation=134000000000040000;
+        const int canceled=unchecked((int)0x8013153b);
+        var root=Path.Combine(Path.GetFullPath(Path.GetTempPath()),"PicotooPet-R9-reuse-recovery-synthetic-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var journal=new ProductionSubmissionJournal(root);var markerPath=Path.Combine(root,MarkerName);
+            void Current()=>SmokeAssert.True(journal.Pending(pruneSettled:false).Count==0,"callback outside journal lock");
+            using(var gpu=journal.AcquireGpu())
+            using(var intent=journal.BeginPreparedDirectorRuntime(gpu,RunId,Pin("manifest"),null))
+            {intent.MarkStartIssued();intent.RecordOwnedProcess(Child,ChildCreation);}
+            var marker=File.ReadAllBytes(markerPath);var priorProof=MakeProof(Hash(marker));
+            var old=Parse(priorProof);
+            _reconcile!.Invoke(journal,[old,(Action)Current]);
+            var archivePath=Path.Combine(root,ArchiveName);var intentPath=Path.Combine(root,ReceiptName);
+            var oldArchive=File.ReadAllBytes(archivePath);var oldIntent=File.ReadAllBytes(intentPath);
+            SmokeAssert.True(marker.AsSpan().SequenceEqual(oldArchive),"prior actual archived byte identity");
+            var priorRecovery=new JsonObject{
+                ["scope"]="R9_OFFICIAL_EXACT_CANDIDATE_RECOVERY",["state"]="ARCHIVED_PENDING_INDEPENDENT_REVIEW",
+                ["source"]=new string('b',40),["github_run_id"]="1234568",["build_sha256"]=Pin("reuse-build"),
+                ["manifest_sha256"]=Pin("manifest"),["prior_run_id"]=RunId,
+                ["prior_outer_receipt_sha256"]=Hash(Raw(priorProof.Outer)),["prior_parent_receipt_sha256"]=Hash(Raw(priorProof.Parent)),
+                ["prior_diagnostic_sha256"]=Hash(Raw(priorProof.Diagnostic)),["prior_marker_sha256"]=Hash(oldArchive),
+                ["own_parent_pid"]=recoveryParent,["own_parent_creation_filetime"]=recoveryCreation,["sample_count"]=2,
+                ["exit_code"]=0,["forced_stop"]=false,["parent_exited"]=true,["unexpected_processes"]=new JsonArray(),
+                ["remaining_child_count"]=0,["protected_count"]=40,["protected_unchanged"]=true,["official_payload_unchanged"]=true,
+                ["fixed_ports_idle"]=true,["prior_identities_absent"]=true,["runtime_uncertainty_marker_absent"]=true,
+                ["archive_marker_sha256"]=Hash(oldArchive),["archive_intent_sha256"]=Hash(oldIntent),["archive_verified"]=true,
+                ["prior_guard_failed"]=true,["prior_clean_stop_verified"]=false,["no_post"]=true,
+                ["runtime_readiness_verified"]=false,["enrollment_allowed"]=false,["render_or_post_allowed"]=false,
+                ["failure"]=null,["entry_failure_fixed"]=null,["elapsed_ms"]=800};
+            var recoveryRaw=Raw(priorRecovery);
+            using(var gpu=journal.AcquireGpu())
+            using(var intent=journal.BeginPreparedDirectorRuntime(gpu,reuseRun,Pin("manifest"),null))
+            {intent.MarkStartIssued();intent.RecordOwnedProcess(reuseChild,reuseChildCreation);}
+            var newMarker=File.ReadAllBytes(markerPath);
+
+            Fixture Reuse()
+            {
+                var f=MakeProof(Hash(newMarker));
+                f.Outer["scope"]="R9_OFFICIAL_ISOLATED_CONTROLLED_RUNTIME_REUSE";
+                f.Outer["source"]=new string('b',40);f.Outer["github_run_id"]="1234568";f.Outer["build_sha256"]=Pin("reuse-build");
+                f.Outer["prior_recovery_receipt_sha256"]=Hash(recoveryRaw);f.Outer["prior_archive_marker_sha256"]=Hash(oldArchive);
+                f.Outer["prior_archive_intent_sha256"]=Hash(oldIntent);f.Outer["prior_archive_unchanged"]=true;f.Outer["snapshot_reuse_requested"]=true;
+                f.Outer["own_parent_pid"]=reuseParent;f.Outer["own_child_pid"]=reuseChild;f.Outer["child_creation_filetime"]=reuseChildCreation;
+                f.Outer["runtime_run_id"]=reuseRun;f.Outer["exit_code"]=null;f.Outer["entry_failure_fixed"]=null;
+                f.Outer["failure"]=new JsonObject{["stage"]="watchdog",["code"]="R9_OWN_PARENT_IDENTITY_CHANGED",["hresult"]=HResult};
+                f.Parent["pid"]=reuseParent;f.Parent["creation_filetime"]=reuseParentCreation;f.Parent["mode"]="--p0-prepared-runtime-candidate-reuse";
+                f.Parent["exe_sha256"]=Pin("reuse-build");
+                f.Diagnostic["hresult"]=canceled;f.Outer["diagnostic_summary"]!["hresult"]=canceled;
+                f.Diagnostic["guard_first_failure"]=new JsonObject{["schema"]="picotoopet.prepared-director-guard-failure/1",["stage"]="module_scope",["hresult"]=HResult,
+                    ["facts"]=new JsonObject{["creation_filetime"]=reuseChildCreation,["process_id"]=reuseChild,["job_active"]=1,["job_total"]=1,
+                        ["job_active_limit"]=1,["job_limit_terminated"]=0,["job_limit_flags"]=8200,["module_count"]=6,
+                        ["observed_path"]=@"C:\synthetic\exact-host-module.dll"}};
+                f.Outer["diagnostic_summary"]!["guard_first_failure"]=new JsonObject{["stage"]="module_scope",["hresult"]=HResult,["fact_count"]=9};
+                f.Outer["diagnostic_sha256"]=Hash(Raw(f.Diagnostic));
+                return f;
+            }
+            object Read(Fixture f,byte[]? previous=null,byte[]? archive=null,byte[]? intent=null)
+            {
+                var o=Raw(f.Outer);var p=Raw(f.Parent);
+                return parseReuse!.Invoke(null,[o,Hash(o),p,Hash(p),Raw(f.Diagnostic),f.MarkerSha,
+                    previous??recoveryRaw,archive??oldArchive,intent??oldIntent])!;
+            }
+            var valid=Reuse();SmokeAssert.True(Read(valid) is not null,"actual null exit in precisely closed reuse failure proof");
+            Deny(()=>Parse(valid),"old #775 parser remains closed");
+            Deny(()=>Read(priorProof),"reuse parser cannot accept original candidate scope");
+            void Changed(string field,JsonNode? value)
+            {var f=Reuse();f.Outer[field]=value;Deny(()=>Read(f),"reuse altered "+field);}
+            Changed("exit_code",0);Changed("exit_code",3);Changed("prior_archive_unchanged",false);
+            Changed("snapshot_reuse_requested",false);Changed("prior_recovery_receipt_sha256",Pin("wrong-previous"));
+            Changed("prior_archive_marker_sha256",Pin("wrong-archive"));Changed("prior_archive_intent_sha256",Pin("wrong-intent"));
+            Changed("parent_exited",false);Changed("child_exited",false);Changed("fixed_ports_idle",false);
+            Changed("verified_child_marker",false);Changed("forced_stop",true);Changed("listener_samples",1);
+            Changed("parent_endpoint_samples",1);Changed("remaining_child_count",1);
+            Changed("unexpected_processes",new JsonArray(new JsonObject{["pid"]=321}));
+            Changed("runtime_readiness_verified",true);Changed("entry_failure_fixed",new JsonObject{["stage"]="owned_runtime",["hresult_hex"]="80131501"});
+            var wrong=Reuse();wrong.Outer["failure"]!["code"]="R9_OTHER";Deny(()=>Read(wrong),"null exit only exact watchdog identity race");
+            wrong=Reuse();wrong.Outer["failure"]!["stage"]="actual_candidate_receipt";Deny(()=>Read(wrong),"null exit cannot substitute ordinary failure code");
+            wrong=Reuse();wrong.Diagnostic["guard_failed"]=false;wrong.Outer["diagnostic_summary"]!["guard_failed"]=false;
+            wrong.Outer["diagnostic_sha256"]=Hash(Raw(wrong.Diagnostic));Deny(()=>Read(wrong),"actual prior strict guard failed");
+            wrong=Reuse();wrong.Diagnostic["guard_first_failure"]!["facts"]!["process_id"]=reuseParent;
+            wrong.Outer["diagnostic_sha256"]=Hash(Raw(wrong.Diagnostic));Deny(()=>Read(wrong),"first-failure child identity exact");
+            wrong=Reuse();wrong.Diagnostic["guard_first_failure"]!["facts"]!["job_limit_terminated"]=1;
+            wrong.Outer["diagnostic_sha256"]=Hash(Raw(wrong.Diagnostic));Deny(()=>Read(wrong),"contradictory observed strict job");
+            wrong=Reuse();wrong.Outer["diagnostic_summary"]!["guard_first_failure"]!["fact_count"]=8;
+            Deny(()=>Read(wrong),"actual bounded first-failure summary");
+            wrong=Reuse();wrong.Diagnostic["guard_first_failure"]!["facts"]!["raw_error"]="unadmitted field";
+            wrong.Outer["diagnostic_summary"]!["guard_first_failure"]!["fact_count"]=10;
+            wrong.Outer["diagnostic_sha256"]=Hash(Raw(wrong.Diagnostic));Deny(()=>Read(wrong),"closed measured failure facts");
+            wrong=Reuse();wrong.Outer["failure"]!["hresult"]=0;Deny(()=>Read(wrong),"no fabricated successful watchdog code");
+            wrong=Reuse();wrong.Parent["creation_filetime"]=reuseChildCreation+1;Deny(()=>Read(wrong),"parent cannot postdate child");
+            wrong=Reuse();var changedPrevious=priorRecovery.DeepClone().AsObject();changedPrevious["state"]="HELD";
+            var rawPrevious=Raw(changedPrevious);wrong.Outer["prior_recovery_receipt_sha256"]=Hash(rawPrevious);
+            Deny(()=>Read(wrong,previous:rawPrevious),"previous archive claimed but no verified old recovery");
+            wrong=Reuse();var changedIntent=JsonNode.Parse(oldIntent)!.AsObject();changedIntent["prior_clean_stop_verified"]=true;
+            var rawIntent=Raw(changedIntent);changedPrevious=priorRecovery.DeepClone().AsObject();changedPrevious["archive_intent_sha256"]=Hash(rawIntent);
+            rawPrevious=Raw(changedPrevious);wrong.Outer["prior_recovery_receipt_sha256"]=Hash(rawPrevious);wrong.Outer["prior_archive_intent_sha256"]=Hash(rawIntent);
+            Deny(()=>Read(wrong,previous:rawPrevious,intent:rawIntent),"self-consistent forged previous clean-stop claim");
+            SmokeAssert.True(File.ReadAllBytes(markerPath).AsSpan().SequenceEqual(newMarker),"pure negative reuse checks do not alter marker");
+            var verified=Read(valid);_reconcile!.Invoke(journal,[verified,(Action)Current]);
+            var newArchive=Path.Combine(root,"prepared-director-runtime-reconciled-"+reuseRun+".marker.json");
+            SmokeAssert.True(!File.Exists(markerPath)&&File.ReadAllBytes(newArchive).AsSpan().SequenceEqual(newMarker),"exact new candidate marker archive only");
+            SmokeAssert.True(File.ReadAllBytes(archivePath).AsSpan().SequenceEqual(oldArchive)&&File.ReadAllBytes(intentPath).AsSpan().SequenceEqual(oldIntent),
+                "prior actual archive and durable intent unchanged");
+        }
+        finally
+        {
+            if(Directory.Exists(root)&&Path.GetDirectoryName(root)==Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()))
+                && Path.GetFileName(root).StartsWith("PicotooPet-R9-reuse-recovery-synthetic-",StringComparison.Ordinal)
+                && (File.GetAttributes(root)&FileAttributes.ReparsePoint)==0)Directory.Delete(root,recursive:true);
+        }
+    }
+
     private static void CheckJournal(string root)
     {
         (ProductionSubmissionJournal Journal,string Path,byte[] Raw) Create(string name,string? revision=null,int child=Child)

@@ -33,7 +33,7 @@ concurrency:
 
 jobs:
   impact:
-    if: github.ref != 'refs/heads/validation/local-editorial-playback-admission-r6-red-retry1-20261224' && github.ref != 'refs/heads/validation/local-editorial-playback-admission-r6-green-retry1-20261224' && github.ref != 'refs/heads/validation/r9-prepared-director-native-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-native-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-journal-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-journal-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-availability-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-availability-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-claim-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-claim-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-reservation-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-reservation-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-renderer-terminal-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-renderer-terminal-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-completion-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-completion-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-continuation-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-continuation-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-retry-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-retry-codec-green-local-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-retry-local-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-core-transport-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-core-transport-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-host-bridge-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-host-bridge-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-local-selection-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-local-selection-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-owned-runtime-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-owned-runtime-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-owned-runtime-gui-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-runtime-candidate-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-runtime-candidate-green-20261225'
+    if: github.ref != 'refs/heads/validation/local-editorial-playback-admission-r6-red-retry1-20261224' && github.ref != 'refs/heads/validation/local-editorial-playback-admission-r6-green-retry1-20261224' && github.ref != 'refs/heads/validation/r9-prepared-director-native-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-native-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-journal-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-journal-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-availability-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-availability-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-claim-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-claim-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-reservation-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-reservation-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-renderer-terminal-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-renderer-terminal-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-completion-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-completion-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-continuation-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-continuation-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-retry-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-retry-codec-green-local-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-retry-local-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-core-transport-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-core-transport-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-host-bridge-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-host-bridge-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-local-selection-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-local-selection-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-owned-runtime-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-owned-runtime-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-owned-runtime-gui-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-runtime-candidate-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-runtime-candidate-green-20261225' && github.ref != 'refs/heads/validation/r9-reviewed-host-security-reuse-recovery-red-20261225'
     name: Detect Windows impact
     runs-on: ubuntu-22.04
     timeout-minutes: 5
@@ -3612,6 +3612,169 @@ jobs:
           $exact = @($lines | Where-Object { $_ -ceq 'PREPARED_DIRECTOR_RUNTIME_CANDIDATE=PASS; PINNED_TEMP_SNAPSHOT_AND_MARKER; NO_RUNTIME_EXECUTED' })
           if ($code -ne 0 -or $exact.Count -ne 1) { throw "PREPARED_DIRECTOR_RUNTIME_CANDIDATE_TARGETED_GREEN_NOT_PROVEN; EXIT=$code" }
           Write-Host 'PREPARED_DIRECTOR_RUNTIME_CANDIDATE_TARGETED_GREEN_CONFIRMED; PINNED_TEMP_ONLY; NO_RUNTIME_EXECUTED; NO_RENDERER; NO_MEDIA; NO_LIVE_AUTHORITY; FORMAL_RELEASE=NO'
+          $global:LASTEXITCODE = 0
+          exit 0
+
+  # R9 tests-only reviewed-host lease, exact reuse-failure proof and retained parent observation baseline.
+  prepared-director-reviewed-host-security-reuse-recovery-r9-red:
+    if: github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/validation/r9-reviewed-host-security-reuse-recovery-red-20261225' && inputs.runner_target == 'windows-2025'
+    name: Prepared director exact reviewed-host and reuse-recovery baseline RED
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      CI: "true"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+      - name: Verify exact hosted manual ref, reviewed tests and frozen product trees
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = 'f4ab2f35c98bd84a2147372c50f9d71d0ca2ada5'
+          $branch = 'validation/r9-reviewed-host-security-reuse-recovery-red-20261225'
+          $ref = "refs/heads/$branch"
+          $repo = 'jerryjwres-hue/picotoopet-v2.0'
+          $head = (git rev-parse HEAD).Trim()
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_REPOSITORY -cne $repo -or
+              $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REF -cne $ref -or
+              $env:GITHUB_REF_NAME -cne $branch -or $env:GITHUB_WORKFLOW_REF -cne "$repo/.github/workflows/windows-control-center-ci.yml@$ref" -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:GITHUB_HEAD_REF -or $head -cnotmatch '^[a-f0-9]{40}$' -or
+              $head -cne $env:GITHUB_SHA -or $head -cne $env:GITHUB_WORKFLOW_SHA) {
+            throw 'PREPARED_DIRECTOR_REVIEWED_HOST_RECOVERY_BASELINE_RED_CONTEXT_MISMATCH'
+          }
+          $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          if ($event.repository.full_name -cne $repo -or $event.ref -cnotin @($branch,$ref) -or
+              $event.PSObject.Properties.Name -contains 'pull_request' -or $event.inputs.runner_target -cne 'windows-2025') {
+            throw 'PREPARED_DIRECTOR_REVIEWED_HOST_RECOVERY_BASELINE_RED_WRONG_EVENT'
+          }
+          $parent = @(git cat-file -p HEAD | Select-String -Pattern '^parent ([a-f0-9]{40})$')
+          if ($parent.Count -ne 1 -or $parent[0].Matches[0].Groups[1].Value -cne $base) {
+            throw 'PREPARED_DIRECTOR_REVIEWED_HOST_RECOVERY_BASELINE_RED_SOURCE_MISMATCH'
+          }
+          $expected = @(
+            '.github/workflows/windows-control-center-ci.yml',
+            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorReviewedHostSecuritySmokeTests.cs',
+            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorRuntimeRecoverySmokeTests.cs',
+            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/Program.cs',
+            'windows/desktop/tests/fixtures/Test-PreparedDirectorParentObservation.ps1'
+          )
+          $changes = @(git diff --name-only "$base..HEAD")
+          if ($LASTEXITCODE -ne 0 -or @(Compare-Object $expected $changes -CaseSensitive).Count -ne 0) {
+            throw 'PREPARED_DIRECTOR_REVIEWED_HOST_RECOVERY_BASELINE_RED_EXTRA_CHANGE'
+          }
+          foreach ($pair in @(
+            @{ path = 'windows/desktop/src'; tree = 'b881a0051a25b19fbe436910b983b525c7e46bdf' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/MasterVideoProcessRunner.cs'; tree = '935f5f71e6a70bb9eed4ed48007ac99e08d2c459' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeNetworkOwnership.cs'; tree = 'e003e5e02b2d099d896143b701b2ef977d42767a' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorPinnedLocalSelection.cs'; tree = 'd8cd41a431e65f0c4bd677c6be236a95a785a4b6' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/P0MediaWorkerHost.cs'; tree = '178df1880732b2fdd7392e4d13b674206de77e66' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorHostBridge.cs'; tree = '4c2bb4c1b641ad65ee23f65ad0e191edd8394d4d' },
+            @{ path = 'windows/desktop/native'; tree = '4aaab6018ba125700a6207e0e84c3b357f5f5108' },
+            @{ path = 'windows/desktop/release'; tree = '5f4f2ae79a283b3ee2b65a55f069e52133d3d3b9' },
+            @{ path = 'src'; tree = '986196c591233b7b567c75cc346caade61e53cb9' },
+            @{ path = 'contracts'; tree = 'b13814015a3367d4c5aa30b7917aeeac275a9dfe' },
+            @{ path = 'tests'; tree = 'b2c19ffe94cec44b0bbcabb2777705e27c5dc85d' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj'; tree = '603e04ca1ff2a1010629a53db88f7de2f4ba8b42' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/Program.cs'; tree = '33e55baea96e899b94cf03171af9c0faff0ba7d7' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorAvailabilitySmokeTests.cs'; tree = 'e2d481dba8ebe1feabde8275662265be3f67fbd7' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorClaimWitnessSmokeTests.cs'; tree = '213705a514542e908e83473ee858144795acbfbc' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorReservationWitnessSmokeTests.cs'; tree = '29b47f482dd627eb03c0f4a5b4bd29308e7e4af4' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorCompletionSmokeTests.cs'; tree = '0350a26a8a07a6578284495971ee0429b89efbfd' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorRendererWireSmokeTests.cs'; tree = 'ed6e2474c4a586e50557fb64a2452ff64d77a22c' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorOwnedRuntimeSmokeTests.cs'; tree = '16971b45108f311193461699f0d89e03e6d96d83' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorRuntimeCandidateSmokeTests.cs'; tree = '52203aad94567716246ea89a5b7273e75af72aa1' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorLocalSelectionSmokeTests.cs'; tree = 'bb952c37f21774b381451817e9e915f9b6d403ea' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorHostBridgeSmokeTests.cs'; tree = '3801deb4b874a1e30422f51b6b7b17a285c7a9c1' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorCoreTransportSmokeTests.cs'; tree = 'a112e7c0925b06bb464c46033d16bcf003877948' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorRetryWitnessSmokeTests.cs'; tree = 'b0ba81936e0a012eb87c86272ea140a82733d761' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorLeaseContinuationSmokeTests.cs'; tree = '0f3a45048903e163b42f218ba32881b9e6a9e371' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorTerminalWitnessSmokeTests.cs'; tree = 'e5927ac50892d1847d3aa6780f6d4e74a8970e2d' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorNativeSmokeTests.cs'; tree = 'bacdbecee6c3bab853b3f62dff6e2b006a56deae' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorJournalSmokeTests.cs'; tree = '8b959c5aa4f449c4526ea065b18ceca232dc690c' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop.Core/Production/ComfyProductionClient.cs'; tree = '8a2e066884856426d2bde2f8602fedc867953022' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop.Core/Production/PreparedDirectorGraphBinding.cs'; tree = 'fc58681088f2b6e594abde4d447ceda22d067dab' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop.Core/Production/PreparedDirectorRuntimeIntent.cs'; tree = 'c72c934e0e2e39e9da679b3046e1c1c72b801b18' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop.Core/Production/ProductionSubmissionJournal.cs'; tree = 'a890d184bde9f5eaea5d5cc868157218bbcf9ddd' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Program.cs'; tree = '51d331b83bed1df0eb94fd066d38da33762384bf' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRendererReadiness.cs'; tree = '221f07c705720b3e499fcc59b1684dc7e626703f' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCandidateCommand.cs'; tree = '58fe58d6bb4e6020ef5222f5e2178552d8baeb3c' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCandidatePins.cs'; tree = 'df212a30bb20870a09b3042d44556c4a9ecb83e3' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeSnapshot.cs'; tree = '79b9712fb650abb2a180826bdab91b7f77dc3884' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorRuntimeRecoverySmokeTests.cs'; tree = '1cc13988e5a19eef3fac21c0c5e6b4590910660c' },
+            @{ path = 'src/picotoopet_core'; tree = '707e8e8dfd7e38a4936f76f0343dcb2134555057' },
+            @{ path = '.github/workflows/windows-ui-preview-release.yml'; tree = 'f08508144d7175083327fef4189c05810ff6eb6b' },
+            @{ path = '.github/workflows/macos-core-slice-b-ci.yml'; tree = '1749b6b0f87fba688f21b915ff41e81273958e07' },
+            @{ path = 'scripts/ci/r9-reviewed-trees.json'; tree = '22dc4309651f915565326144f6467dba9a211846' },
+            @{ path = 'windows/desktop/scripts'; tree = '98646cbafff08c02073687be0a32141d2cfc305b' },
+            @{ path = 'windows/desktop/tests'; tree = '82ce9a0c92fb16c5d22b09d5097b3c7d4b2367fb' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeGuardEvidence.cs'; tree = '6e12bc6e95d2f0c5a7f7454e398d80a823c38704' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeRecoveryProof.cs'; tree = 'db736c2f9a5af43a4af4f5a8eb898bf72d45d593' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorReviewedHostSecuritySmokeTests.cs'; tree = '495fd368777b8037645fd72981aa21dc52badb16' },
+            @{ path = 'windows/desktop/tests/fixtures/Test-PreparedDirectorParentObservation.ps1'; tree = 'b3b6b6e4f500d22d1b3854c3ce6b8e9337b29bda' }
+          )) {
+            if ((git rev-parse ("HEAD:" + $pair.path)).Trim() -cne $pair.tree) {
+              throw 'PREPARED_DIRECTOR_REVIEWED_HOST_RECOVERY_BASELINE_RED_TREE_OR_TEST_MISMATCH'
+            }
+          }
+          git diff --quiet HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'PREPARED_DIRECTOR_REVIEWED_HOST_RECOVERY_BASELINE_RED_DIRTY' }
+          Write-Host 'PREPARED_DIRECTOR_REVIEWED_HOST_RECOVERY_BASELINE_PIN=PASS; PRODUCT_UNCHANGED=TRUE'
+      - name: Set up exact .NET SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: windows/desktop/global.json
+      - name: Build native smoke harness with warnings as errors
+        shell: pwsh
+        run: |
+          dotnet build windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --nologo -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'PREPARED_DIRECTOR_REVIEWED_HOST_RECOVERY_BASELINE_RED_HARNESS_BUILD_FAILED' }
+      - name: Verify all three exact missing-feature results independently before any fixture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $failures = [System.Collections.Generic.List[string]]::new()
+          foreach ($case in @(
+            @('--prepared-director-reviewed-host-security-only','PHASE2_CORE_SMOKE=FAIL | System.InvalidOperationException: PREPARED_DIRECTOR_REVIEWED_HOST_SECURITY_RED: scoped lease absent','PREPARED_DIRECTOR_REVIEWED_HOST_SECURITY_BASELINE_RED_CONFIRMED'),
+            @('--prepared-director-reuse-recovery-only','PHASE2_CORE_SMOKE=FAIL | System.InvalidOperationException: PREPARED_DIRECTOR_REUSE_RECOVERY_RED: exact reuse failure proof absent','PREPARED_DIRECTOR_REUSE_RECOVERY_BASELINE_RED_CONFIRMED')
+          )) {
+            try {
+              $lines = @(dotnet run --project windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --no-build -- $case[0] 2>&1 | ForEach-Object { $_.ToString() })
+              $code = $LASTEXITCODE
+              $lines | Write-Host
+              if ($code -eq 1 -and @($lines | Where-Object { $_ -ceq $case[1] }).Count -eq 1) {
+                Write-Host "$($case[2]); EXIT=1; PRODUCT_UNCHANGED=TRUE"
+              } else {
+                $failures.Add("$($case[0]); EXIT=$code")
+              }
+            } catch {
+              $failures.Add("$($case[0]); EXCEPTION=$($_.Exception.GetType().Name)")
+            }
+          }
+          try {
+            $script = 'windows/desktop/tests/fixtures/Test-PreparedDirectorParentObservation.ps1'
+            $tokens = $null; $errors = $null
+            [void][Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location) $script),[ref]$tokens,[ref]$errors)
+            if ($errors.Count -ne 0) { throw 'PARENT_OBSERVATION_BASELINE_PS_SYNTAX' }
+            $lines = @(pwsh -NoLogo -NoProfile -NonInteractive -Command 'try { & "./windows/desktop/tests/fixtures/Test-PreparedDirectorParentObservation.ps1"; exit 0 } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }' 2>&1 | ForEach-Object { $_.ToString() })
+            $code = $LASTEXITCODE
+            $lines | Write-Host
+            $exact = @($lines | Where-Object { $_ -ceq 'PREPARED_DIRECTOR_PARENT_EXIT_RED: retained observation helper absent' })
+            if ($code -eq 1 -and $exact.Count -eq 1) {
+              Write-Host 'PREPARED_DIRECTOR_PARENT_EXIT_BASELINE_RED_CONFIRMED; EXIT=1; PRODUCT_UNCHANGED=TRUE'
+            } else {
+              $failures.Add("parent observation PS; EXIT=$code")
+            }
+          } catch {
+            $failures.Add("parent observation PS; EXCEPTION=$($_.Exception.GetType().Name)")
+          }
+          if ($failures.Count -ne 0) { throw ("PREPARED_DIRECTOR_REVIEWED_HOST_RECOVERY_BASELINE_WRONG_FAILURE: " + ($failures -join '; ')) }
+          Write-Host 'PREPARED_DIRECTOR_REVIEWED_HOST_RECOVERY_ALL_THREE_BASELINE_RED_CONFIRMED; PRODUCT_UNCHANGED=TRUE; FORMAL_RELEASE=NO; NO_REAL_MARKER; NO_RUNTIME_EXECUTED; NO_PROVIDER_LOADED; NO_LIVE_AUTHORITY'
           $global:LASTEXITCODE = 0
           exit 0
 
