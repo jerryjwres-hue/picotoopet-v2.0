@@ -104,6 +104,61 @@ constexpr bool pcmDeclaredDurationOk(std::int64_t declared,std::uint32_t total,s
     const auto trimmed=pcmPacketTicks(kept,rate);
     return trimmed>=0&&declared>=trimmed-tolerance&&declared<=trimmed+tolerance;
 }
+// This is not an expanded playback range. Strict MP4 admission allows only
+// ordinary AAC-LC 1024-sample frames and bounded priming/trailing edits.
+// The decoder may emit one final, real out-of-edit packet while draining.
+// Inspect it only after the entire selected interval was actually submitted
+// and the preceding AAC packet was partially trimmed. Never enqueue it.
+struct AacDrainSuffixContext {
+    std::uint32_t rate=0;
+    std::int64_t duration=0,pcmFirst=0,mediaOrigin=0;
+    std::uint64_t decoded=0,skipped=0,maximum=0,submitted=0;
+    std::uint32_t pending=0,inputs=0,outputs=0;
+    bool originKnown=false,trimmedTail=false,sourceEof=false,draining=false,alreadyDiscarded=false;
+};
+constexpr std::uint32_t kAacLcFrameSamples=1024u;
+constexpr bool aacDrainSuffixPtsAllowed(const AacDrainSuffixContext& c,std::int64_t pts){
+    if((c.rate!=44100u&&c.rate!=48000u)||c.duration<=0||c.duration>kMaxDuration||
+       !c.originKnown||!c.trimmedTail||!c.sourceEof||!c.draining||c.alreadyDiscarded||
+       c.pending||!c.maximum||c.submitted!=c.maximum||c.inputs>100000u||
+       !c.outputs||c.outputs>=100000u||c.inputs!=c.outputs+1u)return false;
+    const auto tolerance=(kTicks+c.rate-1)/c.rate;
+    if(c.pcmFirst< -2*kTicks||c.pcmFirst>tolerance||c.mediaOrigin<0||c.mediaOrigin>tolerance||
+       c.mediaOrigin>=c.duration||c.skipped>2ull*c.rate||
+       c.decoded>static_cast<std::uint64_t>(c.rate)*604u-kAacLcFrameSamples||
+       c.decoded!=static_cast<std::uint64_t>(c.outputs)*kAacLcFrameSamples||
+       c.skipped>c.decoded||c.maximum>c.decoded-c.skipped)return false;
+    // Preserves the already verified edit and its exact retained PCM count.
+    const auto skip=c.pcmFirst<0?static_cast<std::uint64_t>((-c.pcmFirst*c.rate+kTicks-1)/kTicks):0u;
+    if(c.skipped!=skip)return false;
+    const auto skipTicks=static_cast<std::int64_t>((skip*static_cast<std::uint64_t>(kTicks)+c.rate/2)/c.rate);
+    const auto max=static_cast<std::uint64_t>((c.duration-c.mediaOrigin)*c.rate/kTicks);
+    if(c.pcmFirst+skipTicks!=c.mediaOrigin||c.maximum!=max)return false;
+    // Exactly one earlier partial tail and at most one additional full AAC
+    // frame, not an arbitrary extra decoder output (total excess <= 2047).
+    const auto excess=c.decoded-c.skipped-c.maximum;
+    if(!excess||excess>=kAacLcFrameSamples)return false;
+    const auto packetTicks=pcmPacketTicks(kAacLcFrameSamples,c.rate);
+    if(packetTicks<=0||pts<=c.duration||pts>c.duration+packetTicks)return false;
+    const auto expected=c.pcmFirst+static_cast<std::int64_t>(
+        (c.decoded*static_cast<std::uint64_t>(kTicks)+c.rate/2)/c.rate);
+    return pts>=expected-tolerance&&pts<=expected+tolerance;
+}
+constexpr bool aacDrainSuffixPacketAllowed(const AacDrainSuffixContext& c,std::int64_t pts,
+    std::uint32_t count,std::int64_t declared,std::int64_t lastInputDuration){
+    if(!aacDrainSuffixPtsAllowed(c,pts)||count!=kAacLcFrameSamples)return false;
+    // Codec duration may be omitted, or match the whole actual decoded AAC
+    // frame as before. A shorter declaration is only accepted when tied to
+    // the actual final successfully accepted compressed sample's duration.
+    if(pcmDeclaredDurationOk(declared,count,count,false,c.rate))return true;
+    const auto full=pcmPacketTicks(count,c.rate);
+    if(lastInputDuration<=0||lastInputDuration>=full||declared<=0||
+       declared>full||declared<lastInputDuration-1||declared>lastInputDuration+1)return false;
+    const auto n=static_cast<std::uint32_t>((lastInputDuration*c.rate+kTicks/2)/kTicks);
+    const auto rounded=pcmPacketTicks(n,c.rate);
+    return n>0&&n<count&&rounded>=0&&lastInputDuration>=rounded-1&&
+        lastInputDuration<=rounded+1&&pcmDeclaredDurationOk(declared,count,n,true,c.rate);
+}
 constexpr bool dueFrame(std::int64_t pts,std::int64_t clock){return pts>=0&&clock>=0&&pts<=clock;}
 constexpr bool validPcmQueue(std::uint32_t rate,std::uint64_t frames){
     return rate>=8000&&rate<=48000&&frames<=static_cast<std::uint64_t>(rate)*kMaxPcmSeconds;

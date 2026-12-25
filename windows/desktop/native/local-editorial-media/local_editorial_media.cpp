@@ -374,6 +374,8 @@ class Decoder {
     std::int64_t minVideoInputPts_=-1;
     std::int64_t lastVideoInputPts_=-1;
     std::int64_t lastAudioOutputPts_=-1,lastAudioOutputDuration_=-1;
+    std::int64_t lastAcceptedAudioDuration_=-1;
+    unsigned verifiedAudioInputs_=0;
     std::uint32_t lastAudioOutputCount_=0;
     std::uint32_t stage_=0,lastReaderFlags_=0;
     bool sourceEof_=false,draining_=false,done_=false;
@@ -398,7 +400,7 @@ class Decoder {
         }
         throw Failure{kUnsupported};
     }
-    bool takeOutput(DecodedFrame& frame,PcmPacket& packet){
+    bool takeOutput(DecodedFrame& frame,PcmPacket& packet,const AacDrainSuffixContext* suffix){
         for(unsigned change=0;change<3;++change){
             stage_=R7_DECODER_OUTPUT_SETUP;
             MFT_OUTPUT_STREAM_INFO info{};hr(mft_->GetOutputStreamInfo(0,&info));
@@ -430,7 +432,15 @@ class Decoder {
                 // Cache actual latest decoder output, including an output
                 // rejected before recordPcm. Do not query the decoder twice.
                 lastAudioOutputPts_=pts;
-                need(pts>=-2*kTicks&&pts<=f_.duration100ns,kTimeline);packet.pts=pts;
+                // The normal edit-bound check is unchanged. Only a proven,
+                // terminal AAC drain suffix may be inspected beyond the edit;
+                // it must pass the actual packet gate and is never submitted.
+                const bool terminalSuffix=suffix&&sourceEof_&&draining_&&
+                    suffix->duration==f_.duration100ns&&suffix->rate==f_.rate&&
+                    suffix->inputs==acceptedInputs_&&suffix->inputs==verifiedAudioInputs_&&
+                    suffix->outputs==outputs_&&
+                    aacDrainSuffixPtsAllowed(*suffix,pts);
+                need(pts>=-2*kTicks&&(pts<=f_.duration100ns||terminalSuffix),kTimeline);packet.pts=pts;
                 try{copyPcm(out.pSample,f_,packet);}
                 catch(...){lastAudioOutputCount_=packet.count;lastAudioOutputDuration_=packet.declaredDuration;throw;}
                 lastAudioOutputCount_=packet.count;lastAudioOutputDuration_=packet.declaredDuration;
@@ -456,6 +466,8 @@ public:
     std::int64_t lastAudioOutputPts()const{return lastAudioOutputPts_;}
     std::int64_t lastAudioOutputDuration()const{return lastAudioOutputDuration_;}
     std::uint32_t lastAudioOutputCount()const{return lastAudioOutputCount_;}
+    std::int64_t lastAcceptedAudioDuration()const{return lastAcceptedAudioDuration_;}
+    unsigned verifiedAudioInputs()const{return verifiedAudioInputs_;}
     std::uint32_t stage()const{return stage_;}
     std::uint32_t lastReaderFlags()const{return lastReaderFlags_;}
     unsigned reads()const{return reads_;}
@@ -463,9 +475,9 @@ public:
     bool sourceEof()const{return sourceEof_;}
     bool draining()const{return draining_;}
     // Pump exactly one output or one input/drain advance (no unbounded loop).
-    bool step(IMFSourceReader* reader,DecodedFrame& frame,PcmPacket& packet){
+    bool step(IMFSourceReader* reader,DecodedFrame& frame,PcmPacket& packet,const AacDrainSuffixContext* suffix=nullptr){
         if(done_)return false;
-        if(takeOutput(frame,packet)){stalled_=0;return true;}
+        if(takeOutput(frame,packet,suffix)){stalled_=0;return true;}
         if(draining_){done_=true;return false;}
         if(!pending_&&!sourceEof_){
             stage_=R7_DECODER_READ;
@@ -496,9 +508,22 @@ public:
         }
         if(pending_){
             stage_=R7_DECODER_INPUT;
+            // A short output declaration is later admissible only when it
+            // matches actual compressed input duration. Cache this metadata
+            // only after the very same input was accepted, not on ReadSample.
+            LONGLONG duration=-1;
+            if(audio_){
+                LONGLONG actual{};
+                if(pending_->GetSampleDuration(&actual)==S_OK)duration=actual;
+            }
             const auto status=mft_->ProcessInput(0,pending_.Get(),0);
             if(status==MF_E_NOTACCEPTING){need(++stalled_<=16);return false;}
-            hr(status);++acceptedInputs_;pending_.Reset();stalled_=0;return false;
+            hr(status);
+            if(audio_){
+                lastAcceptedAudioDuration_=status==S_OK?duration:-1;
+                if(status==S_OK)++verifiedAudioInputs_;
+            }
+            ++acceptedInputs_;pending_.Reset();stalled_=0;return false;
         }
         if(sourceEof_){
             stage_=R7_DECODER_NOTIFY_END;
@@ -638,7 +663,7 @@ class Session {
     std::deque<DecodedFrame> pictures_;
     PcmPacket pendingPcm_;
     UINT32 pendingAt_=0,pendingEnd_=0;
-    bool havePcmOrigin_=false,trimmedPcmTail_=false;
+    bool havePcmOrigin_=false,trimmedPcmTail_=false,discardedAacDrainSuffix_=false;
     UINT32 videoRateNum_=0,videoRateDen_=0,expectedVideoFrames_=0,decodedVideoFrames_=0;
     std::int64_t rawVideoOrigin_=-1;
     std::int64_t pcmFirst_=0,mediaAudioOrigin_=0,lastVideo_=-1,clockMedia_=-1;
@@ -734,6 +759,34 @@ class Session {
         need(pendingEnd_<=packet.count&&pendingAt_<pendingEnd_,kTimeline);
         pendingPcm_=std::move(packet);
     }
+    AacDrainSuffixContext drainSuffixContext()const{
+        AacDrainSuffixContext c{};
+        c.rate=f_.rate;c.duration=f_.duration100ns;c.pcmFirst=pcmFirst_;c.mediaOrigin=mediaAudioOrigin_;
+        c.decoded=decodedPcm_;c.skipped=skipPcm_;c.maximum=maxPcm_;c.submitted=submitted_;
+        c.pending=hasPendingPcm()?pendingEnd_-pendingAt_:0;
+        c.inputs=audio_.verifiedAudioInputs();c.outputs=audio_.outputs();
+        c.originKnown=havePcmOrigin_;c.trimmedTail=trimmedPcmTail_;
+        c.sourceEof=audio_.sourceEof();c.draining=audio_.draining();c.alreadyDiscarded=discardedAacDrainSuffix_;
+        return c;
+    }
+    void discardAacDrainSuffix(const AacDrainSuffixContext& c,const PcmPacket& packet){
+        stage_=R7_FAILURE_PCM_DURATION;
+        need(aacDrainSuffixPacketAllowed(c,packet.pts,packet.count,packet.declaredDuration,
+            audio_.lastAcceptedAudioDuration()),kTimeline);
+        stage_=R7_FAILURE_PCM_RETAINED_EDGE;
+        need(!discardedAacDrainSuffix_&&!hasPendingPcm()&&trimmedPcmTail_&&havePcmOrigin_&&
+            audio_.sourceEof()&&audio_.draining()&&audio_.acceptedInputs()==c.inputs&&
+            audio_.verifiedAudioInputs()==c.inputs&&
+            audio_.outputs()==c.outputs+1u&&decodedPcm_==c.decoded&&submitted_==c.submitted&&
+            submitted_==maxPcm_&&packet.pcm.size()==static_cast<std::size_t>(packet.count)*f_.channels*2,
+            kTimeline);
+        // Count the actual decoder output, but never queue, submit, rescale or
+        // otherwise consume its out-of-edit PCM. Retained PCM and device
+        // clock remain untouched. The transform must still be truly drained.
+        decodedPcm_+=packet.count;
+        need(decodedPcm_<=static_cast<std::uint64_t>(f_.rate)*604u,kTimeline);
+        discardedAacDrainSuffix_=true;
+    }
     void pumpAudio(){
         for(unsigned step=0;step<16;++step){
             if(hasPendingPcm()){
@@ -748,7 +801,11 @@ class Session {
                 if(audio_.done()||device_.padding()==device_.capacity())return;
                 stage_=R7_FAILURE_AUDIO_DECODE;
                 DecodedFrame unused;PcmPacket packet;
-                if(audio_.step(reader_.Get(),unused,packet))recordPcm(std::move(packet));
+                const auto suffix=drainSuffixContext();
+                if(audio_.step(reader_.Get(),unused,packet,&suffix)){
+                    if(packet.pts>f_.duration100ns)discardAacDrainSuffix(suffix,packet);
+                    else recordPcm(std::move(packet));
+                }
             }
         }
     }
