@@ -56,6 +56,12 @@ internal static class Program
                 Console.WriteLine("PREPARED_DIRECTOR_RUNTIME_RECOVERY=PASS; SYNTHETIC_FIRST_FAILURE_AND_TEMP_ARCHIVE_CAS; NO_RUNTIME_OR_REAL_MARKER");
                 return 0;
             }
+            if (args.Contains("--prepared-director-startup-progress-only", StringComparer.Ordinal))
+            {
+                await PreparedDirectorStartupProgressSmokeTests.RunAsync().ConfigureAwait(false);
+                Console.WriteLine("PREPARED_DIRECTOR_STARTUP_PROGRESS=PASS; SYNTHETIC_MONOTONIC_AND_TEMP_SIDECAR; NO_RUNTIME");
+                return 0;
+            }
             if (args.Contains("--prepared-director-runtime-candidate-only", StringComparer.Ordinal))
             {
                 await PreparedDirectorRuntimeCandidateSmokeTests.RunAsync().ConfigureAwait(false);
@@ -390,6 +396,7 @@ internal static class Program
             await PreparedDirectorCoreTransportSmokeTests.RunAsync().ConfigureAwait(false);
             await PreparedDirectorHostBridgeSmokeTests.RunAsync().ConfigureAwait(false);
             await PreparedDirectorLocalSelectionSmokeTests.RunAsync().ConfigureAwait(false);
+            await PreparedDirectorStartupProgressSmokeTests.RunAsync().ConfigureAwait(false);
             await PreparedDirectorRuntimeCandidateSmokeTests.RunAsync().ConfigureAwait(false);
             PreparedDirectorRuntimeRecoverySmokeTests.Run();
             await PreparedDirectorReviewedHostSecuritySmokeTests.RunAsync().ConfigureAwait(false);
