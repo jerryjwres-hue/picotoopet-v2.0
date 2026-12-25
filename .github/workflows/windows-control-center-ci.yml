@@ -33,7 +33,7 @@ concurrency:
 
 jobs:
   impact:
-    if: github.ref != 'refs/heads/validation/local-editorial-playback-admission-r6-red-retry1-20261224' && github.ref != 'refs/heads/validation/local-editorial-playback-admission-r6-green-retry1-20261224'
+    if: github.ref != 'refs/heads/validation/local-editorial-playback-admission-r6-red-retry1-20261224' && github.ref != 'refs/heads/validation/local-editorial-playback-admission-r6-green-retry1-20261224' && github.ref != 'refs/heads/validation/r8-local-editorial-project-worklist-red-20261224'
     name: Detect Windows impact
     runs-on: ubuntu-22.04
     timeout-minutes: 5
@@ -384,6 +384,94 @@ jobs:
           retention-days: 7
 
   # Exact test-only branch; no release, product installation, media decoding or artifact upload.
+  # Tests-only R8 baseline: honest missing-reader RED, no packaging or actual app launch.
+  local-editorial-project-worklist-red:
+    if: github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/validation/r8-local-editorial-project-worklist-red-20261224' && inputs.runner_target == 'windows-2025'
+    name: Local editorial project worklist exact native baseline RED
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      CI: "true"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+      - name: Verify exact hosted manual ref, tests and unmodified product trees
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = '7a577a3926ccc87c9e666c04e5fe40305bfc2694'
+          $branch = 'validation/r8-local-editorial-project-worklist-red-20261224'
+          $ref = "refs/heads/$branch"
+          $repo = 'jerryjwres-hue/picotoopet-v2.0'
+          $head = (git rev-parse HEAD).Trim()
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_REPOSITORY -cne $repo -or
+              $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REF -cne $ref -or
+              $env:GITHUB_REF_NAME -cne $branch -or $env:GITHUB_WORKFLOW_REF -cne "$repo/.github/workflows/windows-control-center-ci.yml@$ref" -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:GITHUB_HEAD_REF -or $head -cnotmatch '^[a-f0-9]{40}$' -or
+              $head -cne $env:GITHUB_SHA -or $head -cne $env:GITHUB_WORKFLOW_SHA) {
+            throw 'PROJECT_WORKLIST_RED_CONTEXT_MISMATCH'
+          }
+          $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          if ($event.repository.full_name -cne $repo -or $event.ref -cnotin @($branch,$ref) -or
+              $event.PSObject.Properties.Name -contains 'pull_request' -or $event.inputs.runner_target -cne 'windows-2025') {
+            throw 'PROJECT_WORKLIST_RED_WRONG_EVENT'
+          }
+          $parent = @(git cat-file -p HEAD | Select-String -Pattern '^parent ([a-f0-9]{40})$')
+          if ($parent.Count -ne 1 -or $parent[0].Matches[0].Groups[1].Value -cne $base) {
+            throw 'PROJECT_WORKLIST_RED_SOURCE_MISMATCH'
+          }
+          $expected = @(
+            '.github/workflows/windows-control-center-ci.yml',
+            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/Program.cs',
+            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/LocalEditorialProjectWorklistSmokeTests.cs'
+          )
+          $changes = @(git diff --name-only "$base..HEAD")
+          if ($LASTEXITCODE -ne 0 -or @(Compare-Object $expected $changes -CaseSensitive).Count -ne 0) {
+            throw 'PROJECT_WORKLIST_RED_EXTRA_CHANGE'
+          }
+          foreach ($pair in @(
+            @{ path = 'windows/desktop/src'; tree = '793a7c91860207e3e4d889d43497201cf94bff53' },
+            @{ path = 'windows/desktop/native'; tree = '4aaab6018ba125700a6207e0e84c3b357f5f5108' },
+            @{ path = 'windows/desktop/release'; tree = '5f4f2ae79a283b3ee2b65a55f069e52133d3d3b9' },
+            @{ path = 'src'; tree = '7f43e929dad43db2842694ae9547d8bd3e96b95c' },
+            @{ path = 'contracts'; tree = 'b13814015a3367d4c5aa30b7917aeeac275a9dfe' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/Program.cs'; tree = 'afcfcbcb425a7cb893f19f4b53ab49007785f2d5' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/LocalEditorialProjectWorklistSmokeTests.cs'; tree = 'c12dde8bc8175300a033f4858b4c40944adc6d5c' }
+          )) {
+            if ((git rev-parse ("HEAD:" + $pair.path)).Trim() -cne $pair.tree) {
+              throw 'PROJECT_WORKLIST_RED_TREE_OR_TEST_MISMATCH'
+            }
+          }
+          git diff --quiet HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'PROJECT_WORKLIST_RED_DIRTY' }
+          Write-Host 'LOCAL_EDITORIAL_PROJECT_WORKLIST_BASELINE_PIN=PASS; PRODUCT_UNCHANGED=TRUE'
+      - name: Set up exact .NET SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: windows/desktop/global.json
+      - name: Build native smoke harness with warnings as errors
+        shell: pwsh
+        run: |
+          dotnet build windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --nologo -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'PROJECT_WORKLIST_RED_HARNESS_BUILD_FAILED' }
+      - name: Verify exact missing reader, not unrelated failure
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $lines = @(dotnet run --project windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --no-build -- --local-editorial-project-worklist-only 2>&1 | ForEach-Object { $_.ToString() })
+          $code = $LASTEXITCODE
+          $lines | Write-Host
+          $exact = @($lines | Where-Object { $_ -ceq 'PHASE2_CORE_SMOKE=FAIL | System.InvalidOperationException: LOCAL_EDITORIAL_PROJECT_WORKLIST_RED: reader absent' })
+          if ($code -ne 1 -or $exact.Count -ne 1) { throw "PROJECT_WORKLIST_BASELINE_RED_WRONG_FAILURE; EXIT=$code" }
+          Write-Host 'LOCAL_EDITORIAL_PROJECT_WORKLIST_BASELINE_RED_CONFIRMED; EXIT=1; PRODUCT_UNCHANGED=TRUE; FORMAL_RELEASE=NO'
+          $global:LASTEXITCODE = 0
+          exit 0
+
   local-editorial-playback-admission-red:
     if: github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/validation/local-editorial-playback-admission-r6-red-retry1-20261224' && inputs.runner_target == 'windows-2025'
     name: Local editorial playback admission exact native baseline RED
