@@ -19,6 +19,7 @@ public sealed class ComfyProductionClient : IAsyncDisposable
 
     private readonly HttpClient _client;
     private readonly bool _ownsClient;
+    private readonly bool _preparedReadOnly;
 
     public ComfyProductionClient(HttpClient client)
     {
@@ -27,10 +28,11 @@ public sealed class ComfyProductionClient : IAsyncDisposable
         ValidateBaseAddress(_client.BaseAddress);
     }
 
-    private ComfyProductionClient(HttpClient client, bool ownsClient, bool waitingDraft = false)
+    private ComfyProductionClient(HttpClient client, bool ownsClient, bool waitingDraft = false, bool preparedReadOnly = false)
     {
         _client = client;
         _ownsClient = ownsClient;
+        _preparedReadOnly = preparedReadOnly;
         ValidateBaseAddress(_client.BaseAddress, waitingDraft);
     }
 
@@ -77,6 +79,46 @@ public sealed class ComfyProductionClient : IAsyncDisposable
     public Task<JsonObject> GetObjectInfoAsync(CancellationToken cancellationToken = default) =>
         SendJsonAsync(HttpMethod.Get, "object_info", null, cancellationToken);
 
+    // Candidate readiness has no POST, history enumeration, view, or arbitrary URI.
+    // This is the same existing fixed 8190 transport class, with a separate closed GET-only mode.
+    internal static ComfyProductionClient CreatePreparedReadiness()
+    {
+        var handler=new SocketsHttpHandler{ConnectTimeout=TimeSpan.FromSeconds(2),
+            AllowAutoRedirect=false,UseProxy=false,UseCookies=false,MaxConnectionsPerServer=1};
+        var client=new HttpClient(handler,disposeHandler:true){BaseAddress=new Uri("http://127.0.0.1:8190/"),Timeout=TimeSpan.FromSeconds(5)};
+        return new ComfyProductionClient(client,ownsClient:true,waitingDraft:true,preparedReadOnly:true);
+    }
+    internal Task<byte[]> ReadPreparedSystemStatsAsync(Action requireOwned,CancellationToken ct)
+        =>ReadPreparedAsync("system_stats",requireOwned,ct);
+    internal Task<byte[]> ReadPreparedQueueAsync(Action requireOwned,CancellationToken ct)
+        =>ReadPreparedAsync("queue",requireOwned,ct);
+    internal Task<byte[]> ReadPreparedNodeInfoAsync(string nodeClass,Action requireOwned,CancellationToken ct)
+    {
+        if(!PreparedDirectorGraphBinding.RequiredStockNodeClasses().Contains(nodeClass,StringComparer.Ordinal))
+            throw new InvalidDataException("PREPARED_DIRECTOR_READINESS_ROUTE_INVALID");
+        return ReadPreparedAsync("object_info/"+nodeClass,requireOwned,ct);
+    }
+    private async Task<byte[]> ReadPreparedAsync(string route,Action requireOwned,CancellationToken ct)
+    {
+        if(!_preparedReadOnly)throw new InvalidDataException("PREPARED_DIRECTOR_READINESS_ROUTE_INVALID");
+        ArgumentNullException.ThrowIfNull(requireOwned);
+        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        requireOwned();timeout.Token.ThrowIfCancellationRequested();
+        using var response=await _client.GetAsync(route,HttpCompletionOption.ResponseHeadersRead,timeout.Token).ConfigureAwait(false);
+        const int maximum=256<<10;
+        if(response.StatusCode!=HttpStatusCode.OK || response.Content.Headers.ContentType?.MediaType!="application/json"
+            || response.Content.Headers.ContentLength is >maximum)
+            throw new InvalidDataException("PREPARED_DIRECTOR_READINESS_HTTP_INVALID");
+        await using var stream=await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+        using var bytes=new MemoryStream();var buffer=new byte[8192];
+        while(true)
+        {
+            var count=await stream.ReadAsync(buffer,timeout.Token).ConfigureAwait(false);if(count==0)break;
+            if(bytes.Length+count>maximum)throw new InvalidDataException("PREPARED_DIRECTOR_READINESS_HTTP_INVALID");
+            bytes.Write(buffer,0,count);
+        }
+        requireOwned();timeout.Token.ThrowIfCancellationRequested();return bytes.ToArray();
+    }
     public Task<JsonObject> GetQueueAsync(CancellationToken cancellationToken = default) =>
         SendJsonAsync(HttpMethod.Get, "queue", null, cancellationToken);
 
@@ -85,6 +127,7 @@ public sealed class ComfyProductionClient : IAsyncDisposable
     public async Task VerifyInputAsync(string relativePath, string expectedSha256, long expectedBytes,
         CancellationToken ct = default)
     {
+        if (_preparedReadOnly)throw new InvalidDataException("PREPARED_DIRECTOR_READINESS_ROUTE_INVALID");
         if (expectedBytes is <= 0 or > 32 * 1024 * 1024
             || expectedSha256.Length != 64 || relativePath.Contains('\\') || relativePath.Contains(':')
             || relativePath.Split('/').Any(part => part is "" or "." or ".."))
@@ -153,6 +196,7 @@ public sealed class ComfyProductionClient : IAsyncDisposable
         JsonObject? payload,
         CancellationToken cancellationToken)
     {
+        if (_preparedReadOnly)throw new InvalidDataException("PREPARED_DIRECTOR_READINESS_ROUTE_INVALID");
         using var request = new HttpRequestMessage(method, relativeUri);
         if (payload is not null)
         {

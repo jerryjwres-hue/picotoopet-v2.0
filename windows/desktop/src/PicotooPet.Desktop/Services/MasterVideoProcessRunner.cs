@@ -377,6 +377,7 @@ internal sealed class WindowsProcessJob : IDisposable
 
     internal uint RequireActiveProcessCount()=>RequireAccounting().ActiveProcesses;
     internal uint RequireTerminatedProcessCount()=>RequireAccounting().TotalTerminatedProcesses;
+    internal uint RequireTotalProcessCount()=>RequireAccounting().TotalProcesses;
 
     private BasicAccounting RequireAccounting()
     {

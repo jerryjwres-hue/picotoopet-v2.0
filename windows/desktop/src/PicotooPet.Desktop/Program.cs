@@ -16,6 +16,11 @@ internal static class Program
             Console.Out.WriteLine("PICOTOOPET_STARTUP=INVALID_ARGUMENTS");
             return 2;
         }
+        if (launch == LaunchMode.PreparedRuntimeCandidate)
+            return TryRunPreparedDirectorRuntimeCandidateStartup(args,
+                (manifest,sha,root)=>Services.ProductionReference.PreparedDirectorRuntimeCandidateCommand.RunAsync(
+                    manifest,sha,root,CancellationToken.None).GetAwaiter().GetResult(),
+                out var candidateExitCode) ? candidateExitCode : 2;
         if (launch == LaunchMode.ReviewOnly)
         {
             // The separate offline UI thread must not activate a third-party text service.
@@ -96,14 +101,28 @@ internal static class Program
         return reviewApplication.Run();
     }
 
+    private const string PreparedCandidateMode="--p0-prepared-runtime-candidate";
+    private static bool TryRunPreparedDirectorRuntimeCandidateStartup(string[] args,
+        Func<string,string,string,int> start,out int exitCode)
+    {
+        exitCode=0;
+        if(ClassifyLaunch(args)!=LaunchMode.PreparedRuntimeCandidate)return false;
+        exitCode=start(args[1],args[2],args[3]);return true;
+    }
     private const string ReviewMode = "--local-editorial-review";
-    private enum LaunchMode { Production, ReviewOnly, ExistingCommand, Invalid }
+    private enum LaunchMode { Production, ReviewOnly, PreparedRuntimeCandidate, ExistingCommand, Invalid }
 
     // The no-argument production entry and explicitly recognized prior commands remain
     // intact. No unknown switch or file can accidentally start the production GUI/Worker.
     private static LaunchMode ClassifyLaunch(string[] args)
     {
         if (args.Length == 0) return LaunchMode.Production;
+        if(args.Any(argument=>string.Equals(argument,PreparedCandidateMode,StringComparison.OrdinalIgnoreCase)))
+            return args.Length==4 && args[0]==PreparedCandidateMode
+                && Services.ProductionReference.PreparedDirectorRuntimeCandidatePaths.IsSafeSyntax(args[1])
+                && Services.ProductionReference.PreparedDirectorRuntimeCandidatePins.IsHash(args[2])
+                && Services.ProductionReference.PreparedDirectorRuntimeCandidatePaths.IsSafeSyntax(args[3])
+                ? LaunchMode.PreparedRuntimeCandidate : LaunchMode.Invalid;
         if (args.Any(argument => string.Equals(argument, ReviewMode, StringComparison.OrdinalIgnoreCase)))
             return args.Length == 1 && args[0] == ReviewMode ? LaunchMode.ReviewOnly : LaunchMode.Invalid;
 

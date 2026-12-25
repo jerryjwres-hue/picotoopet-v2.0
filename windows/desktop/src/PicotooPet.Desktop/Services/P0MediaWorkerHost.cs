@@ -360,6 +360,10 @@ public static class P0MediaWorkerHost
                     {
                         break;
                     }
+                    catch (ProductionWorkerException error) when (error.Code=="MEDIA_PREPARED_DIRECTOR_RUNTIME_RECONCILIATION_REQUIRED")
+                    {
+                        logger.Info("P0_PREPARED_DIRECTOR_RUNTIME_HELD; READ_ONLY_RECONCILIATION_REQUIRED");
+                    }
                     catch (ProductionWorkerException error) when (error.Code == "MEDIA_WORKER_BUSY" && error.LockName is not null)
                     {
                         // 04. Local lock contention is not a Core outage. Stop this

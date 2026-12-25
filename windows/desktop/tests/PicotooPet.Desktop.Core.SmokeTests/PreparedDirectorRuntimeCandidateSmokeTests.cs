@@ -26,7 +26,10 @@ internal static class PreparedDirectorRuntimeCandidateSmokeTests
         "ltx-2.5-video-vae-conv-bf16.safetensors"];
     private static readonly string[] ImportOrder=["python/DLLs","python/Lib","python","comfy","site_packages"];
     private static readonly string[] FixedFlags=["--offline","--disable-all-custom-nodes","--disable-api-nodes","--disable-auto-launch"];
-    private static MethodInfo? _open,_snapshot,_startInfo,_production,_begin,_issued,_classify,_startup;
+    private static readonly (string Variable,string Directory)[] PrivateCaches=[
+        ("CUDA_CACHE_PATH","cuda"),("TORCH_EXTENSIONS_DIR","torch-extensions"),("TORCHINDUCTOR_CACHE_DIR","torch-inductor"),
+        ("TRITON_CACHE_DIR","triton"),("MPLCONFIGDIR","mpl")];
+    private static MethodInfo? _open,_snapshot,_reopen,_freshRun,_startInfo,_production,_begin,_issued,_classify,_startup;
     private sealed record Fixture(string Root,string Manifest,JsonObject Definition,string Python,string Comfy,string Site,string Models,string Probes);
 
     internal static async Task RunAsync()
@@ -36,9 +39,11 @@ internal static class PreparedDirectorRuntimeCandidateSmokeTests
         var snapshot=assembly.GetType("PicotooPet.Desktop.Services.ProductionReference.PreparedDirectorRuntimeSnapshot");
         _open=runtime?.GetMethod("OpenAsync",BindingFlags.NonPublic|BindingFlags.Static);
         _snapshot=runtime?.GetMethod("PrepareSnapshotAsync",BindingFlags.NonPublic|BindingFlags.Instance);
+        _reopen=runtime?.GetMethod("ReopenSnapshotAsync",BindingFlags.NonPublic|BindingFlags.Instance);
         _startInfo=snapshot?.GetMethod("CreateStartInfo",BindingFlags.NonPublic|BindingFlags.Instance);
+        _freshRun=snapshot?.GetMethod("CreateFreshRunAsync",BindingFlags.NonPublic|BindingFlags.Instance);
         _production=runtime?.GetMethod("RequireProductionRuntime",BindingFlags.NonPublic|BindingFlags.Instance);
-        SmokeAssert.True(_open is not null && _snapshot is not null && _startInfo is not null && _production is not null,
+        SmokeAssert.True(_open is not null && _snapshot is not null && _reopen is not null && _freshRun is not null && _startInfo is not null && _production is not null,
             "PREPARED_DIRECTOR_RUNTIME_CANDIDATE_RED: measured runtime snapshot absent");
         _begin=typeof(ProductionSubmissionJournal).GetMethod("BeginPreparedDirectorRuntime",BindingFlags.NonPublic|BindingFlags.Instance);
         _issued=typeof(ProductionSubmissionJournal).Assembly.GetType("PicotooPet.Desktop.Core.Production.PreparedDirectorRuntimeIntent")?
@@ -54,6 +59,7 @@ internal static class PreparedDirectorRuntimeCandidateSmokeTests
         try
         {
             await CheckPinsAsync(Create(root,"good")).ConfigureAwait(false);
+            await CheckReuseAsync(root).ConfigureAwait(false);
             await CheckDeniedAsync(root).ConfigureAwait(false);
             CheckJournal(root);CheckStartup(root);CheckReadinessShapes();
         }
@@ -151,6 +157,11 @@ internal static class PreparedDirectorRuntimeCandidateSmokeTests
         var task=(Task)_snapshot!.Invoke(pins,[root,CancellationToken.None])!;
         await task.ConfigureAwait(false);return (IDisposable)task.GetType().GetProperty("Result")!.GetValue(task)!;
     }
+    private static async Task<IDisposable> Reopen(IDisposable pins,string root)
+    {
+        var task=(Task)_reopen!.Invoke(pins,[root,CancellationToken.None])!;
+        await task.ConfigureAwait(false);return (IDisposable)task.GetType().GetProperty("Result")!.GetValue(task)!;
+    }
     private static async Task RejectAsync(Func<Task> action,string reason)
     {
         try{await action().ConfigureAwait(false);}
@@ -189,6 +200,8 @@ internal static class PreparedDirectorRuntimeCandidateSmokeTests
         WriteDenied(Path.Combine(f.Site,"synthetic","native.pyd"));WriteDenied(Path.Combine(f.Models,ModelNames[0]));WriteDenied(Path.Combine(f.Probes,"ffprobe.exe"));
         foreach(var name in ExtraModels)SmokeAssert.True(File.ReadAllBytes(Path.Combine(f.Models,name)).AsSpan().SequenceEqual(new byte[]{99}),"excluded existing model unchanged");
         SmokeAssert.True(!Directory.EnumerateFiles(root,"*.safetensors",SearchOption.AllDirectories).Any(),"no model copy or alias links");
+        var gui=snapshot.GetType().GetMethod("RequireGuiInterpreterImage",BindingFlags.NonPublic|BindingFlags.Instance)!;
+        await RejectAsync(()=>{gui.Invoke(snapshot,null);return Task.CompletedTask;},"fake structural pythonw never qualifies as actual GUI PE").ConfigureAwait(false);
         var start=(ProcessStartInfo)_startInfo!.Invoke(snapshot,null)!;
         SmokeAssert.Equal(Path.Combine(root,"python","pythonw.exe"),start.FileName,"fixed private hash-bound GUI interpreter path");
         SmokeAssert.Equal(Path.Combine(root,"cwd"),start.WorkingDirectory,"private working directory");
@@ -219,17 +232,69 @@ internal static class PreparedDirectorRuntimeCandidateSmokeTests
         SmokeAssert.True(!start.Environment.ContainsKey("PYTHONPATH") && !start.Environment.ContainsKey("PYTHONHOME")
             && !start.Environment.ContainsKey("HTTP_PROXY") && !start.Environment.ContainsKey("HTTPS_PROXY"),"no inherited paths/proxies");
         SmokeAssert.Equal("1",start.Environment["HF_HUB_OFFLINE"],"offline model environment");
+        RequireArgument(start,"--front-end-root",Path.Combine(root,"web"));
+        SmokeAssert.True(!Directory.EnumerateFileSystemEntries(Path.Combine(root,"web")).Any(),"fresh empty headless frontend root");
+        foreach(var cache in PrivateCaches)
+        {
+            var directory=Path.Combine(root,"cache",cache.Directory);
+            SmokeAssert.Equal(directory,start.Environment[cache.Variable],"private runtime cache "+cache.Variable);
+            SmokeAssert.True(Directory.Exists(directory) && !Directory.EnumerateFileSystemEntries(directory).Any(),"fresh empty cache "+cache.Variable);
+        }
         SmokeAssert.True(start.Environment["TEMP"]!.StartsWith(root+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)
             && start.Environment["USERPROFILE"]!.StartsWith(root+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase),"private temp and user environment");
         // The synthetic fake bytes above are NEVER Process.Start'ed. Static manifest and
         // copied byte verification are not actual runtime, device, or producer availability.
         await RejectAsync(async()=>{using var existing=await Snapshot(pins,root).ConfigureAwait(false);},"cannot overwrite/reuse an existing owned root").ConfigureAwait(false);
+        var injected=Path.Combine(root,"cwd","unlisted.dll");File.WriteAllBytes(injected,[1]);
+        await RejectAsync(()=>{_startInfo!.Invoke(snapshot,null);return Task.CompletedTask;},"private CWD must still be empty at StartInfo").ConfigureAwait(false);
+        SmokeAssert.True(File.Exists(injected),"unexpected private input not silently deleted");
+        var insideOriginal=Path.Combine(f.Python,"new-run");
+        await RejectAsync(async()=>{using var rejected=await Snapshot(pins,insideOriginal).ConfigureAwait(false);},"new snapshot cannot enter held original root").ConfigureAwait(false);
+        SmokeAssert.True(!Directory.Exists(insideOriginal),"original runtime namespace untouched");
     }
     private static void RequireArgument(ProcessStartInfo start,string flag,string value)
     {
         var index=start.ArgumentList.IndexOf(flag);
         SmokeAssert.True(index>=0 && index+1<start.ArgumentList.Count,"required fixed flag "+flag);
         SmokeAssert.Equal(value,start.ArgumentList[index+1],"fixed value of "+flag);
+    }
+    private static async Task CheckReuseAsync(string root)
+    {
+        var f=Create(root,"reuse");var snapshotRoot=Path.Combine(f.Root,"fresh-run");
+        using(var pins=await Open(f).ConfigureAwait(false))using(var first=await Snapshot(pins,snapshotRoot).ConfigureAwait(false)){}
+        var copied=Path.Combine(snapshotRoot,"site-packages","synthetic","native.pyd");var originalCopy=File.ReadAllBytes(copied);
+        using(var pins=await Open(f).ConfigureAwait(false))using(var reopened=await Reopen(pins,snapshotRoot).ConfigureAwait(false))
+        {
+            SmokeAssert.True(File.ReadAllBytes(copied).AsSpan().SequenceEqual(originalCopy),"immutable snapshot reuse after actual pinned reverify");
+            WriteDenied(copied);
+            await RejectAsync(()=>{_startInfo!.Invoke(reopened,null);return Task.CompletedTask;},"reopened code snapshot cannot reuse previous run media directories").ConfigureAwait(false);
+            var nextRoot=Path.Combine(f.Root,"next-owned-run");
+            var fresh=await ((Task<ProcessStartInfo>)_freshRun!.Invoke(reopened,[nextRoot,CancellationToken.None])!).ConfigureAwait(false);
+            SmokeAssert.Equal(Path.Combine(snapshotRoot,"python","pythonw.exe"),fresh.FileName,"same hash-verified interpreter reused without recopy");
+            SmokeAssert.True(fresh.ArgumentList.Contains(Path.Combine(snapshotRoot,"source"))
+                && fresh.ArgumentList.Contains(Path.Combine(snapshotRoot,"site-packages")),"same verified private source and package roots");
+            RequireArgument(fresh,"--input-directory",Path.Combine(nextRoot,"input"));RequireArgument(fresh,"--output-directory",Path.Combine(nextRoot,"output"));
+            SmokeAssert.True(!fresh.ArgumentList.Contains(Path.Combine(snapshotRoot,"input")) && !fresh.ArgumentList.Contains(Path.Combine(snapshotRoot,"output"))
+                && !Directory.EnumerateFileSystemEntries(Path.Combine(nextRoot,"input")).Any()
+                && !Directory.EnumerateFileSystemEntries(Path.Combine(nextRoot,"output")).Any(),"fresh per-run empty media directories only");
+            await RejectAsync(()=> (Task)_freshRun!.Invoke(reopened,[nextRoot,CancellationToken.None])!,"never reuse existing per-run root").ConfigureAwait(false);
+        }
+        File.WriteAllBytes(copied,[9,9]);
+        using(var pins=await Open(f).ConfigureAwait(false))
+            await RejectAsync(async()=>{using var rejected=await Reopen(pins,snapshotRoot).ConfigureAwait(false);},"actual copied runtime file tampered, no silent recopy").ConfigureAwait(false);
+        SmokeAssert.True(File.ReadAllBytes(copied).AsSpan().SequenceEqual(new byte[]{9,9}),"tampered snapshot not overwritten");
+        f=Create(root,"reuse-extra");snapshotRoot=Path.Combine(f.Root,"fresh-run");
+        using(var pins=await Open(f).ConfigureAwait(false))using(var first=await Snapshot(pins,snapshotRoot).ConfigureAwait(false)){}
+        var extra=Path.Combine(snapshotRoot,"site-packages","synthetic","unadmitted.py");File.WriteAllText(extra,"unlisted adjacency");
+        using(var pins=await Open(f).ConfigureAwait(false))
+            await RejectAsync(async()=>{using var rejected=await Reopen(pins,snapshotRoot).ConfigureAwait(false);},"actual code namespace contains unlisted file after prior snapshot").ConfigureAwait(false);
+        SmokeAssert.True(File.Exists(extra),"unlisted content not silently deleted");
+        f=Create(root,"reuse-parent-pyvenv");snapshotRoot=Path.Combine(f.Root,"fresh-run");
+        using(var pins=await Open(f).ConfigureAwait(false))using(var first=await Snapshot(pins,snapshotRoot).ConfigureAwait(false)){}
+        var parentConfig=Path.Combine(snapshotRoot,"pyvenv.cfg");File.WriteAllText(parentConfig,"unadmitted parent interpreter config");
+        using(var pins=await Open(f).ConfigureAwait(false))
+            await RejectAsync(async()=>{using var rejected=await Reopen(pins,snapshotRoot).ConfigureAwait(false);},"parent pyvenv.cfg must remain absent").ConfigureAwait(false);
+        SmokeAssert.True(File.Exists(parentConfig),"unadmitted parent config not overwritten or deleted");
     }
     private static async Task CheckDeniedAsync(string root)
     {

@@ -44,6 +44,25 @@ internal static class PreparedDirectorRuntimeNetworkOwnership
         foreach(var row in UdpRows())Require(row.Owner!=(uint)pid);
     }
 
+    // Candidate readiness only: a connected peer must be the exact retained parent
+    // process, not an unrelated local caller. This remains a sampled endpoint observation.
+    internal static bool HasOwnedListener(int pid)
+    {
+        RequireOwned(pid,PreparedDirectorRuntimePhase.Startup);
+        return TcpRows().Any(row=>row.Owner==(uint)pid && row.Port==Port && row.State==Listen && row.Local.Equals(IPAddress.Loopback));
+    }
+    internal static void RequireCandidateParentPeer(int pid,int parentPid)
+    {
+        Require(pid>0 && parentPid>0 && pid!=parentPid);
+        var rows=TcpRows().ToArray();
+        foreach(var row in rows)
+        {
+            if(row.Owner!=(uint)pid || row.State==Listen || row.State is 11 or 12)continue;
+            Require(rows.Any(peer=>peer.Owner==(uint)parentPid && peer.Local.Equals(row.Remote)
+                && peer.Remote.Equals(row.Local) && peer.Port==row.RemotePort && peer.RemotePort==row.Port
+                && peer.State is >=4 and <=10));
+        }
+    }
     // Direct real row validation is reused by the bounded byte-table parser and the
     // pure isolated address-shape negatives. No external peer is ever dialed for testing.
     internal static void RequireTcpEndpoint(IPAddress local,int localPort,IPAddress remote,int remotePort,uint state)

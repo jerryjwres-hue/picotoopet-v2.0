@@ -241,6 +241,15 @@ internal static class PreparedDirectorGraphBinding
         return exact;
     }
 
+    // Deterministic technical template contract only. No source media, job, or permission.
+    private static readonly (string Mode,int Frames)[] ReadinessVariants=[("first",49),("first",97),("first",121),("first-last",121),("audio",65)];
+    private static JsonObject[] ReadinessGraphs()=>ReadinessVariants.Select(static v=>
+        BuildGraph(v.Mode,v.Frames,0,"Synthetic technical stock profile",Guid.Parse("30000000-0000-4000-8000-000000000099"))).ToArray();
+    internal static IReadOnlyList<string> RequiredStockNodeClasses()=>ReadinessGraphs()
+        .SelectMany(static g=>g.Select(static n=>n.Value!["class_type"]!.GetValue<string>()))
+        .Distinct(StringComparer.Ordinal).OrderBy(static n=>n,StringComparer.Ordinal).ToArray();
+    internal static string RendererContractSha256()=>PreparedDirectorJson.Digest(CanonicalJson.Serialize(
+        new JsonArray(ReadinessGraphs().Select(static g=>(JsonNode?)g).ToArray())));
     private static JsonObject BuildGraph(string mode,int frames,ulong seed,string direction,Guid taskId)
     {
         var graph=JsonNode.Parse(StockFirst)!.AsObject();

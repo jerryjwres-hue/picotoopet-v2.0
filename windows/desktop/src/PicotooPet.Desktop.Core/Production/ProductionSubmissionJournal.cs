@@ -72,6 +72,8 @@ public sealed class ProductionSubmissionJournal
             var marker = Path.Combine(_root, "flux-draft-in-progress.json");
             if (File.Exists(marker) || Directory.Exists(marker))
                 throw new ProductionWorkerException("MEDIA_FLUX_DRAFT_RECONCILIATION_REQUIRED");
+            if (RuntimeMarkerExists())
+                throw new ProductionWorkerException("MEDIA_PREPARED_DIRECTOR_RUNTIME_RECONCILIATION_REQUIRED");
             return new(this, file);
         }
         catch { file.Dispose(); throw; }
@@ -120,6 +122,64 @@ public sealed class ProductionSubmissionJournal
             ObjectDisposedException.ThrowIf(_file is null || _file.SafeFileHandle.IsClosed, this);
         }
         public void Dispose() => Interlocked.Exchange(ref _file, null)?.Dispose();
+    }
+    private const string RuntimeMarkerSchema="picotoopet.prepared-director-runtime-in-progress/1";
+    private string RuntimeMarkerPath=>Path.Combine(_root,"prepared-director-runtime-in-progress.json");
+    private bool RuntimeMarkerExists()
+    {
+        try{_=File.GetAttributes(RuntimeMarkerPath);return true;}
+        catch(FileNotFoundException){return false;}catch(DirectoryNotFoundException){return false;}
+        catch(Exception error)when(error is IOException or UnauthorizedAccessException)
+        {throw new ProductionWorkerException("MEDIA_PREPARED_DIRECTOR_RUNTIME_RECONCILIATION_REQUIRED");}
+    }
+    internal PreparedDirectorRuntimeIntent BeginPreparedDirectorRuntime(GpuLease gpu,string runId,string manifestSha256,string? revisionDigest)
+    {
+        gpu.RequireOwnedBy(this);
+        if(!PreparedDirectorJournalPolicy.IsId(runId)||!Sha(manifestSha256)||manifestSha256.All(static c=>c=='0')
+            || revisionDigest is not null && (!Sha(revisionDigest)||revisionDigest.All(static c=>c=='0')))
+            throw new ProductionWorkerException("MEDIA_PREPARED_DIRECTOR_RUNTIME_SCOPE_INVALID");
+        EnsureRoot();using var gate=Acquire("journal.lock");
+        if(RuntimeMarkerExists())throw new ProductionWorkerException("MEDIA_PREPARED_DIRECTOR_RUNTIME_RECONCILIATION_REQUIRED");
+        if(Directory.EnumerateFiles(_root,"*.submission.json").Any(file=>ReadFile(file).Phase!="Settled"))
+            throw new ProductionWorkerException("MEDIA_PENDING_RECONCILIATION");
+        var marker=new PreparedDirectorRuntimeMarker(RuntimeMarkerSchema,runId,manifestSha256,revisionDigest,"Prepared");
+        gpu.RequireOwnedBy(this);
+        using(var file=new FileStream(RuntimeMarkerPath,FileMode.CreateNew,FileAccess.Write,FileShare.None,4096,FileOptions.WriteThrough))
+        {file.Write(JsonSerializer.SerializeToUtf8Bytes(marker));file.Flush(flushToDisk:true);}
+        return new(this,gpu,marker);
+    }
+    internal void CompareRuntimeMarker(GpuLease gpu,PreparedDirectorRuntimeMarker expected,PreparedDirectorRuntimeMarker? next)
+    {
+        gpu.RequireOwnedBy(this);EnsureRoot();using var gate=Acquire("journal.lock");
+        if(!RuntimeMarkerExists() || (File.GetAttributes(RuntimeMarkerPath)&(FileAttributes.ReparsePoint|FileAttributes.Directory))!=0)
+            throw new ProductionWorkerException("MEDIA_PREPARED_DIRECTOR_RUNTIME_RECONCILIATION_REQUIRED");
+        var expectedBytes=JsonSerializer.SerializeToUtf8Bytes(expected);
+        using(var file=new FileStream(RuntimeMarkerPath,FileMode.Open,FileAccess.Read,FileShare.Read))
+        {
+            if(file.Length!=expectedBytes.Length || file.Length>4096)throw new ProductionWorkerException("MEDIA_PREPARED_DIRECTOR_RUNTIME_RECONCILIATION_REQUIRED");
+            var actual=new byte[expectedBytes.Length];file.ReadExactly(actual);
+            if(file.ReadByte()!=-1 || !actual.AsSpan().SequenceEqual(expectedBytes))
+                throw new ProductionWorkerException("MEDIA_PREPARED_DIRECTOR_RUNTIME_RECONCILIATION_REQUIRED");
+        }
+        gpu.RequireOwnedBy(this);
+        if(next is null)
+        {
+            if(expected.Phase is not ("Prepared" or "OwnedWaiting"))throw new ProductionWorkerException("MEDIA_PREPARED_DIRECTOR_RUNTIME_SCOPE_INVALID");
+            File.Delete(RuntimeMarkerPath);return;
+        }
+        // Exactly the local owner state transitions; no user or Core fields may be substituted.
+        if(!(expected.Phase=="Prepared" && next==(expected with{Phase="StartIssued"})
+            || expected.Phase=="StartIssued" && next.Pid is >0 && next.CreationFiletime is >0
+                && next==(expected with{Phase="OwnedWaiting",Pid=next.Pid,CreationFiletime=next.CreationFiletime})))
+            throw new ProductionWorkerException("MEDIA_PREPARED_DIRECTOR_RUNTIME_SCOPE_INVALID");
+        var temporary=Path.Combine(_root,Guid.NewGuid().ToString("N")+".runtime.tmp");
+        try
+        {
+            using(var file=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None,4096,FileOptions.WriteThrough))
+            {file.Write(JsonSerializer.SerializeToUtf8Bytes(next));file.Flush(flushToDisk:true);}
+            gpu.RequireOwnedBy(this);File.Move(temporary,RuntimeMarkerPath,overwrite:true);
+        }
+        finally{if(File.Exists(temporary))File.Delete(temporary);}
     }
     public IDisposable AcquireRuntime() => Acquire("runtime.lock");
     private FileStream Acquire(string name)
