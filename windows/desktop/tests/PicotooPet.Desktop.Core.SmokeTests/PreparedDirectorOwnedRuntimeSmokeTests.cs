@@ -232,4 +232,152 @@ internal static class PreparedDirectorOwnedRuntimeSmokeTests
 
     internal static int Grandchild()
     {RequireHosted();Console.WriteLine("FIXTURE_GRANDCHILD_EXECUTED");return 0;}
+    // One explicit hosted diagnostic on the unchanged strict production Job. Never releases
+    // the fixture permit (no listener, runtime, grandchild, render, or production operation).
+    internal static async Task<int> IdentityOnlyAsync()
+    {
+        RequireHosted();Idle();
+        using var job=(WindowsProcessJob)(CreateForIdentity()??throw new InvalidOperationException("diagnostic strict job unavailable"));
+        using var child=Process.Start(Start(ChildArg))??throw new InvalidOperationException("diagnostic fixture start failed");
+        using var budget=new CancellationTokenSource(TimeSpan.FromSeconds(20));var ct=budget.Token;
+        try
+        {
+            var read=typeof(WindowsProcessJob).Assembly.GetType("PicotooPet.Desktop.Services.ProductionReference.PreparedDirectorRuntimePipe")!
+                .GetMethod("ReadMarkerAsync",BindingFlags.NonPublic|BindingFlags.Static)!;
+            var marker=await ((Task<string>)read.Invoke(null,[child.StandardOutput,64,ct])!).ConfigureAwait(false);
+            SmokeAssert.Equal("FIXTURE_WAITING",marker,"actual diagnostic prepermit marker");
+            var network=typeof(WindowsProcessJob).Assembly.GetType("PicotooPet.Desktop.Services.ProductionReference.PreparedDirectorRuntimeNetworkOwnership")!;
+            var phase=typeof(WindowsProcessJob).Assembly.GetType("PicotooPet.Desktop.Services.ProductionReference.PreparedDirectorRuntimePhase")!;
+            network.GetMethod("RequireOwned",BindingFlags.NonPublic|BindingFlags.Static)!.Invoke(null,[child.Id,Enum.Parse(phase,"BeforePermit")]);
+            var rootIdentity=ReadIdentity(child.SafeHandle,child.Id);
+            if(rootIdentity.Created is not ulong start || !rootIdentity.Active || rootIdentity.Name!="PicotooPet.Desktop.Core.SmokeTests.exe")throw new InvalidOperationException("diagnostic root identity unavailable");
+            Console.WriteLine($"OWNED_RUNTIME_IDENTITY_ROOT; pid={child.Id}; actual_name={rootIdentity.Name}; creation_filetime={start}");
+            CaptureDirectRows(child.Id,start,"before");
+            try
+            {
+                var adopted=job.Adopt(child);
+                Console.WriteLine($"OWNED_RUNTIME_PREPERMIT_ADOPT; {(adopted?"ADOPTED_NO_PERMIT":"REFUSED_NO_PERMIT")}");
+            }
+            catch(InvalidDataException error)when(error.Message=="PREPARED_DIRECTOR_UNEXPECTED_CHILD")
+            {
+                Console.WriteLine("OWNED_RUNTIME_PREPERMIT_ADOPT; REJECTED_UNEXPECTED_CHILD");
+            }
+            catch(InvalidDataException)
+            {
+                Console.WriteLine("OWNED_RUNTIME_PREPERMIT_ADOPT; OTHER_GUARD_DENIAL");
+            }
+            CaptureDirectRows(child.Id,start,"after");
+            var after=ReadIdentity(child.SafeHandle,child.Id);
+            SmokeAssert.Equal(start,after.Created.GetValueOrDefault(),"known fixture PID identity retained");
+            SmokeAssert.True(after.Active,"fixture remains waiting, no permit sent");
+            network.GetMethod("RequireOwned",BindingFlags.NonPublic|BindingFlags.Static)!.Invoke(null,[child.Id,Enum.Parse(phase,"BeforePermit")]);
+            // EOF causes the fixed fixture to return before it does any socket/child work.
+            child.StandardInput.Close();
+            await child.WaitForExitAsync(ct).ConfigureAwait(false);
+            SmokeAssert.Equal(3,child.ExitCode,"fixture received EOF without permit");
+        }
+        finally
+        {
+            if(!child.HasExited)
+            {
+                job.Terminate();
+                if(!child.WaitForExit(3000)){child.Kill(entireProcessTree:false);child.WaitForExit(3000);}
+            }
+        }
+        SmokeAssert.True(child.HasExited,"only owned fixture closed");
+        // Initialize the exact existing network idle helper in this diagnostic-only entry.
+        Idle();
+        Console.WriteLine("PREPARED_DIRECTOR_OWNED_RUNTIME_IDENTITY_DIAGNOSTIC=COMPLETE; NO_PERMIT; NO_LISTENER; OWN_FIXTURE_EXITED");
+        return 0;
+
+        static object? CreateForIdentity()=>typeof(WindowsProcessJob).GetMethod("TryCreateSingleProcess",BindingFlags.NonPublic|BindingFlags.Static)!.Invoke(null,null);
+        static void Idle()=>typeof(WindowsProcessJob).Assembly.GetType("PicotooPet.Desktop.Services.ProductionReference.PreparedDirectorRuntimeNetworkOwnership")!
+            .GetMethod("RequirePortsIdle",BindingFlags.NonPublic|BindingFlags.Static)!.Invoke(null,null);
+    }
+
+    private static void CaptureDirectRows(int parentPid,ulong parentCreated,string sample)
+    {
+        var snapshot=DiagnosticCreateToolhelp32Snapshot(2,0);
+        if(snapshot.IsInvalid){snapshot.Dispose();throw new InvalidOperationException("diagnostic process snapshot unavailable");}
+        using(snapshot)
+        {
+            var row=new DiagnosticProcessEntry{Size=(uint)System.Runtime.InteropServices.Marshal.SizeOf<DiagnosticProcessEntry>()};
+            if(!DiagnosticProcess32First(snapshot,ref row))throw new InvalidOperationException("diagnostic process snapshot unavailable");
+            var count=0;
+            do
+            {
+                if(row.ParentPid!=(uint)parentPid || row.Pid==(uint)parentPid)continue;
+                if(++count>16)throw new InvalidOperationException("diagnostic direct candidate count exceeded");
+                using var handle=DiagnosticOpenProcess(0x101000,false,row.Pid);
+                if(handle.IsInvalid)
+                {
+                    var error=System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                    Console.WriteLine($"OWNED_RUNTIME_DIRECT_ROW; sample={sample}; pid={row.Pid}; parent_pid={parentPid}; snapshot_name={SafeName(row.Name)}; actual_identity=UNVERIFIED; win32={error}");
+                    continue;
+                }
+                var identity=ReadIdentity(handle,checked((int)row.Pid));
+                var created=identity.Created;
+                var relation=created is null?"UNVERIFIED":created.Value<parentCreated?"OLDER_THAN_ROOT":"SAME_OR_LATER";
+                Console.WriteLine($"OWNED_RUNTIME_DIRECT_ROW; sample={sample}; pid={row.Pid}; parent_pid={parentPid}; snapshot_name={SafeName(row.Name)}; actual_name={identity.Name}; creation_filetime={created?.ToString(System.Globalization.CultureInfo.InvariantCulture)??"UNVERIFIED"}; active={identity.Active}; relation={relation}");
+            }while(DiagnosticProcess32Next(snapshot,ref row));
+            if(System.Runtime.InteropServices.Marshal.GetLastWin32Error()!=18)throw new InvalidOperationException("diagnostic process table incomplete");
+            Console.WriteLine($"OWNED_RUNTIME_DIRECT_COUNT; sample={sample}; count={count}");
+        }
+    }
+
+    private static (string Name,ulong? Created,bool Active) ReadIdentity(Microsoft.Win32.SafeHandles.SafeProcessHandle handle,int pid)
+    {
+        if(DiagnosticGetProcessId(handle)!=(uint)pid)return ("UNVERIFIED",null,false);
+        ulong? creation=null;
+        if(DiagnosticGetProcessTimes(handle,out var time,out _,out _,out _))
+            creation=((ulong)(uint)time.dwHighDateTime<<32)|(uint)time.dwLowDateTime;
+        var name="UNVERIFIED";var buffer=new char[32768];var length=buffer.Length;
+        if(DiagnosticQueryFullProcessImageNameW(handle,0,buffer,ref length) && length>0 && length<=buffer.Length)
+            name=SafeName(Path.GetFileName(new string(buffer,0,length)));
+        var wait=DiagnosticWaitForSingleObject(handle,0);
+        return (name,wait is 0u or 258u?creation:null,wait==258);
+    }
+    private static string SafeName(string? value)=>value is {Length:>0 and <=96}
+        && value.All(static c=>char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_' or ' ')?value:"UNVERIFIED";
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential,CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+    private struct DiagnosticProcessEntry
+    {
+        public uint Size,Usage,Pid;public UIntPtr DefaultHeapId;public uint ModuleId,Threads,ParentPid;
+        public int Priority;public uint Flags;
+        [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.ByValTStr,SizeConst=260)]public string Name;
+    }
+
+    [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+    [System.Runtime.InteropServices.DllImport("kernel32.dll",EntryPoint="CreateToolhelp32Snapshot",ExactSpelling=true,SetLastError=true)]
+    private static extern Microsoft.Win32.SafeHandles.SafeFileHandle DiagnosticCreateToolhelp32Snapshot(uint flags,uint pid);
+    [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+    [System.Runtime.InteropServices.DllImport("kernel32.dll",EntryPoint="Process32FirstW",ExactSpelling=true,CharSet=System.Runtime.InteropServices.CharSet.Unicode,SetLastError=true)]
+    [return:System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool DiagnosticProcess32First(Microsoft.Win32.SafeHandles.SafeFileHandle snapshot,ref DiagnosticProcessEntry row);
+    [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+    [System.Runtime.InteropServices.DllImport("kernel32.dll",EntryPoint="Process32NextW",ExactSpelling=true,CharSet=System.Runtime.InteropServices.CharSet.Unicode,SetLastError=true)]
+    [return:System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool DiagnosticProcess32Next(Microsoft.Win32.SafeHandles.SafeFileHandle snapshot,ref DiagnosticProcessEntry row);
+    [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+    [System.Runtime.InteropServices.DllImport("kernel32.dll",EntryPoint="OpenProcess",ExactSpelling=true,SetLastError=true)]
+    private static extern Microsoft.Win32.SafeHandles.SafeProcessHandle DiagnosticOpenProcess(uint access,[System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]bool inherit,uint pid);
+    [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+    [System.Runtime.InteropServices.DllImport("kernel32.dll",EntryPoint="GetProcessId",ExactSpelling=true,SetLastError=true)]
+    private static extern uint DiagnosticGetProcessId(Microsoft.Win32.SafeHandles.SafeProcessHandle process);
+    [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+    [System.Runtime.InteropServices.DllImport("kernel32.dll",EntryPoint="GetProcessTimes",ExactSpelling=true,SetLastError=true)]
+    [return:System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool DiagnosticGetProcessTimes(Microsoft.Win32.SafeHandles.SafeProcessHandle process,
+        out System.Runtime.InteropServices.ComTypes.FILETIME creation,out System.Runtime.InteropServices.ComTypes.FILETIME exit,
+        out System.Runtime.InteropServices.ComTypes.FILETIME kernel,out System.Runtime.InteropServices.ComTypes.FILETIME user);
+    [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+    [System.Runtime.InteropServices.DllImport("kernel32.dll",EntryPoint="QueryFullProcessImageNameW",ExactSpelling=true,CharSet=System.Runtime.InteropServices.CharSet.Unicode,SetLastError=true)]
+    [return:System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool DiagnosticQueryFullProcessImageNameW(Microsoft.Win32.SafeHandles.SafeProcessHandle process,uint flags,
+        [System.Runtime.InteropServices.Out]char[] name,ref int length);
+    [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+    [System.Runtime.InteropServices.DllImport("kernel32.dll",EntryPoint="WaitForSingleObject",ExactSpelling=true,SetLastError=true)]
+    private static extern uint DiagnosticWaitForSingleObject(Microsoft.Win32.SafeHandles.SafeProcessHandle process,uint timeout);
+
 }

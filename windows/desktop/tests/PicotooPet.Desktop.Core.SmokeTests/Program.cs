@@ -27,6 +27,8 @@ internal static class Program
                 Console.WriteLine("PREPARED_DIRECTOR_CONTINUATION_CODEC=PASS; SYNTHETIC_ED25519; NO_LIVE_AUTHORITY");
                 return 0;
             }
+            if (args is ["--prepared-director-owned-runtime-identity-only"])
+                return await PreparedDirectorOwnedRuntimeSmokeTests.IdentityOnlyAsync().ConfigureAwait(false);
             if (args is ["--prepared-director-owned-runtime-fixture-child"])
                 return await PreparedDirectorOwnedRuntimeSmokeTests.ChildAsync().ConfigureAwait(false);
             if (args is ["--prepared-director-owned-runtime-fixture-grandchild"])
