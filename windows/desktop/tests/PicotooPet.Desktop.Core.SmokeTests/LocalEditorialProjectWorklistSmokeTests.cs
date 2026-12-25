@@ -1,0 +1,406 @@
+using System.IO;
+using System.Reflection;
+using System.Runtime.ExceptionServices;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using PicotooPet.Desktop.Services;
+using PicotooPet.Desktop.ViewModels;
+using PicotooPet.Desktop.Views;
+
+namespace PicotooPet.Desktop.Core.SmokeTests;
+
+// Test-first native hosted proof. All fixtures are invented text/bytes; no real media or execution.
+internal static class LocalEditorialProjectWorklistSmokeTests
+{
+    private static readonly int[] NativeRaster = [320, 640];
+    private static readonly int[] DeliveryRaster = [640, 1280];
+    private const string SpanPlanState = "PREPRODUCTION_ONLY. Frame-budget EDL, not actual renders, not a locked film.";
+    private const string BudgetPlanState = "ORIGINAL_PREPRODUCTION_NOT_RENDERED";
+    private const string RangeConvention = "zero-based half-open 24fps integer frames, retime to real selected actions not artificial pads";
+
+    private static object? Get(object obj, string property) =>
+        (obj.GetType().GetProperty(property) ??
+         throw new InvalidOperationException("Missing worklist property: " + property)).GetValue(obj);
+    private static T Field<T>(object obj, string property) => (T)(Get(obj, property)
+        ?? throw new InvalidOperationException("Missing worklist value: " + property));
+    private static object[] Rows(object obj) => ((System.Collections.IEnumerable)Field<object>(obj, "Rows")).Cast<object>().ToArray();
+    private static string Hash(string path) => Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
+    private static void Write(string path, object value) => File.WriteAllText(path, JsonSerializer.Serialize(value));
+    private static void Reject(Action action, string scenario)
+    {
+        try { action(); }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or ArgumentException) { return; }
+        catch (TargetInvocationException e) when (e.InnerException is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or ArgumentException) { return; }
+        throw new InvalidOperationException("LOCAL_EDITORIAL_PROJECT_UNEXPECTED_ACCEPTANCE: " + scenario);
+    }
+
+    private static JsonObject Plan(int count, bool rich = false, bool budget = false)
+    {
+        var cuts = new JsonArray();
+        int offset = 0;
+        for (var i = 0; i < count; i++)
+        {
+            // Deliberately not a reproduction of any private EDL. Several durations, including a prop insert.
+            int frames = (budget ? 39 : count > 14 ? 47 : 79) + i % 4 * 7;
+            int sourceFrames = frames > 97 ? 121 : frames > 49 ? 97 : 49;
+            var row = new JsonObject { ["id"] = $"Q{i + 1:D2}" };
+            if (budget)
+            {
+                row["editorial_budget_frames"] = frames;
+                row["raw_candidate_frames"] = sourceFrames;
+                row["action"] = i == 1 ? "Empty room insert, no actors" : "Original action";
+                row["camera"] = "Wide";
+                row["creative_status"] = "not_started";
+                row["observed_range"] = null;
+                row["source"] = null;
+                row["space"] = "Interior";
+                row["acceptance"] = "Keep continuity";
+                row["sound"] = "Existing sound only if supplied";
+            }
+            else
+            {
+                row["timeline_in"] = offset;
+                row["timeline_out"] = offset + frames;
+                row["frames"] = frames;
+                row["purpose"] = i == 1 ? "Empty room insert, no actors" : "Original action";
+                if (rich)
+                {
+                    row["acceptance"] = "Keep continuity";
+                    row["anchor_prompt"] = "Invented guide description";
+                    row["camera"] = "Wide";
+                    row["expedient_recovery"] = "No synthetic padding";
+                    row["motion_prompt"] = "Original motion";
+                    row["sound"] = "Silence";
+                    row["start_state"] = "Initial pose";
+                    row["planned_source"] = new JsonObject
+                    {
+                        ["actual_source"] = null, ["approval"] = "PLANNED_ONLY", ["audio_wav"] = null,
+                        ["edit_in"] = 0, ["edit_out"] = frames, ["input_anchor"] = @"Z:\unavailable\opaque.png",
+                        ["mode"] = "I2V", ["request_frames"] = sourceFrames
+                    };
+                }
+            }
+            cuts.Add(row);
+            offset += frames;
+        }
+        var plan = new JsonObject { ["title"] = "Synthetic worklist", ["episode"] = 91, ["fps"] = 24, ["cuts"] = cuts };
+        if (budget)
+        {
+            int candidateFrames = cuts.Sum(c => (int)c!["raw_candidate_frames"]!);
+            plan["budget_s"] = (double)offset / 24;
+            plan["goal"] = "Invented story";
+            plan["original_candidate_frames"] = candidateFrames;
+            plan["original_candidate_s"] = (double)candidateFrames / 24;
+            plan["plan_frames"] = offset;
+            plan["series"] = "Synthetic";
+            plan["state"] = BudgetPlanState;
+        }
+        else
+        {
+            plan["total_frames"] = offset;
+            if (rich)
+            {
+                plan["delivery"] = "Portrait";
+                plan["duration_seconds"] = (double)offset / 24;
+                plan["range_convention"] = RangeConvention;
+                plan["series"] = "Synthetic";
+                plan["state"] = SpanPlanState;
+            }
+        }
+        return plan;
+    }
+
+    // Existing historical repaired-cut reader family, synthetic arbitrary bytes only; not a decodable movie.
+    private static string CutReceipt(string root, string name, (string Id, int Length)[] cuts, int fps = 24)
+    {
+        string folder = Path.Combine(root, name);
+        Directory.CreateDirectory(folder);
+        string Bytes(string leaf, string content)
+        {
+            var path = Path.Combine(folder, leaf);
+            File.WriteAllText(path, content);
+            return path;
+        }
+        var native = Bytes("native.mkv", "synthetic native bytes");
+        var preview = Bytes("preview.mp4", "synthetic preview bytes");
+        var receipt = Path.Combine(folder, "native-receipt.json");
+        var ledger = new List<object>();
+        int offset = 0;
+        foreach (var (id, length) in cuts)
+        {
+            var clip = Bytes(id + ".mp4", "synthetic selected bytes " + id);
+            int[] span = [offset, offset + length];
+            ledger.Add(new { id, path = clip, sha256 = Hash(clip), timeline = span, frames = length,
+                source = new { provenance = "opaque synthetic history" } });
+            offset += length;
+        }
+        Write(receipt, new
+        {
+            native_file = native, native_sha256 = Hash(native), frames = offset, seconds = (double)offset / fps, fps,
+            native_raster = NativeRaster, old_master_sha256 = Hash(preview),
+            all_decoded_picture_matches_selected_sources = true, original_mix_pcm_all_identical = true,
+            decoded_picture_sha256 = Hash(native), pcm_sha256 = Hash(preview), ledger,
+            changed_footage = "Synthetic fixture", status = "private actual R2; final independent QA required"
+        });
+        Write(Path.Combine(folder, "preview-receipt.json"), new
+        {
+            file = preview, sha256 = Hash(preview), bytes = new FileInfo(preview).Length,
+            duration = (double)offset / fps, frames = offset, fps, native_raster = NativeRaster,
+            delivery_raster = DeliveryRaster, subtitle_ass_sha256 = Hash(preview), caption_cues = 0,
+            native_sha256 = Hash(native), source_audio = "Synthetic declaration only",
+            status = "private, final independent QA pending"
+        });
+        return receipt;
+    }
+
+    private static object Read(MethodInfo reader, string root, string plan, string? cut = null,
+        CancellationToken ct = default)
+    {
+        var task = (Task)(reader.Invoke(null, [root, plan, cut, ct])
+            ?? throw new InvalidOperationException("Missing reader task"));
+        task.GetAwaiter().GetResult();
+        return Field<object>(task, "Result");
+    }
+
+    private static void CheckPlan(object model, string file, JsonObject json, int count, bool knownSourceFrames, bool budget)
+    {
+        var rows = Rows(model);
+        SmokeAssert.Equal(count, rows.Length, "All authored shots preserved");
+        SmokeAssert.Equal(24, Field<int>(model, "Fps"), "Planned FPS");
+        SmokeAssert.Equal((int)json[budget ? "plan_frames" : "total_frames"]!, Field<int>(model, "PlannedFrames"), "Exact authored frame coverage");
+        SmokeAssert.Equal(Hash(file), Field<string>(model, "PlanSha256"), "Measured plan digest");
+        SmokeAssert.Equal("Synthetic worklist", Field<string>(model, "Title"), "Authored title");
+        SmokeAssert.Equal("NONE", Field<string>(model, "Authority"), "Draft creates no authority");
+        SmokeAssert.True(!Field<bool>(model, "CanQueue") && !Field<bool>(model, "CanPublish"), "Draft cannot queue or publish");
+        SmokeAssert.Equal(0, Field<int>(model, "MatchedFrames"), "No receipt means no selected coverage");
+        SmokeAssert.True(Get(model, "ReceiptSha256") is null, "No fabricated receipt identity");
+        int offset = 0;
+        for (int i = 0; i < count; i++)
+        {
+            var row = rows[i];
+            int planned = (int)json["cuts"]![i]![budget ? "editorial_budget_frames" : "frames"]!;
+            SmokeAssert.Equal($"Q{i + 1:D2}", Field<string>(row, "ShotId"), "Stable shot ID");
+            SmokeAssert.Equal(offset, Field<int>(row, "StartFrame"), "Exact start");
+            offset += planned;
+            SmokeAssert.Equal(offset, Field<int>(row, "EndFrame"), "Exact end");
+            SmokeAssert.Equal("Planned", Field<string>(row, "State"), "No receipt classified as planned only");
+            if (knownSourceFrames)
+            {
+                var source = budget ? (int)json["cuts"]![i]!["raw_candidate_frames"]!
+                    : (int)json["cuts"]![i]!["planned_source"]!["request_frames"]!;
+                SmokeAssert.Equal(source, Field<int>(row, "SourceRenderFrames"), "Render budget distinct from cut duration");
+            }
+            else SmokeAssert.True(Get(row, "SourceRenderFrames") is null, "Missing source duration remains unknown");
+        }
+        SmokeAssert.Equal("Empty room insert, no actors", Field<string>(rows[1], "Purpose"), "No pet in every-shot requirement");
+        SmokeAssert.True(!JsonSerializer.Serialize(model).Contains("unavailable", StringComparison.OrdinalIgnoreCase),
+            "Opaque planned-source path not exposed");
+    }
+
+    internal static void Run()
+    {
+        var project = Path.Combine(Path.GetTempPath(), "PicotooWorklistSmoke-" + Guid.NewGuid().ToString("N"));
+        var outside = project + "-outside";
+        Directory.CreateDirectory(project);
+        Directory.CreateDirectory(outside);
+        try
+        {
+            var planFile = Path.Combine(project, "authored-plan.json");
+            var simple = Plan(13);
+            Write(planFile, simple);
+            // Exact RED: valid authored synthetic fixture exists and baseline lacks the intended real reader.
+            var reader = typeof(LocalEditorialReviewReader).GetMethod("ReadProjectWorklistAsync",
+                BindingFlags.Public | BindingFlags.Static)
+                ?? throw new InvalidOperationException("LOCAL_EDITORIAL_PROJECT_WORKLIST_RED: reader absent");
+            CheckPlan(Read(reader, project, planFile), planFile, simple, 13, false, false);
+            var rich = Plan(19, rich: true);
+            Write(planFile, rich);
+            CheckPlan(Read(reader, project, planFile), planFile, rich, 19, true, false);
+            var budget = Plan(28, budget: true);
+            Write(planFile, budget);
+            CheckPlan(Read(reader, project, planFile), planFile, budget, 28, true, true);
+
+            void MutateAndReject(JsonObject valid, Action<JsonObject> mutate, string scenario)
+            {
+                var changed = (JsonObject)valid.DeepClone();
+                mutate(changed);
+                Write(planFile, changed);
+                Reject(() => Read(reader, project, planFile), scenario);
+            }
+            MutateAndReject(simple, j => j["cuts"]![1]!["id"] = "q01", "duplicate ID alias");
+            MutateAndReject(simple, j => j["cuts"]![1]!["timeline_in"] = 0, "gap/overlap");
+            MutateAndReject(simple, j => j["cuts"]![1]!["frames"] = -12, "negative frame count");
+            MutateAndReject(simple, j => j["cuts"]![1]!["timeline_out"] = 2147483647, "out-of-bound frame");
+            MutateAndReject(simple, j => j["cuts"]![0]!["frames"] = "79", "wrong numeric kind");
+            MutateAndReject(simple, j => j["fps"] = 30, "unsupported fps");
+            MutateAndReject(simple, j => j["total_frames"] = 10000, "declared total mismatch");
+            MutateAndReject(simple, j => j["approved"] = true, "formal authority field forbidden");
+            MutateAndReject(simple, j => j["cuts"]![0]!["unknown"] = "x", "unknown row field");
+            MutateAndReject(simple, j => j["cuts"] = new JsonArray(), "empty worklist");
+            MutateAndReject(rich, j => j["cuts"]![0]!["planned_source"]!["approval"] = "APPROVED", "draft cannot claim approval");
+            MutateAndReject(rich, j => j["cuts"]![0]!["planned_source"]!["gpu_authorized"] = true, "nested authority injection");
+            MutateAndReject(rich, j => j["cuts"]![0]!["planned_source"]!["actual_source"] = "not a planned hint", "not a draft");
+            MutateAndReject(budget, j => j["plan_frames"] = 10, "budget coverage mismatch");
+            MutateAndReject(budget, j => j["cuts"]![0]!["source"] = "runtime source", "not a draft");
+            MutateAndReject(budget, j => j["total_frames"] = 100, "hybrid profile");
+            var duplicate = simple.ToJsonString();
+            File.WriteAllText(planFile, duplicate.Insert(duplicate.LastIndexOf('}'), ",\"fps\":24"));
+            Reject(() => Read(reader, project, planFile), "duplicate JSON key");
+            Write(planFile, Plan(101));
+            Reject(() => Read(reader, project, planFile), "too many shots");
+            Write(planFile, simple);
+            var outsidePlan = Path.Combine(outside, "same-plan.json");
+            Write(outsidePlan, simple);
+            Reject(() => Read(reader, project, outsidePlan), "different root");
+            var linked = Path.Combine(project, "linked-plan.json");
+            File.CreateSymbolicLink(linked, outsidePlan);
+            Reject(() => Read(reader, project, linked), "linked plan rejected");
+            File.Delete(linked);
+            using (var cancelled = new CancellationTokenSource())
+            {
+                cancelled.Cancel();
+                try
+                {
+                    _ = Read(reader, project, planFile, ct: cancelled.Token);
+                    throw new InvalidOperationException("Cancellation falsely produced a worklist");
+                }
+                catch (OperationCanceledException) { }
+            }
+
+            // First exact row matches, second same ID shifted range, third different ID, remaining rows unlinked.
+            (string Id, int Length)[] cutSpans = [("Q01", 79), ("Q02", 87), ("Q99", 33)];
+            string cut = CutReceipt(project, "comparison", cutSpans);
+            var compared = Read(reader, project, planFile, cut);
+            var comparedRows = Rows(compared);
+            SmokeAssert.Equal(Hash(cut), Field<string>(compared, "ReceiptSha256"), "Fresh exact compared receipt digest");
+            SmokeAssert.Equal("ReceiptRangeMatches", Field<string>(comparedRows[0], "State"), "Exact receipt row match");
+            SmokeAssert.Equal(79, Field<int>(compared, "MatchedFrames"), "Only exact coordinate match contributes");
+            SmokeAssert.Equal(Hash(Path.Combine(project, "comparison", "Q01.mp4")),
+                Field<string>(comparedRows[0], "ReceiptSourceSha256"), "Exact actual selected clip digest");
+            SmokeAssert.True(Get(comparedRows[2], "ReceiptSourceSha256") is null, "Unmatched plan row receives no unrelated source digest");
+            SmokeAssert.Equal("RangeMismatch", Field<string>(comparedRows[1], "State"), "Same ID not enough");
+            SmokeAssert.Equal("Planned", Field<string>(comparedRows[2], "State"), "Different ID not auto-assigned");
+            SmokeAssert.Equal(1, Field<int>(compared, "UnmatchedReceiptRows"), "Actual unmatched receipt row explicitly reported");
+            SmokeAssert.Equal(166, Field<int>(comparedRows[1], "ReceiptEndFrame"), "Actual receipt span retained");
+            SmokeAssert.True(!Field<bool>(compared, "CanQueue") && !Field<bool>(compared, "CanPublish"), "Matching receipt still no authority");
+            (string Id, int Length)[] shiftedSpans = [("Q01", 80), ("Q02", 86)];
+            var shifted = Read(reader, project, planFile, CutReceipt(project, "shifted", shiftedSpans));
+            SmokeAssert.Equal("RangeMismatch", Field<string>(Rows(shifted)[1], "State"),
+                "Equal selected length but shifted start/end does not match");
+            SmokeAssert.Equal(0, Field<int>(shifted, "MatchedFrames"), "No shifted receipt coverage");
+            SmokeAssert.True(Field<string>(shifted, "ReceiptSha256") != Field<string>(compared, "ReceiptSha256"),
+                "Different receipt cannot retain prior receipt identity");
+            var titleEdit = (JsonObject)simple.DeepClone();
+            titleEdit["title"] = "Revised synthetic worklist";
+            Write(planFile, titleEdit);
+            var revised = Read(reader, project, planFile);
+            SmokeAssert.Equal("Revised synthetic worklist", Field<string>(revised, "Title"), "Fresh authored revision");
+            SmokeAssert.Equal(Hash(planFile), Field<string>(revised, "PlanSha256"), "Fresh plan bytes");
+            SmokeAssert.True(Field<string>(revised, "PlanSha256") != Field<string>(compared, "PlanSha256") &&
+                Get(revised, "ReceiptSha256") is null, "Changing plan and dropping receipt cannot retain prior evidence");
+            Write(planFile, simple);
+            var foreignCut = CutReceipt(outside, "comparison", cutSpans);
+            Reject(() => Read(reader, project, planFile, foreignCut), "outside cut receipt");
+            var wrongFps = CutReceipt(project, "wrong-fps", cutSpans, 25);
+            Reject(() => Read(reader, project, planFile, wrongFps), "different receipt FPS");
+            var clip = Path.Combine(project, "comparison", "Q01.mp4");
+            var original = File.ReadAllText(clip);
+            File.WriteAllText(clip, "tampered");
+            Reject(() => Read(reader, project, planFile, cut), "changed bytes in comparison receipt");
+            File.WriteAllText(clip, original);
+            SmokeAssert.Equal(simple.ToJsonString(), JsonNode.Parse(File.ReadAllText(planFile))!.ToJsonString(),
+                "Reader never rewrites source plan");
+            RunUi(project, planFile, cut, outsidePlan);
+        }
+        finally
+        {
+            Directory.Delete(project, recursive: true);
+            Directory.Delete(outside, recursive: true);
+        }
+    }
+
+    private static void Finish(Task task)
+    {
+        if (!task.IsCompleted)
+        {
+            var dispatcher = Dispatcher.CurrentDispatcher;
+            var frame = new DispatcherFrame();
+            _ = task.ContinueWith(_ => dispatcher.BeginInvoke(new Action(() => frame.Continue = false)),
+                CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+            Dispatcher.PushFrame(frame);
+        }
+        task.GetAwaiter().GetResult();
+    }
+
+    private static void RunUi(string root, string plan, string cut, string outsidePlan)
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            var previous = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+            try
+            {
+                SmokeAssert.Equal(ApartmentState.STA, Thread.CurrentThread.GetApartmentState(), "Actual WPF STA");
+                var factory = typeof(LocalEditorialReviewViewModel).GetMethod("CreateOfflinePlayback",
+                    BindingFlags.Static | BindingFlags.NonPublic) ?? throw new InvalidOperationException("Existing offline model absent");
+                var offline = (LocalEditorialReviewViewModel)factory.Invoke(null, null)!;
+                var production = new LocalEditorialReviewViewModel();
+                var load = typeof(LocalEditorialReviewViewModel).GetMethod("LoadProjectWorklistAsync",
+                    BindingFlags.Instance | BindingFlags.Public) ?? throw new InvalidOperationException("LOCAL_EDITORIAL_PROJECT_WORKLIST_UI_RED: worklist load absent");
+                var panel = new LocalEditorialReviewPanel();
+                var body = (FrameworkElement?)panel.FindName("ProjectWorklistControls")
+                    ?? throw new InvalidOperationException("Missing actual worklist controls");
+                var table = (DataGrid?)panel.FindName("ProjectWorklistRows")
+                    ?? throw new InvalidOperationException("Missing actual worklist table");
+                SmokeAssert.True(body.Visibility == Visibility.Collapsed && !body.IsEnabled, "Unbound panel fails closed");
+                var window = new Window { Content = panel, ShowActivated = false, ShowInTaskbar = false, Width = 640, Height = 480 };
+                void Idle() => Finish(Dispatcher.CurrentDispatcher.InvokeAsync(static () => { }, DispatcherPriority.ApplicationIdle).Task);
+                void Load(LocalEditorialReviewViewModel vm, string input, string? receipt) =>
+                    Finish((Task)load.Invoke(vm, [root, input, receipt])!);
+                try
+                {
+                    window.Show();
+                    ((Expander)panel.Content).IsExpanded = true;
+                    Idle();
+                    panel.DataContext = production;
+                    Idle();
+                    SmokeAssert.True(body.Visibility == Visibility.Collapsed && !body.IsEnabled, "Production panel unchanged");
+                    Load(production, plan, cut);
+                    SmokeAssert.True(Get(production, "CurrentWorklist") is null, "Programmatic production worklist is inert");
+                    panel.DataContext = offline;
+                    Idle();
+                    SmokeAssert.True(body.Visibility == Visibility.Visible && body.IsEnabled, "Actual offline worklist only");
+                    Load(offline, plan, cut);
+                    Idle();
+                    var current = Field<object>(offline, "CurrentWorklist");
+                    SmokeAssert.Equal(13, Rows(current).Length, "Actual offline model reads all planned rows");
+                    SmokeAssert.Equal(13, table.Items.Count, "Actual WPF data binding displays all planned rows");
+                    SmokeAssert.True(offline.Current is null && !offline.CanPlay, "Worklist comparison never enables player");
+                    Load(offline, outsidePlan, null);
+                    Idle();
+                    SmokeAssert.True(Get(offline, "CurrentWorklist") is null && table.Items.Count == 0, "Invalid selection clears old plan");
+                    Load(offline, plan, null);
+                    Idle();
+                    SmokeAssert.Equal(13, table.Items.Count, "Reselection works");
+                    panel.DataContext = new object();
+                    Idle();
+                    SmokeAssert.True(Get(offline, "CurrentWorklist") is null && body.Visibility == Visibility.Collapsed && !body.IsEnabled,
+                        "Unbind clears plan and immediately hides controls");
+                }
+                finally { panel.DataContext = null; window.Close(); }
+            }
+            catch (Exception error) { failure = error; }
+            finally { SynchronizationContext.SetSynchronizationContext(previous); }
+        }) { IsBackground = true, Name = "Local editorial project worklist smoke STA" };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        if (!thread.Join(TimeSpan.FromSeconds(120)))
+            throw new TimeoutException("Offline project worklist STA test did not complete");
+        if (failure is not null) ExceptionDispatchInfo.Capture(failure).Throw();
+    }
+}

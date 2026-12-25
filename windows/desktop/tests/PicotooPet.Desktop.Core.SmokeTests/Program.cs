@@ -15,6 +15,12 @@ internal static class Program
     {
         try
         {
+            if (args.Contains("--local-editorial-project-worklist-only", StringComparer.Ordinal))
+            {
+                LocalEditorialProjectWorklistSmokeTests.Run();
+                Console.WriteLine("LOCAL_EDITORIAL_PROJECT_WORKLIST_SYNTHETIC=PASS; ACTUAL_MEDIA=NO");
+                return 0;
+            }
             if (args.Contains("--local-editorial-playback-diagnostics-only", StringComparer.Ordinal))
             {
                 LocalEditorialPlaybackDiagnosticsSmokeTests.Run();
