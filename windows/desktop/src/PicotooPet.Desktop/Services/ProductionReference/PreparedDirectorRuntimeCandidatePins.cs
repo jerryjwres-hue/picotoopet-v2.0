@@ -146,7 +146,7 @@ internal sealed class PreparedDirectorRuntimeCandidatePins : IDisposable
         modelRoot.Recheck();_original.Recheck(ct);
     }
 
-    private void ValidateCandidatePolicies(JsonElement root)
+    private static void ValidateCandidatePolicies(JsonElement root)
     {
         var aliases=root.GetProperty("exact_four_model_aliases");PreparedDirectorJson.Exact(aliases,ModelRoles);
         for(var i=0;i<ModelRoles.Length;i++)Require(PreparedDirectorJson.Text(aliases,ModelRoles[i])==ModelNames[i]);
@@ -229,7 +229,7 @@ internal sealed class PreparedDirectorRuntimeCandidatePins : IDisposable
         };
         Require(allowed);
     }
-    internal void RequireProductionRuntime()=>throw new ProductionWorkerException("PREPARED_DIRECTOR_RUNTIME_CANDIDATE_ONLY");
+    internal void RequireProductionRuntime(){ObjectDisposedException.ThrowIf(_disposed,this);throw new ProductionWorkerException("PREPARED_DIRECTOR_RUNTIME_CANDIDATE_ONLY");}
     internal void Recheck(CancellationToken ct){ObjectDisposedException.ThrowIf(_disposed,this);_original.Recheck(ct);}
     internal async Task<PreparedDirectorRuntimeSnapshot> PrepareSnapshotAsync(string runRoot,CancellationToken ct)
     {

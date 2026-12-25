@@ -3517,7 +3517,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $base = 'a0693e408a8def596c3162f995c6b0059650b1b7'
+          $base = 'd63d3275c3e984477eccb644ecd83f12a2ff022d'
           $branch = 'validation/r9-prepared-director-runtime-candidate-green-20261225'
           $ref = "refs/heads/$branch"
           $repo = 'jerryjwres-hue/picotoopet-v2.0'
@@ -3541,26 +3541,14 @@ jobs:
           }
           $expected = @(
             '.github/workflows/windows-control-center-ci.yml',
-            'windows/desktop/src/PicotooPet.Desktop.Core/Production/ComfyProductionClient.cs',
-            'windows/desktop/src/PicotooPet.Desktop.Core/Production/PreparedDirectorGraphBinding.cs',
-            'windows/desktop/src/PicotooPet.Desktop.Core/Production/PreparedDirectorRuntimeIntent.cs',
-            'windows/desktop/src/PicotooPet.Desktop.Core/Production/ProductionSubmissionJournal.cs',
-            'windows/desktop/src/PicotooPet.Desktop/Program.cs',
-            'windows/desktop/src/PicotooPet.Desktop/Services/MasterVideoProcessRunner.cs',
-            'windows/desktop/src/PicotooPet.Desktop/Services/P0MediaWorkerHost.cs',
-            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRendererReadiness.cs',
-            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCandidateCommand.cs',
-            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCandidatePins.cs',
-            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeNetworkOwnership.cs',
-            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeSnapshot.cs',
-            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorRuntimeCandidateSmokeTests.cs'
+            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCandidatePins.cs'
           )
           $changes = @(git diff --name-only "$base..HEAD")
           if ($LASTEXITCODE -ne 0 -or @(Compare-Object $expected $changes -CaseSensitive).Count -ne 0) {
             throw 'PREPARED_DIRECTOR_RUNTIME_CANDIDATE_GREEN_EXTRA_CHANGE'
           }
           foreach ($pair in @(
-            @{ path = 'windows/desktop/src'; tree = '4643b86219ec29de80e9835d51c9951e08a9a4f8' },
+            @{ path = 'windows/desktop/src'; tree = 'dad01a0f0a0d8337740dd0cd980c38832ba79f4a' },
             @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/MasterVideoProcessRunner.cs'; tree = '6467cc5577c55dfc24e560c1cfa25f0828907f8d' },
             @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeNetworkOwnership.cs'; tree = 'c3da76a246e28a71c2402fec44435945ab341d4c' },
             @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorPinnedLocalSelection.cs'; tree = 'c8f626834f9f12026cc1fed31dd10915999df58d' },
@@ -3595,7 +3583,7 @@ jobs:
             @{ path = 'windows/desktop/src/PicotooPet.Desktop/Program.cs'; tree = '18705930039d845951cb8e1cd3093c839a2a378c' },
             @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRendererReadiness.cs'; tree = '221f07c705720b3e499fcc59b1684dc7e626703f' },
             @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCandidateCommand.cs'; tree = '592160b277bbd1ca5763178bccb004693c484c89' },
-            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCandidatePins.cs'; tree = 'a62bb7c790b45d51743ad3f8632d785a56ad74ce' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCandidatePins.cs'; tree = '468e9a0a6677e93ed2803b2dce436d5bc957b8fb' },
             @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeSnapshot.cs'; tree = '56a0f102794aa8b66a918327652c82d2a75e0bc8' }
           )) {
             if ((git rev-parse ("HEAD:" + $pair.path)).Trim() -cne $pair.tree) {
