@@ -27,6 +27,16 @@ internal static class Program
                 Console.WriteLine("PREPARED_DIRECTOR_CONTINUATION_CODEC=PASS; SYNTHETIC_ED25519; NO_LIVE_AUTHORITY");
                 return 0;
             }
+            if (args is ["--prepared-director-owned-runtime-fixture-child"])
+                return await PreparedDirectorOwnedRuntimeSmokeTests.ChildAsync().ConfigureAwait(false);
+            if (args is ["--prepared-director-owned-runtime-fixture-grandchild"])
+                return PreparedDirectorOwnedRuntimeSmokeTests.Grandchild();
+            if (args.Contains("--prepared-director-owned-runtime-only", StringComparer.Ordinal))
+            {
+                await PreparedDirectorOwnedRuntimeSmokeTests.RunAsync().ConfigureAwait(false);
+                Console.WriteLine("PREPARED_DIRECTOR_OWNED_RUNTIME=PASS; HOSTED_JOB_AND_LOOPBACK_OWNER; NO_REAL_RENDERER");
+                return 0;
+            }
             if (args.Contains("--prepared-director-local-selection-only", StringComparer.Ordinal))
             {
                 await PreparedDirectorLocalSelectionSmokeTests.RunAsync().ConfigureAwait(false);
@@ -349,6 +359,8 @@ internal static class Program
             await PreparedDirectorCoreTransportSmokeTests.RunAsync().ConfigureAwait(false);
             await PreparedDirectorHostBridgeSmokeTests.RunAsync().ConfigureAwait(false);
             await PreparedDirectorLocalSelectionSmokeTests.RunAsync().ConfigureAwait(false);
+            if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("CI") == "true")
+                await PreparedDirectorOwnedRuntimeSmokeTests.RunAsync().ConfigureAwait(false);
             await VerifyEmergencyLoggerAsync().ConfigureAwait(false);
             await BusinessPipelineClientSmokeTests.RunAsync().ConfigureAwait(false);
             await StudioAssetRegistryClientSmokeTests.RunAsync().ConfigureAwait(false);
