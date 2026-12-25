@@ -257,6 +257,19 @@ jobs:
           $exit = $LASTEXITCODE
           $lines | Write-Host
           if ($exit -ne 0 -or @($lines | Where-Object { $_ -ceq 'LOCAL_EDITORIAL_PROJECT_WORKLIST_SYNTHETIC=PASS; ACTUAL_MEDIA=NO' }).Count -ne 1) { throw 'R8_MANAGED_WORKLIST_GATE_FAILED' }
+          # Actual measured columns at the default and narrow view sizes, not only source widths.
+          $pattern = '^LOCAL_EDITORIAL_PROJECT_WORKLIST_LAYOUT_MEASURED: view=([0-9]+\.[0-9]) purpose=([0-9]+\.[0-9]) camera=([0-9]+\.[0-9])$'
+          $measurements = @($lines | Where-Object { $_ -cmatch $pattern })
+          if ($measurements.Count -ne 2) { throw 'R8_MEASURED_WORKLIST_LAYOUT_REQUIRED' }
+          $views = @()
+          foreach ($line in $measurements) {
+            $m = [regex]::Match($line,$pattern)
+            $widths = @(1..3 | ForEach-Object { [double]::Parse($m.Groups[$_].Value,[Globalization.CultureInfo]::InvariantCulture) })
+            if ($widths[0] -le 0 -or $widths[1] -lt 180 -or $widths[2] -lt 150) { throw 'R8_ACTUAL_WORKLIST_READABILITY_NOT_PROVEN' }
+            $views += $widths[0]
+          }
+          if ($views[1] -ge $views[0]) { throw 'R8_DISTINCT_DEFAULT_AND_NARROW_VIEW_REQUIRED' }
+          Write-Host 'R8_ACTUAL_WORKLIST_LAYOUT=PASS; TWO_VIEW_SIZES; NO_MEDIA'
 
       - name: P0 candidate offline WebSocket readiness regression
         if: (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r4-ui-preview-candidate-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r5-offline-editorial-ui-preview-20261224') || (github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && (github.ref == 'refs/heads/validation/r7-offline-editorial-player-20261224' || github.ref == 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224'))
