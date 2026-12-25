@@ -81,6 +81,7 @@ try {
     $out=@(& $testExe)
     if ($LASTEXITCODE -ne 0 -or @($out | Where-Object { $_ -ceq 'R7_NATIVE_CONTRACT_TESTS=PASS; NO_MEDIA_DEVICE; NO_PRODUCT_INSTALL' }).Count -ne 1) { throw 'R7_NATIVE_CONTRACT_NOT_PROVEN' }
     if (@($out | Where-Object { $_ -ceq 'R7_NATIVE_FAILURE_SNAPSHOT_TESTS=PASS; FIRST_FAILURE_PRESERVED; NO_MEDIA_DEVICE' }).Count -ne 1) { throw 'R7_NATIVE_FAILURE_SNAPSHOT_NOT_PROVEN' }
+    if (@($out | Where-Object { $_ -ceq 'R7_AAC_DRAIN_SUFFIX_TESTS=PASS; BOUNDED_ONE_FRAME_DISCARD; NO_MEDIA_DEVICE' }).Count -ne 1) { throw 'R7_BOUNDED_AAC_DRAIN_SUFFIX_NOT_PROVEN' }
     $out | Write-Host
     $receipt=Join-Path $work 'receipt.json'
     $binding=[ordered]@{source_head=$env:GITHUB_SHA; run=$env:GITHUB_RUN_ID; attempt=$env:GITHUB_RUN_ATTEMPT; path="media-native/$leaf.dll"; sha256=$sha; size_bytes=$size;
