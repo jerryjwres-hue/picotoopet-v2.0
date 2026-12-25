@@ -40,6 +40,7 @@ internal sealed class PreparedDirectorReviewedHostSecurityLease:IDisposable
     private JsonObject? _lastMapping;
     private ulong _observedBase;
     private bool _failed,_disposed;
+    private PreparedDirectorStartupProgress? _startupProgress;
     internal string PinSha256{get;}
     internal string ModulePath=>_modulePath;
 
@@ -164,8 +165,12 @@ internal sealed class PreparedDirectorReviewedHostSecurityLease:IDisposable
             && PreparedDirectorJson.Text(r,"threading_model")==_threading);
         Flag(r,"machine_provider_present",true);Flag(r,"hkcu_clsid_override_present",false);Flag(r,"registration_indirection_absent",true);
     }
+    // Attached only during the existing owned-candidate deadline window. No extra checks.
+    internal void SetStartupProgress(PreparedDirectorStartupProgress? progress)
+        =>Volatile.Write(ref _startupProgress,progress);
     internal void RequireCurrent(CancellationToken ct)
     {
+        using var measurement=Volatile.Read(ref _startupProgress)?.Measure(PreparedDirectorStartupProgress.MeasureKind.SecurityRequireCurrent);
         try
         {
             ObjectDisposedException.ThrowIf(_disposed,this);Require(!_failed);ct.ThrowIfCancellationRequested();

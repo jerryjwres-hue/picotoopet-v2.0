@@ -20,7 +20,7 @@ internal static class PreparedDirectorStartupProgressSmokeTests
         "cancellation_observed","child_exit_confirmed","monitor_joined","stdout_joined","stderr_joined",
         "marker_retired","cleanup_finished"];
     private static readonly string[] ReportKeys=[
-        "schema","candidate_only","diagnostic_only","runtime_readiness_verified","enrollment_allowed",
+        "schema","candidate_only","diagnostic_only","runtime_readiness_verified","enrollment_allowed","render_or_post_allowed",
         "incomplete","deadline_cancellation_requested","caller_cancellation_requested",
         "offsets_ms","guard_check","security_require_current"];
     private static readonly string[] CounterGroups=["guard_check","security_require_current"];
@@ -62,7 +62,8 @@ internal static class PreparedDirectorStartupProgressSmokeTests
         var r=JsonNode.Parse(raw)!.AsObject();Exact(r,ReportKeys);
         SmokeAssert.True(r["schema"]!.GetValue<string>()=="picotoopet.prepared-director-startup-progress/1" &&
             r["candidate_only"]!.GetValue<bool>() && r["diagnostic_only"]!.GetValue<bool>() &&
-            !r["runtime_readiness_verified"]!.GetValue<bool>() && !r["enrollment_allowed"]!.GetValue<bool>(),
+            !r["runtime_readiness_verified"]!.GetValue<bool>() && !r["enrollment_allowed"]!.GetValue<bool>() &&
+            !r["render_or_post_allowed"]!.GetValue<bool>(),
             "startup progress never asserts readiness or authority");
         Exact(r["offsets_ms"]!.AsObject(),OffsetKeys);
         foreach(var kind in CounterGroups)
@@ -101,7 +102,7 @@ internal static class PreparedDirectorStartupProgressSmokeTests
         using(var guard=Measure(p,"GuardCheck")){elapsed=38;}
         using(var security=Measure(p,"SecurityRequireCurrent")){elapsed=43;}
         elapsed=50;Mark(p,CheckpointNames[9]);
-        for(int i=10;i<CheckpointNames.Length;i++){elapsed+=5;Mark(p,CheckpointNames[i]);}
+        for(int i=10;i<CheckpointNames.Length;i++){elapsed+=5;if(CheckpointNames[i]!="CancellationObserved")Mark(p,CheckpointNames[i]);}
         var raw=Freeze(p);var report=Parse(raw);var offsets=report["offsets_ms"]!.AsObject();
         SmokeAssert.True(!report["incomplete"]!.GetValue<bool>() &&
             !report["deadline_cancellation_requested"]!.GetValue<bool>() &&
@@ -109,7 +110,7 @@ internal static class PreparedDirectorStartupProgressSmokeTests
         SmokeAssert.True(offsets["deadline_started"]!.GetValue<long>()==0 &&
             offsets["waiting_received"]!.GetValue<long>()==16 &&
             offsets["g_flushed"]!.GetValue<long>()==27 &&
-            offsets["listener_observed"]!.GetValue<long>()==50 &&
+            offsets["listener_observed"]!.GetValue<long>()==50 && offsets["cancellation_observed"] is null &&
             offsets["marker_retired"]!.GetValue<long>()==85 &&
             offsets["cleanup_finished"]!.GetValue<long>()==90,"monotonic actual phase offsets");
         Counter(report,"guard_check","pre_g",2,7,10);
@@ -174,6 +175,10 @@ internal static class PreparedDirectorStartupProgressSmokeTests
             io["child_started"] is null&&io["identity_recorded"] is null&&io["monitor_joined"] is null,
             "duplicate, out-of-order, backwards and overflow telemetry cannot fabricate milestones");
 
+        elapsed=0;p=New(()=>elapsed);Mark(p,"DeadlineStarted");elapsed=1;Mark(p,"ListenerObserved");
+        var skipped=Parse(Freeze(p,false));
+        SmokeAssert.True(skipped["incomplete"]!.GetValue<bool>()&&skipped["offsets_ms"]!["listener_observed"] is null,
+            "a listener checkpoint without preceding actual permit chain is never invented");
         elapsed=0;p=New(()=>elapsed);Mark(p,"DeadlineStarted");using var unfinished=Measure(p,"GuardCheck")!;
         elapsed=long.MaxValue;var invalidMeasure=Measure(p,"SecurityRequireCurrent");invalidMeasure?.Dispose();
         elapsed=1;var capped=Parse(Freeze(p,false));unfinished.Dispose();
