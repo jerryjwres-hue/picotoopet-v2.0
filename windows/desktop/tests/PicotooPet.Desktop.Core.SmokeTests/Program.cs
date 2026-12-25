@@ -27,6 +27,12 @@ internal static class Program
                 Console.WriteLine("PREPARED_DIRECTOR_CONTINUATION_CODEC=PASS; SYNTHETIC_ED25519; NO_LIVE_AUTHORITY");
                 return 0;
             }
+            if (args.Contains("--prepared-director-local-selection-only", StringComparer.Ordinal))
+            {
+                await PreparedDirectorLocalSelectionSmokeTests.RunAsync().ConfigureAwait(false);
+                Console.WriteLine("PREPARED_DIRECTOR_LOCAL_SELECTION=PASS; PINNED_TEMP_ONLY; NO_RUNTIME_OR_AUTHORITY");
+                return 0;
+            }
             if (args.Contains("--prepared-director-host-bridge-only", StringComparer.Ordinal))
             {
                 await PreparedDirectorHostBridgeSmokeTests.RunAsync().ConfigureAwait(false);
@@ -342,6 +348,7 @@ internal static class Program
             await PreparedDirectorCompletionSmokeTests.RunRetryBindingAsync().ConfigureAwait(false);
             await PreparedDirectorCoreTransportSmokeTests.RunAsync().ConfigureAwait(false);
             await PreparedDirectorHostBridgeSmokeTests.RunAsync().ConfigureAwait(false);
+            await PreparedDirectorLocalSelectionSmokeTests.RunAsync().ConfigureAwait(false);
             await VerifyEmergencyLoggerAsync().ConfigureAwait(false);
             await BusinessPipelineClientSmokeTests.RunAsync().ConfigureAwait(false);
             await StudioAssetRegistryClientSmokeTests.RunAsync().ConfigureAwait(false);

@@ -195,8 +195,8 @@ internal static class PreparedDirectorNativeSmokeTests
         return (revision,PreparedDirectorGraphBinding.Bind(revision.Shots[0].Recipe,fixture.Original,fixture.Materials,task));
     }
 
-    private sealed record BindingCase(JsonObject Project, byte[] Original, Dictionary<string, byte[]> Materials);
-    private static BindingCase MakeBinding(string type, int frames, string direction = Direction,
+    internal sealed record BindingCase(JsonObject Project, byte[] Original, Dictionary<string, byte[]> Materials);
+    internal static BindingCase MakeBinding(string type, int frames, string direction = Direction,
         Action<JsonObject>? changeOriginal = null, Action<Dictionary<string,byte[]>>? changeMaterial = null)
     {
         var material = new Dictionary<string, byte[]>(StringComparer.Ordinal) { ["guide"] = PngHeader() };
