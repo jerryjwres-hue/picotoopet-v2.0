@@ -79,15 +79,15 @@ internal static class PreparedDirectorReviewedHostSecuritySmokeTests
         var identity=pin.GetType().GetProperty("Identity",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(pin)!;
         return (string)identity.GetType().GetProperty("FinalPath",BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(identity)!;
     }
-    private static JsonObject Context(string freshRoot)
+    private static JsonObject Context(string freshRoot,string independentlyObservedModule)
     {
-        var value=new JsonObject{["fresh_run_root"]=freshRoot};
+        var value=new JsonObject{["fresh_run_root"]=freshRoot,["observed_module_path"]=independentlyObservedModule};
         foreach(var field in ContextKeys)value[field]=Pin(field);
         return value;
     }
     private static JsonObject PinDocument(JsonObject context,string module)
     {
-        var value=context.DeepClone().AsObject();
+        var value=context.DeepClone().AsObject();value.Remove("observed_module_path");
         value["schema"]="picotoopet.prepared-director-reviewed-host-security/1";
         value["candidate_only"]=true;foreach(var field in DeniedFlags)value[field]=false;
         value["module"]=new JsonObject{
@@ -116,7 +116,10 @@ internal static class PreparedDirectorReviewedHostSecuritySmokeTests
         var canonicalRoot=Path.GetDirectoryName(Path.GetDirectoryName(module)!)!;
         var intendedParent=Path.Combine(canonicalRoot,"future");Directory.CreateDirectory(intendedParent);
         var freshRoot=Path.Combine(intendedParent,"new-run");
-        var context=Context(freshRoot);var valid=PinDocument(context,module);
+        var context=Context(freshRoot,module);var valid=PinDocument(context,module);
+        var alternateDirectory=Path.Combine(canonicalRoot,"other-provider");Directory.CreateDirectory(alternateDirectory);
+        var alternate=Path.Combine(alternateDirectory,Path.GetFileName(module));File.WriteAllBytes(alternate,FixtureBytes);
+        alternate=CanonicalOrdinary(desktop,alternate);
         var pinPath=Path.Combine(canonicalRoot,"reviewed-pin.json");
 
         var trust=Trust();var registry=Registry(module);var heldNtPath=NtPath;
@@ -159,12 +162,22 @@ internal static class PreparedDirectorReviewedHostSecuritySmokeTests
         {
             var bad=valid.DeepClone().AsObject();bad[field]=Pin("other-"+field);
             await DeniedPin(bad,"independently expected "+field).ConfigureAwait(false);
+            // Matching expectation and raw pin alone cannot make a zero identity a real pin.
+            var zeroContext=context.DeepClone().AsObject();zeroContext[field]=new string('0',64);
+            var zeroPin=PinDocument(zeroContext,module);
+            await DenyAsync(async()=>{using var rejected=await Open(zeroPin,expected:zeroContext).ConfigureAwait(false);},
+                "zero context digest "+field).ConfigureAwait(false);
         }
+        var notCandidate=valid.DeepClone().AsObject();notCandidate["candidate_only"]=false;
+        await DeniedPin(notCandidate,"explicit candidate-only scope required").ConfigureAwait(false);
         foreach(var field in DeniedFlags)
         {
             var bad=valid.DeepClone().AsObject();bad[field]=true;
             await DeniedPin(bad,"candidate cannot authorize "+field).ConfigureAwait(false);
         }
+        var beforeMismatch=trustCalls;
+        await DeniedPin(PinDocument(context,alternate),"otherwise valid reviewed pin must identify exact independently observed prior failure path").ConfigureAwait(false);
+        SmokeAssert.Equal(beforeMismatch,trustCalls,"unrelated registered-module choice rejected before trust");
         var wrong=valid.DeepClone().AsObject();wrong["fresh_run_root"]=Path.Combine(intendedParent,"other-run");
         await DeniedPin(wrong,"fresh root exact binding").ConfigureAwait(false);
         wrong=valid.DeepClone().AsObject();wrong["module"]!["extra_module"]=true;
@@ -196,8 +209,19 @@ internal static class PreparedDirectorReviewedHostSecuritySmokeTests
         await BadTrust("selected_leaf_der_sha256",Pin("other-leaf")).ConfigureAwait(false);
         await BadTrust("publisher","Another Signed Publisher").ConfigureAwait(false);
         // Genuine WinVerifyTrust negative, file is invented bytes and never loaded or executed.
+        // Do not pass because of an arbitrary file-open, parsing or interop exception: the
+        // real low-level helper must return the actual numeric failed API verification.
         using(var stream=new FileStream(module,FileMode.Open,FileAccess.Read,FileShare.Read))
-            Deny(()=>_verify!.Invoke(null,[module,stream.SafeFileHandle]),"unsigned invented bytes cannot satisfy actual cache-only trust");
+        {
+            var actual=(JsonObject)_verify!.Invoke(null,[module,stream.SafeFileHandle])!;
+            SmokeAssert.True(actual["verify_status"] is JsonValue status && status.TryGetValue<int>(out var verifyStatus) && verifyStatus!=0,
+                "actual unsigned file WinVerifyTrust returned nonzero status");
+            SmokeAssert.Equal(1,actual["revocation_checks"]!.GetValue<int>(),"actual whole-chain revocation setting");
+            SmokeAssert.Equal(0x1080,actual["provider_flags"]!.GetValue<int>(),"actual cache-only chain-ex-root flags");
+            SmokeAssert.Equal(2,actual["ui_choice"]!.GetValue<int>(),"actual UI-none flag");
+            SmokeAssert.True(actual["close_status"] is JsonValue closed && closed.TryGetValue<int>(out _)
+                && !actual["selected_leaf_from_wvt"]!.GetValue<bool>(),"actual CLOSE result and no forged verified signer");
+        }
 
         async Task BadRegistry(string field,JsonNode value)
         {
@@ -272,8 +296,6 @@ internal static class PreparedDirectorReviewedHostSecuritySmokeTests
                 var bad=Mapping();bad[field]=value;Deny(()=>Observe(lease,module,BaseAddress,bad),reason);
             }).ConfigureAwait(false);
         }
-        var alternateDirectory=Path.Combine(canonicalRoot,"other-provider");Directory.CreateDirectory(alternateDirectory);
-        var alternate=Path.Combine(alternateDirectory,Path.GetFileName(module));File.WriteAllBytes(alternate,FixtureBytes);
         await WithFreshLease(lease=>
             Deny(()=>Observe(lease,alternate,BaseAddress,Mapping()),"same filename and bytes at a second path never inherit this pin")).ConfigureAwait(false);
         await WithFreshLease(lease=>{
@@ -282,8 +304,18 @@ internal static class PreparedDirectorReviewedHostSecuritySmokeTests
         }).ConfigureAwait(false);
         registry=Registry(module);
         await WithFreshLease(lease=>{
+            registry["hkcu_clsid_override_present"]=true;
+            Deny(()=>Measured(lease),"delayed terminal measurement cannot reuse stale registry evidence");
+        }).ConfigureAwait(false);
+        registry=Registry(module);
+        await WithFreshLease(lease=>{
             heldNtPath=NtPath+"x";
             Deny(()=>Observe(lease,module,BaseAddress,Mapping()),"retained file mapped-name rotation");
+        }).ConfigureAwait(false);
+        heldNtPath=NtPath;
+        await WithFreshLease(lease=>{
+            heldNtPath=NtPath+"x";
+            Deny(()=>Measured(lease),"delayed terminal measurement cannot reuse stale held NT name");
         }).ConfigureAwait(false);
         heldNtPath=NtPath;
         try

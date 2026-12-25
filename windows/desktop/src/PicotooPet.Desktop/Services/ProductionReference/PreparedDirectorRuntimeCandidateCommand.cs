@@ -15,12 +15,17 @@ namespace PicotooPet.Desktop.Services.ProductionReference;
 internal static class PreparedDirectorRuntimeCandidateCommand
 {
     internal static Task<int> RunAsync(string manifest,string expectedSha,string root,CancellationToken ct)
-        =>RunCoreAsync(manifest,expectedSha,null,root,ct);
+        =>RunCoreAsync(manifest,expectedSha,null,root,null,null,ct);
 
     internal static Task<int> RunReuseAsync(string manifest,string expectedSha,string snapshotRoot,string root,CancellationToken ct)
-        =>RunCoreAsync(manifest,expectedSha,snapshotRoot,root,ct);
+        =>RunCoreAsync(manifest,expectedSha,snapshotRoot,root,null,null,ct);
 
-    private static async Task<int> RunCoreAsync(string manifest,string expectedSha,string? snapshotRoot,string root,CancellationToken ct)
+    internal static Task<int> RunReviewedReuseAsync(string manifest,string expectedSha,string snapshotRoot,string root,
+        string reviewedPin,string reviewedPinSha,CancellationToken ct)
+        =>RunCoreAsync(manifest,expectedSha,snapshotRoot,root,reviewedPin,reviewedPinSha,ct);
+
+    private static async Task<int> RunCoreAsync(string manifest,string expectedSha,string? snapshotRoot,string root,
+        string? reviewedPin,string? reviewedPinSha,CancellationToken ct)
     {
         using var overall=CancellationTokenSource.CreateLinkedTokenSource(ct);overall.CancelAfter(TimeSpan.FromMinutes(20));
         ct=overall.Token;string stage="process_image";
@@ -33,6 +38,8 @@ internal static class PreparedDirectorRuntimeCandidateCommand
             using var hold=P0ThreeShotAcceptanceGate.RequireRecoveryHoldAtPath(P0ThreeShotAcceptanceGate.DefaultPath);
             var journal=new ProductionSubmissionJournal(ProductionSubmissionJournal.DefaultRoot);
             using var gpu=journal.AcquireGpu();
+            using var security=reviewedPin is null?null:await PreparedDirectorReviewedHostSecurityLease.OpenReviewedAsync(
+                reviewedPin,reviewedPinSha!,expectedSha,executable.Sha256,snapshotRoot!,root,ct).ConfigureAwait(false);
             using var pins=await PreparedDirectorRuntimeCandidatePins.OpenAsync(manifest,expectedSha,ct).ConfigureAwait(false);
             stage="private_snapshot";
             root=PreparedDirectorRuntimeCandidatePaths.Local(root);
@@ -42,10 +49,12 @@ internal static class PreparedDirectorRuntimeCandidateCommand
             var start=snapshotRoot is null?snapshot.CreateStartInfo()
                 :await snapshot.CreateFreshRunAsync(root,ct).ConfigureAwait(false);
             stage="owned_runtime";
-            var result=await PreparedDirectorOwnedRuntime.ObserveCandidateAsync(pins,snapshot,start,root,journal,gpu,ct).ConfigureAwait(false);
+            security?.RequireFreshRunRoot(ct);
+            var result=await PreparedDirectorOwnedRuntime.ObserveCandidateAsync(pins,snapshot,start,root,journal,gpu,ct,security).ConfigureAwait(false);
             stage="private_observation";
             await executable.RequireCurrentAsync(ct).ConfigureAwait(false);result["build_sha256"]=executable.Sha256;
             result["snapshot_reused"]=snapshotRoot is not null;
+            if(security is not null)result["reviewed_host_security_pin_sha256"]=security.PinSha256;
             await PreparedDirectorOwnedRuntime.WritePrivateAsync(Path.Combine(root,"candidate-observation.json"),
                 CanonicalJson.Serialize(result),ct).ConfigureAwait(false);
             Console.Out.WriteLine("PREPARED_DIRECTOR_RUNTIME_CANDIDATE=OBSERVED; REVIEW_REQUIRED; NO_POST; NO_ENROLLMENT");
@@ -69,9 +78,10 @@ internal static class PreparedDirectorOwnedRuntime
     private static readonly TimeSpan StopBudget=TimeSpan.FromSeconds(10);
 
     internal static async Task<JsonObject> ObserveCandidateAsync(PreparedDirectorRuntimeCandidatePins pins,
-        PreparedDirectorRuntimeSnapshot snapshot,ProcessStartInfo start,string runRoot,ProductionSubmissionJournal journal,ProductionSubmissionJournal.GpuLease gpu,CancellationToken ct)
+        PreparedDirectorRuntimeSnapshot snapshot,ProcessStartInfo start,string runRoot,ProductionSubmissionJournal journal,ProductionSubmissionJournal.GpuLease gpu,CancellationToken ct,
+        PreparedDirectorReviewedHostSecurityLease? security=null)
     {
-        gpu.RequireOwnedBy(journal);pins.RequirePrivateModelPins(ct);
+        gpu.RequireOwnedBy(journal);pins.RequirePrivateModelPins(ct);security?.RequireFreshRunRoot(ct);
         PreparedDirectorRuntimeNetworkOwnership.RequirePortsIdle();
         snapshot.RequireGuiInterpreterImage();start=snapshot.RequireRunBinding(start,runRoot,ct);var runId=Guid.NewGuid().ToString("D");
         using var intent=journal.BeginPreparedDirectorRuntime(gpu,runId,snapshot.ManifestSha256,null);
@@ -87,14 +97,14 @@ internal static class PreparedDirectorOwnedRuntime
         JsonObject? result=null;Exception? failure=null;
         try
         {
-            gpu.RequireOwnedBy(journal);PreparedDirectorRuntimeNetworkOwnership.RequirePortsIdle();
-            intent.MarkStartIssued();stage="start_issued";
+            gpu.RequireOwnedBy(journal);PreparedDirectorRuntimeNetworkOwnership.RequirePortsIdle();security?.RequireFreshRunRoot(ct);
+            intent.MarkStartIssued();stage="start_issued";security?.RequireCurrent(ct);
             if(!process.Start())throw new InvalidDataException("PREPARED_DIRECTOR_RUNTIME_START_FAILED");
             started=true;
             _=process.SafeHandle;var creation=process.StartTime.ToUniversalTime().ToFileTimeUtc();
             intent.RecordOwnedProcess(process.Id,creation);identityRecorded=true;
             errorTask=stderr.ReadAsync(process.StandardError,pipeStop.Token);
-            stage="before_permit";guard=new OwnedGuard(process,job,snapshot,creation,journal,gpu);
+            stage="before_permit";guard=new OwnedGuard(process,job,snapshot,creation,journal,gpu,security);
             guard.Adopt();
             adopted=true;
             guard.Check(observeModules:false);
@@ -307,7 +317,7 @@ internal static class PreparedDirectorOwnedRuntime
     // Only observations from the retained owned PID. Windows/driver files are measured
     // as candidate identities, not automatically made part of a runtime trust allowlist.
     private sealed class OwnedGuard(Process process,WindowsProcessJob job,PreparedDirectorRuntimeSnapshot snapshot,long creation,
-        ProductionSubmissionJournal journal,ProductionSubmissionJournal.GpuLease gpu)
+        ProductionSubmissionJournal journal,ProductionSubmissionJournal.GpuLease gpu,PreparedDirectorReviewedHostSecurityLease? security)
     {
         private readonly object _lock=new();
         private readonly HashSet<string> _observed=new(StringComparer.OrdinalIgnoreCase);
@@ -451,15 +461,32 @@ internal static class PreparedDirectorOwnedRuntime
         }
         private void ObserveModules(ref string stage,JsonObject facts)
         {
+            if(security is not null)
+            {
+                stage="module_scope";PreparedDirectorRuntimeGuardEvidence.AddIdentity(facts,"observed_path",security.ModulePath);
+                security.RequireCurrent(CancellationToken.None);
+                facts.Remove("observed_path");facts.Remove("identity_unavailable");
+            }
+            var sawReviewed=false;
             foreach(ProcessModule module in process.Modules)
             {
                 facts["module_count"]=_observed.Count;stage="module_scope";
                 var observed=module.FileName;
                 PreparedDirectorRuntimeGuardEvidence.AddIdentity(facts,"observed_path",observed);
                 var path=Local(observed);
-                Require(snapshot.TryRequirePrivateModule(path,out _) || IsObservedWindowsPath(path));
+                if(!snapshot.TryRequirePrivateModule(path,out _)&&!IsObservedWindowsPath(path))
+                {
+                    Require(security is not null&&path==security.ModulePath&&!sawReviewed);
+                    var address=unchecked((ulong)module.BaseAddress.ToInt64());
+                    security!.RequireObservedModule(path,address,PreparedDirectorReviewedHostSecurityLease.MeasureMappedImage(process,address),CancellationToken.None);
+                    sawReviewed=true;
+                }
                 facts.Remove("observed_path");facts.Remove("identity_unavailable");
                 stage="module_inventory";_observed.Add(path);facts["module_count"]=_observed.Count;Require(_observed.Count<=1024);
+            }
+            if(security is not null&&_observed.Contains(security.ModulePath)&&!sawReviewed)
+            {
+                stage="module_scope";PreparedDirectorRuntimeGuardEvidence.AddIdentity(facts,"observed_path",security.ModulePath);Require(false);
             }
             Require(_observed.Count>0);
         }
@@ -477,6 +504,21 @@ internal static class PreparedDirectorOwnedRuntime
                         rows.Add(new JsonObject{["path"]=Path.GetRelativePath(snapshot.Root,path).Replace('\\','/'),
                             ["scope"]="private_snapshot",["sha256"]=sha});continue;
                     }
+                    if(security is not null&&path==security.ModulePath)
+                    {
+                        lock(_lock)
+                        {
+                            // Re-enumerate the actual retained child, not a stale module-list
+                            // name, and re-query the actual image allocation before measurement.
+                            process.Refresh();Require(!process.HasExited);
+                            var matching=process.Modules.Cast<ProcessModule>().Where(m=>m.FileName==path).ToArray();
+                            Require(matching.Length==1);
+                            var address=unchecked((ulong)matching[0].BaseAddress.ToInt64());
+                            security.RequireObservedModule(path,address,PreparedDirectorReviewedHostSecurityLease.MeasureMappedImage(process,address),ct);
+                            var row=security.MeasureObservedModule(ct);Require(row is not null);rows.Add(row);
+                        }
+                        continue;
+                    }
                     Require(IsObservedWindowsPath(path));
                     // System-managed DLLs may be hard-linked. This observed identity is deliberately
                     // not treated as an ordinary private file or a new production authorization.
@@ -489,6 +531,7 @@ internal static class PreparedDirectorOwnedRuntime
                     var after=new FileInfo(path);Require(file.Length==length&&after.Length==length&&after.LastWriteTimeUtc==written);
                     rows.Add(new JsonObject{["path"]=path,["scope"]="observed_windows_not_allowlisted",["bytes"]=length,["sha256"]=digest});
                 }
+                if(security is not null)Require(rows.Any(row=>row?["scope"]?.GetValue<string>()=="reviewed_host_security_provider"));
                 return rows;
             }
             catch(OperationCanceledException)when(ct.IsCancellationRequested){throw;}

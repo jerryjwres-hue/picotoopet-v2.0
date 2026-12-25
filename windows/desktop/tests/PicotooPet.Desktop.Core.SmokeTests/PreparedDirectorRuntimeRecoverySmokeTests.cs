@@ -274,6 +274,37 @@ internal static class PreparedDirectorRuntimeRecoverySmokeTests
             SmokeAssert.True(!File.Exists(markerPath)&&File.ReadAllBytes(newArchive).AsSpan().SequenceEqual(newMarker),"exact new candidate marker archive only");
             SmokeAssert.True(File.ReadAllBytes(archivePath).AsSpan().SequenceEqual(oldArchive)&&File.ReadAllBytes(intentPath).AsSpan().SequenceEqual(oldIntent),
                 "prior actual archive and durable intent unchanged");
+
+            // A subsequent candidate pin can select only the one path actually recorded
+            // in the earlier diagnostic. Both outer and archived intent bind its bytes.
+            var recoveryArchive=proof!.GetMethod("RequireArchivedRecovery",BindingFlags.NonPublic|BindingFlags.Static)!;
+            var observedPath=proof.GetMethod("RequireReconciledReuseOuter",BindingFlags.NonPublic|BindingFlags.Static)!;
+            var secondArchive=File.ReadAllBytes(newArchive);
+            var secondIntent=File.ReadAllBytes(Path.Combine(root,"prepared-director-runtime-reconciled-"+reuseRun+".receipt.json"));
+            var secondRecovery=priorRecovery.DeepClone().AsObject();
+            secondRecovery["source"]=new string('c',40);secondRecovery["github_run_id"]="1234569";secondRecovery["build_sha256"]=Pin("later-build");
+            secondRecovery["prior_run_id"]=reuseRun;secondRecovery["prior_marker_sha256"]=Hash(secondArchive);
+            secondRecovery["archive_marker_sha256"]=Hash(secondArchive);secondRecovery["archive_intent_sha256"]=Hash(secondIntent);
+            secondRecovery["prior_outer_receipt_sha256"]=Hash(Raw(valid.Outer));secondRecovery["prior_parent_receipt_sha256"]=Hash(Raw(valid.Parent));
+            secondRecovery["prior_diagnostic_sha256"]=Hash(Raw(valid.Diagnostic));
+            secondRecovery["own_parent_pid"]=13001;secondRecovery["own_parent_creation_filetime"]=reuseChildCreation+10000;
+            object ReadArchive(JsonObject receipt,byte[] archivedIntent)
+            {
+                var raw=Raw(receipt);
+                return recoveryArchive.Invoke(null,[raw,Hash(raw),secondArchive,archivedIntent])!;
+            }
+            var reconciled=ReadArchive(secondRecovery,secondIntent);
+            var actual=(string)observedPath.Invoke(null,[Raw(valid.Outer),Raw(valid.Diagnostic),reconciled])!;
+            SmokeAssert.Equal(@"C:\synthetic\exact-host-module.dll",actual,"only exact prior first-failure observed path");
+            var forgedDiagnostic=valid.Diagnostic.DeepClone().AsObject();
+            forgedDiagnostic["guard_first_failure"]!["facts"]!["observed_path"]=@"C:\synthetic\other-host-module.dll";
+            Deny(()=>observedPath.Invoke(null,[Raw(valid.Outer),Raw(forgedDiagnostic),reconciled]),"actual diagnostic bytes pinned by prior failure");
+            var forgedIntent=JsonNode.Parse(secondIntent)!.AsObject();forgedIntent["diagnostic_sha256"]=Hash(Raw(forgedDiagnostic));
+            var changedSecond=secondRecovery.DeepClone().AsObject();changedSecond["prior_diagnostic_sha256"]=Hash(Raw(forgedDiagnostic));
+            var rawForgedIntent=Raw(forgedIntent);changedSecond["archive_intent_sha256"]=Hash(rawForgedIntent);
+            var disagreement=ReadArchive(changedSecond,rawForgedIntent);
+            Deny(()=>observedPath.Invoke(null,[Raw(valid.Outer),Raw(valid.Diagnostic),disagreement]),
+                "self-consistent archive intent and recovery cannot disagree with prior outer diagnostic digest");
         }
         finally
         {
