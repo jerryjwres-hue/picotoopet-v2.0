@@ -172,7 +172,9 @@ public sealed class ProductionSubmissionJournal
         }
         return pending;
     }
-    private ProductionSubmission ReadFile(string file)
+    private ProductionSubmission ReadFile(string file) => ReadFile(file,out _);
+
+    private ProductionSubmission ReadFile(string file,out string rawSha256)
     {
         try
         {
@@ -198,6 +200,7 @@ public sealed class ProductionSubmissionJournal
             var value = JsonSerializer.Deserialize<ProductionSubmission>(data, Strict) ?? throw new JsonException();
             Validate(value);
             if (Path.GetFullPath(file) != FileFor(value.JobId, value.TaskId)) throw new JsonException();
+            rawSha256=PreparedDirectorJson.Digest(data);
             return value;
         }
         catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException)
@@ -256,14 +259,45 @@ public sealed class ProductionSubmissionJournal
 
     // Existing global GPU lease and journal.lock fence the new profile's exact possible-POST transitions.
     // No caller-supplied authority is created or verified here; the typed producer integration must do that separately.
+    internal string ReadSubmittedCheckpointSha256(ProductionSubmission expected,GpuLease gpu)
+    {
+        gpu.RequireOwnedBy(this);
+        PreparedDirectorJournalPolicy.Validate(expected);
+        PreparedDirectorJournalPolicy.Require(expected.Phase=="Submitted","MEDIA_PREPARED_DIRECTOR_CHECKPOINT_INVALID");
+        EnsureRoot();
+        using var gate=Acquire("journal.lock");
+        var current=ReadFile(FileFor(expected.JobId,expected.TaskId),out var rawSha256);
+        PreparedDirectorJournalPolicy.Require(current==expected,"MEDIA_SUBMISSION_IDENTITY_CONFLICT");
+        gpu.RequireOwnedBy(this);
+        return rawSha256;
+    }
+
+    // The verified terminal flow compares the actual original raw Submitted checkpoint within
+    // the same existing journal.lock/GPU lease boundary as its final atomic replacement.
+    // Never hold journal.lock across Core or renderer callbacks.
+    internal ProductionSubmission CompareAndSettlePreparedDirector(ProductionSubmission expected,ProductionSubmission next,
+        string submittedCheckpointSha256,GpuLease gpu)
+    {
+        PreparedDirectorJournalPolicy.Require(expected.Phase=="Submitted" && next.Phase=="Settled"
+            && Sha(submittedCheckpointSha256),"MEDIA_PREPARED_DIRECTOR_CHECKPOINT_INVALID");
+        return CompareAndSavePreparedDirectorCore(expected,next,gpu,submittedCheckpointSha256);
+    }
+
     internal ProductionSubmission CompareAndSavePreparedDirector(ProductionSubmission? expected,ProductionSubmission next,GpuLease gpu)
+        =>CompareAndSavePreparedDirectorCore(expected,next,gpu,null);
+
+    private ProductionSubmission CompareAndSavePreparedDirectorCore(ProductionSubmission? expected,ProductionSubmission next,GpuLease gpu,
+        string? submittedCheckpointSha256)
     {
         gpu.RequireOwnedBy(this);
         PreparedDirectorJournalPolicy.ValidateTransition(expected,next);
         EnsureRoot();
         using var gate = Acquire("journal.lock");
         var target = FileFor(next.JobId,next.TaskId);
-        var current = File.Exists(target) ? ReadFile(target) : null;
+        var actualCheckpoint=string.Empty;
+        var current = File.Exists(target) ? ReadFile(target,out actualCheckpoint) : null;
+        PreparedDirectorJournalPolicy.Require(submittedCheckpointSha256 is null || actualCheckpoint==submittedCheckpointSha256,
+            "MEDIA_PREPARED_DIRECTOR_CHECKPOINT_CHANGED");
         PreparedDirectorJournalPolicy.Require(current == expected,"MEDIA_SUBMISSION_IDENTITY_CONFLICT");
         foreach (var file in Directory.EnumerateFiles(_root,"*.submission.json"))
         {

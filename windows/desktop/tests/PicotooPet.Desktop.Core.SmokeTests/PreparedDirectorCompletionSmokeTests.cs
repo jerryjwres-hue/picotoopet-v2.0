@@ -255,6 +255,24 @@ internal static class PreparedDirectorCompletionSmokeTests
         await RejectAsync(()=>Settle(journal,gpu,f,submitted,empty,history,SignTerminal(foreignReservation,seed),foreignReservation,key,measured,Accept),"valid signed but foreign reservation ID").ConfigureAwait(false);
         var foreignWitness=Clone(expected);foreignWitness["reservation_witness_sha256"]=Pin("foreign-original-reservation-witness");
         await RejectAsync(()=>Settle(journal,gpu,f,submitted,empty,history,SignTerminal(foreignWitness,seed),foreignWitness,key,measured,Accept),"valid signed but foreign prior witness").ConfigureAwait(false);
+        // Use an internally valid short challenge window around the original reservation time.
+        // A rolled-back local clock must not trigger a fresh acceptance or historical lookup.
+        var oldWindow=Clone(expected);oldWindow["expires_unix_ms"]=SubmitTime+10000L;
+        var oldSigned=SignTerminal(oldWindow,seed);
+        await RejectAsync(()=>Settle(journal,gpu,f,submitted,empty,history,oldSigned,oldWindow,key,measured,Accept,()=>SubmitTime-2),
+            "fresh local clock before retained original reservation").ConfigureAwait(false);
+        var clockReads=0;
+        await RejectAsync(()=>Settle(journal,gpu,f,submitted,empty,history,oldSigned,oldWindow,key,measured,Accept,
+            ()=>clockReads++==0?SubmitTime:SubmitTime-2),"final fresh clock regression before callback").ConfigureAwait(false);
+        SmokeAssert.True(clockReads>=2,"final pre-callback clock actually exercised");
+        var oldLookupCalls=0;
+        Task<byte[]> OldLookup(string _,CancellationToken __){oldLookupCalls++;throw new InvalidOperationException("unexpected historical read");}
+        await RejectAsync(()=>Recover(journal,gpu,f,submitted,empty,history,Raw(oldSigned),oldWindow,key,measured,OldLookup,()=>SubmitTime-2),
+            "historical read local clock before original reservation").ConfigureAwait(false);
+        var historicalClockReads=0;
+        await RejectAsync(()=>Recover(journal,gpu,f,submitted,empty,history,Raw(oldSigned),oldWindow,key,measured,OldLookup,
+            ()=>historicalClockReads++==0?SubmitTime:SubmitTime-2),"historical lookup final clock regression").ConfigureAwait(false);
+        SmokeAssert.True(historicalClockReads>=2 && oldLookupCalls==0,"historical pre-lookup clock checked without actual read");
         SmokeAssert.Equal(0,accepted,"invalid evidence never reaches mock Core");
         Same(journal,submitted,"all invalid evidence retains original Submitted");
         SmokeAssert.True(File.ReadAllBytes(path).AsSpan().SequenceEqual(original),"unaccepted proof never changes persisted bytes");
