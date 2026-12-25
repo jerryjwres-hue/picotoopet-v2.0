@@ -130,10 +130,12 @@ internal static class PreparedDirectorStartupProgressSmokeTests
                 .GetMethod("WritePrivateAsync",BindingFlags.NonPublic|BindingFlags.Static)!
                 .CreateDelegate<Func<string,byte[],CancellationToken,Task>>();
             SmokeAssert.True(await TryWrite(p,root,writer).ConfigureAwait(false),"actual fresh private sidecar CreateNew");
-            SmokeAssert.True(File.Exists(leaf)&&raw.SequenceEqual(await File.ReadAllBytesAsync(leaf).ConfigureAwait(false)),
+            var written=await File.ReadAllBytesAsync(leaf).ConfigureAwait(false);
+            SmokeAssert.True(File.Exists(leaf)&&raw.SequenceEqual(written),
                 "actual sidecar exact frozen bytes and fixed leaf");
             SmokeAssert.True(!await TryWrite(p,root,writer).ConfigureAwait(false),"existing sidecar never overwritten");
-            SmokeAssert.True(raw.SequenceEqual(await File.ReadAllBytesAsync(leaf).ConfigureAwait(false)),"existing bytes unchanged");
+            var retained=await File.ReadAllBytesAsync(leaf).ConfigureAwait(false);
+            SmokeAssert.True(raw.SequenceEqual(retained),"existing bytes unchanged");
             Func<string,byte[],CancellationToken,Task> failed=static (_,_,_)=>Task.FromException(new IOException("invented write failure"));
             SmokeAssert.True(!await TryWrite(p,root,failed).ConfigureAwait(false)&&raw.SequenceEqual(Freeze(p)),
                 "sidecar failure does not mutate frozen safety-independent facts");
