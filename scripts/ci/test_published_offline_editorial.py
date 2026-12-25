@@ -14,6 +14,8 @@ from pathlib import Path
 from test_published_maintenance_exit import APP, digest, hosted, native, processes, read_json, require
 
 REF = "refs/heads/validation/r5-offline-editorial-ui-preview-20261224"
+PLAYER_REF = "refs/heads/validation/r7-offline-editorial-player-20261224"
+WORKLIST_REF = "refs/heads/validation/r8-offline-editorial-project-worklist-20261224"
 FLAG = "--local-editorial-review"
 TITLE = "Picotoo Pet AI - Local Editorial Review (Offline / Read-only)"
 TARGET = "PicotooPetV2/MacCoreApiToken"
@@ -145,6 +147,9 @@ class LoopbackCounter:
 
 def observe_window(pid: int, *, close: bool) -> None:
     # Inspect only the real process/window started from the verified payload.
+    control_ids = "'OpenTimelineButton','OpenCompatibilityButton','OpenFeedbackButton'"
+    if os.environ.get("GITHUB_REF") == WORKLIST_REF:
+        control_ids += ",'OpenProjectWorklistButton'"
     query = (
         "$ErrorActionPreference='Stop';"
         "Add-Type -AssemblyName UIAutomationClient;Add-Type -AssemblyName UIAutomationTypes;"
@@ -154,7 +159,7 @@ def observe_window(pid: int, *, close: bool) -> None:
         "Start-Sleep -Milliseconds 100}while([DateTime]::UtcNow -lt $deadline);"
         f"if($p.MainWindowTitle -cne '{TITLE}'){{throw 'WRONG_REVIEW_WINDOW'}};"
         "$win=[Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle);"
-        "foreach($id in @('OpenTimelineButton','OpenCompatibilityButton','OpenFeedbackButton')){"
+        f"foreach($id in @({control_ids})){{"
         "$cond=[Windows.Automation.PropertyCondition]::new("
         "[Windows.Automation.AutomationElement]::AutomationIdProperty,$id);"
         "$el=$win.FindFirst([Windows.Automation.TreeScope]::Descendants,$cond);"
@@ -193,9 +198,9 @@ def snapshot(root: Path, *, settings: Path) -> dict:
 
 
 def run() -> None:
-    require(os.environ.get("GITHUB_REF") in (REF, "refs/heads/validation/r7-offline-editorial-player-20261224"),
+    require(os.environ.get("GITHUB_REF") in (REF, PLAYER_REF, WORKLIST_REF),
             "EXACT_OFFLINE_CANDIDATE_ONLY")
-    ime_gate = os.environ.get("GITHUB_REF") == "refs/heads/validation/r7-offline-editorial-player-20261224"
+    ime_gate = os.environ.get("GITHUB_REF") in (PLAYER_REF, WORKLIST_REF)
     hosted()  # Genuine workflow, repo, ref, SHA and hosted OS before any OS operations.
     require(not processes(), "RUNNER_NOT_EMPTY")
     packages = [p for p in (Path(os.environ["RUNNER_TEMP"]) / "p0-packed-bootstrap-check").iterdir() if p.is_dir()]
@@ -275,6 +280,8 @@ def run() -> None:
         require(gui.wait(timeout=20) == 0 and not processes(), "REVIEW_DID_NOT_CLOSE_CLEANLY")
         if ime_gate:
             print("R7_PACKAGED_CURRENT_UI_THREAD_IME_ISOLATION=PASS; EXACT_ACTUAL_ENTRY")
+        if os.environ.get("GITHUB_REF") == WORKLIST_REF:
+            print("R8_PACKAGED_WORKLIST_EXPLICIT_SELECTION=PASS; ACTUAL_WINDOW; NO_PROJECT_OPENED")
         for listener in listeners:
             # Probe again after the app has exited; exactly the two harness probes are permitted.
             listener.probe(1)

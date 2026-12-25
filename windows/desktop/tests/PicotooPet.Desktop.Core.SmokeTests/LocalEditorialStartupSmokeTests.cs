@@ -115,24 +115,25 @@ internal static class LocalEditorialStartupSmokeTests
     {
         // Native, disposable hosted validation only. The route test above does not
         // touch the machine; this positive test starts the actual Program.Main.
-        const string r7Ref = "refs/heads/validation/r7-offline-editorial-player-20261224";
         string? head = Environment.GetEnvironmentVariable("GITHUB_SHA");
-        bool exactR7 = Environment.GetEnvironmentVariable("GITHUB_REF") == r7Ref
-            && Environment.GetEnvironmentVariable("GITHUB_REF_NAME") == "validation/r7-offline-editorial-player-20261224"
-            && Environment.GetEnvironmentVariable("PICOTOO_SOURCE_REF") == "validation/r7-offline-editorial-player-20261224"
+        bool ExactPlayerCandidate(string branch) => Environment.GetEnvironmentVariable("GITHUB_REF") == "refs/heads/" + branch
+            && Environment.GetEnvironmentVariable("GITHUB_REF_NAME") == branch
+            && Environment.GetEnvironmentVariable("PICOTOO_SOURCE_REF") == branch
             && Environment.GetEnvironmentVariable("GITHUB_EVENT_NAME") == "workflow_dispatch"
             && Environment.GetEnvironmentVariable("GITHUB_WORKFLOW_REF") ==
-                "jerryjwres-hue/picotoopet-v2.0/.github/workflows/windows-ui-preview-release.yml@" + r7Ref
+                "jerryjwres-hue/picotoopet-v2.0/.github/workflows/windows-ui-preview-release.yml@refs/heads/" + branch
             && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GITHUB_HEAD_REF"))
             && head is { Length: 40 } && head.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')
             && head == Environment.GetEnvironmentVariable("GITHUB_WORKFLOW_SHA")
             && head == Environment.GetEnvironmentVariable("PICOTOO_SOURCE_HEAD_SHA");
+        bool exactR7 = ExactPlayerCandidate("validation/r7-offline-editorial-player-20261224");
+        bool exactR8 = ExactPlayerCandidate("validation/r8-offline-editorial-project-worklist-20261224");
         SmokeAssert.True(Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true"
             && Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") == "github-hosted"
             && Environment.GetEnvironmentVariable("RUNNER_OS") == "Windows"
             && Environment.GetEnvironmentVariable("GITHUB_REPOSITORY") == "jerryjwres-hue/picotoopet-v2.0"
-            && (Environment.GetEnvironmentVariable("GITHUB_REF") == "refs/heads/validation/r5-offline-editorial-ui-preview-20261224" || exactR7),
-            "Hosted R5 actual-entry test only");
+            && (Environment.GetEnvironmentVariable("GITHUB_REF") == "refs/heads/validation/r5-offline-editorial-ui-preview-20261224" || exactR7 || exactR8),
+            "Hosted exact candidate actual-entry test only");
         var main = program.GetMethod("Main", BindingFlags.Static | BindingFlags.Public)
             ?? throw new InvalidOperationException("Native Program.Main missing");
         Exception? failure = null;
@@ -176,10 +177,14 @@ internal static class LocalEditorialStartupSmokeTests
                             && panel.FindName("OpenFeedbackButton") is Button { IsEnabled: false },
                             "Only the existing initial read-only controls are available");
                         SmokeAssert.True(model.Current is null && !model.IsBusy, "Explicit selection only; no project opened by startup");
-                        if (exactR7)
+                        if (exactR7 || exactR8)
                             SmokeAssert.True(model.IsOfflinePlaybackEnabled && model.IsMuted && !model.CanPlay && !model.CanPause
                                 && !model.CanStop && !model.CanToggleSound && model.PlaybackImage is null,
                                 "R7 actual offline entry exposes no player action, audio or image without explicit selected cut");
+                        if (exactR8)
+                            SmokeAssert.True(panel.FindName("OpenProjectWorklistButton") is Button { IsEnabled: true }
+                                && model.CanLoadProjectWorklist && model.CurrentWorklist is null,
+                                "R8 actual offline entry exposes only explicit read-only worklist selection, not an opened project");
                         observed = true;
                     }
                     catch (Exception error) { failure = error; }
