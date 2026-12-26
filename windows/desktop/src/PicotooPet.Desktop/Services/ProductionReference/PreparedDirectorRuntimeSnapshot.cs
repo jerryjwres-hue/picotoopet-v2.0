@@ -22,6 +22,9 @@ internal sealed class PreparedDirectorRuntimeSnapshot : IDisposable
     private readonly bool _fresh,_diagnostic,_installedLayout;
     private readonly RuntimeFileScope _scope=new();
     private readonly Dictionary<string,RuntimeFilePin> _code;
+    // Only for native observed-path resolution in the installed layout. The
+    // manifest, actual disk membership and Python import origins stay ordinal.
+    private readonly Dictionary<string,string>? _installedMappedPaths;
     private readonly Dictionary<string,PreparedDirectorRuntimeCandidatePins.RuntimeEntry> _codeEntries;
     private readonly HashSet<string> _expectedDirectories;
     private readonly HashSet<string> _runRoots=new(StringComparer.OrdinalIgnoreCase);
@@ -42,6 +45,7 @@ internal sealed class PreparedDirectorRuntimeSnapshot : IDisposable
         _installedLayout=installedLayout;Require((!diagnostic||!fresh)&&(!installedLayout||fresh&&!diagnostic));
         var comparison=installedLayout?StringComparer.Ordinal:StringComparer.OrdinalIgnoreCase;
         _code=new(comparison);_codeEntries=new(comparison);_expectedDirectories=new(comparison);
+        if(installedLayout)_installedMappedPaths=new(StringComparer.OrdinalIgnoreCase);
     }
 
     internal string Root=>_root??throw new InvalidOperationException("PREPARED_DIRECTOR_RUNTIME_SNAPSHOT_ABSENT");
@@ -68,6 +72,8 @@ internal sealed class PreparedDirectorRuntimeSnapshot : IDisposable
             await sources[item.Key].CopyNewAsync(destination,ct).ConfigureAwait(false);
             var pin=_scope.Pin(destination,_scope.DirectoryFor(Root),item.Bytes,item.Bytes);
             await pin.RequireHashAsync(item.Sha256,ct).ConfigureAwait(false);_code.Add(destination,pin);_codeEntries.Add(destination,item);
+            // Add, never overwrite: an ambiguous folded selection fails closed.
+            _installedMappedPaths?.Add(destination,destination);
         }
         var bytes=SnapshotMarker();var marker=Path.Combine(Root,SnapshotFile);
         var markerPin=await WriteNewAsync(marker,bytes,ct).ConfigureAwait(false);
@@ -87,6 +93,8 @@ internal sealed class PreparedDirectorRuntimeSnapshot : IDisposable
             ct.ThrowIfCancellationRequested();var destination=EntryPath(item);
             var pin=_scope.Pin(destination,_scope.DirectoryFor(Root),item.Bytes,item.Bytes);
             await pin.RequireHashAsync(item.Sha256,ct).ConfigureAwait(false);_code.Add(destination,pin);_codeEntries.Add(destination,item);
+            // Add, never overwrite: an ambiguous folded selection fails closed.
+            _installedMappedPaths?.Add(destination,destination);
         }
         RequireExactMembership(ct);
         if(_diagnostic)RequireDiagnosticCodeMap();
@@ -277,6 +285,34 @@ internal sealed class PreparedDirectorRuntimeSnapshot : IDisposable
         sha=string.Empty;
         if(!_code.TryGetValue(path,out var pin))return false;
         pin.Recheck();sha=_codeEntries[path].Sha256;return true;
+    }
+
+    // A Windows loader can report a case-only spelling of a selected DLL.
+    // Resolve only that full admitted path, then prove the independently opened
+    // observed spelling and actual IMAGE allocation bind the already-held file.
+    // This is an identity/name observation, not an attestation of memory bytes.
+    internal bool TryRequireInstalledMappedPrivateModule(string path,Process process,ulong moduleBase,out string canonical)
+    {
+        canonical=string.Empty;ObjectDisposedException.ThrowIf(_disposed,this);
+        var index=_installedMappedPaths;if(index is null)return false;
+        if(!index.TryGetValue(path,out var selected))return false;
+        Require(Local(path)==path);
+        var pin=_code[selected];pin.Recheck();
+        // Do not ask RuntimeFileScope.Pin for a second spelling: its cache could
+        // return the original handle rather than actually opening the observation.
+        using var observed=WorkerKeyNamespace.ReadSharedPinned(path);
+        var actual=LocalEditorialIdentity.Read(observed.SafeFileHandle,directory:false);
+        Require(actual==pin.Identity&&observed.Length==pin.Length);
+        var nt=PreparedDirectorReviewedHostSecurityLease.ReadHeldNtName(pin.Handle);
+        Require(PreparedDirectorReviewedHostSecurityLease.ReadHeldNtName(observed.SafeFileHandle)==nt);
+        var mapped=PreparedDirectorReviewedHostSecurityLease.MeasureMappedImage(process,moduleBase);
+        Require(mapped["query_complete"]!.GetValue<bool>()&&mapped["mapped_name_complete"]!.GetValue<bool>()
+            &&mapped["allocation_base"]!.GetValue<ulong>()==moduleBase&&mapped["memory_type"]!.GetValue<uint>()==0x1000000u
+            &&mapped["mapped_nt_path"]!.GetValue<string>()==nt);
+        pin.Recheck();
+        Require(actual==LocalEditorialIdentity.Read(observed.SafeFileHandle,directory:false)&&observed.Length==pin.Length
+            &&PreparedDirectorReviewedHostSecurityLease.ReadHeldNtName(observed.SafeFileHandle)==nt);
+        canonical=selected;return true;
     }
 
     internal void RequirePrivateDirectory(string path)

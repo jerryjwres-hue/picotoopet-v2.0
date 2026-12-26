@@ -431,6 +431,7 @@ internal static class PreparedDirectorOwnedRuntime
     {
         private readonly object _lock=new();
         private readonly HashSet<string> _observed=new(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _caseAliasedPrivate=new(StringComparer.Ordinal);
         private readonly PreparedDirectorRuntimeGuardEvidence _evidence=new();
         private PreparedDirectorRuntimePhase _phase=PreparedDirectorRuntimePhase.BeforePermit;
         private bool _failed,_exitedBeforeStop;
@@ -579,13 +580,27 @@ internal static class PreparedDirectorOwnedRuntime
                 facts.Remove("observed_path");facts.Remove("identity_unavailable");
             }
             var sawReviewed=false;
+            var seenPrivate=snapshot.InstalledLayout?new HashSet<string>(StringComparer.Ordinal):null;
             foreach(ProcessModule module in process.Modules)
             {
                 facts["module_count"]=_observed.Count;stage="module_scope";
                 var observed=module.FileName;
                 PreparedDirectorRuntimeGuardEvidence.AddIdentity(facts,"observed_path",observed);
                 var path=Local(observed);
-                if(!snapshot.TryRequirePrivateModule(path,out _)&&!IsObservedWindowsPath(path))
+                var privateModule=snapshot.TryRequirePrivateModule(path,out _);
+                if(snapshot.InstalledLayout&&(!privateModule||_caseAliasedPrivate.Contains(path)))
+                {
+                    var address=unchecked((ulong)module.BaseAddress.ToInt64());
+                    if(snapshot.TryRequireInstalledMappedPrivateModule(observed,process,address,out var selected))
+                    {
+                        Require(!privateModule||selected==path);
+                        if(!privateModule)_caseAliasedPrivate.Add(selected);
+                        path=selected;privateModule=true;
+                    }
+                    else Require(!privateModule);
+                }
+                if(privateModule&&seenPrivate is not null)Require(seenPrivate.Add(path));
+                if(!privateModule&&!IsObservedWindowsPath(path))
                 {
                     Require(security is not null&&path==security.ModulePath&&!sawReviewed);
                     var address=unchecked((ulong)module.BaseAddress.ToInt64());
@@ -612,6 +627,21 @@ internal static class PreparedDirectorOwnedRuntime
                     ct.ThrowIfCancellationRequested();observedPath=path;
                     if(snapshot.TryRequirePrivateModule(path,out var sha))
                     {
+                        if(snapshot.InstalledLayout)lock(_lock)
+                        {
+                            if(_caseAliasedPrivate.Contains(path))
+                            {
+                                // Re-observe the actual retained child, not the
+                                // earlier accepted spelling or image allocation.
+                                process.Refresh();Require(!process.HasExited);
+                                var matching=process.Modules.Cast<ProcessModule>()
+                                    .Where(m=>StringComparer.OrdinalIgnoreCase.Equals(m.FileName,path)).Take(2).ToArray();
+                                Require(matching.Length==1);
+                                var address=unchecked((ulong)matching[0].BaseAddress.ToInt64());
+                                Require(snapshot.TryRequireInstalledMappedPrivateModule(matching[0].FileName,process,address,out var selected)
+                                    &&selected==path);
+                            }
+                        }
                         rows.Add(new JsonObject{["path"]=Path.GetRelativePath(snapshot.Root,path).Replace('\\','/'),
                             ["scope"]="private_snapshot",["sha256"]=sha});continue;
                     }
