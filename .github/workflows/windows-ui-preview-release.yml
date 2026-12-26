@@ -37,7 +37,7 @@ permissions:
 jobs:
   windows-ui-preview:
     # Only isolated P0 GUI-fix and localized-executor recovery PRs may build via pull_request.
-    if: github.event_name != 'pull_request' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle' || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028') || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369')
+    if: github.ref != 'refs/heads/validation/windows-core-offline-eval-20261226' && (github.event_name != 'pull_request' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle' || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028') || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369'))
     name: Build and lifecycle-test Windows UI Preview
     runs-on: windows-2025
     timeout-minutes: 60
@@ -873,3 +873,112 @@ jobs:
               description: `Windows UI Preview run ${context.runId} ${state}`,
               target_url: `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
             });
+
+  offline-core-evaluation:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/windows-core-offline-eval-20261226'
+    permissions:
+      contents: read
+    name: Build exact Windows Core offline CPU evaluation
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Exact reviewed #784 Core baseline and isolated hosted workflow
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $baseline = '2ffd605cf226f63031eeccafd33cf5688e9ce36a'
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cnotmatch '^[a-f0-9]{40}$' -or
+              $env:GITHUB_WORKFLOW_SHA -cne $head -or $env:GITHUB_SHA -cne $head -or
+              $env:GITHUB_WORKFLOW_REF -cne 'jerryjwres-hue/picotoopet-v2.0/.github/workflows/windows-ui-preview-release.yml@refs/heads/validation/windows-core-offline-eval-20261226' -or
+              $env:GITHUB_ACTIONS -cne 'true' -or
+              $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
+              $env:GITHUB_RUN_ATTEMPT -cne '1' -or
+              $env:GITHUB_REPOSITORY -cne 'jerryjwres-hue/picotoopet-v2.0' -or
+              $env:GITHUB_REF -cne 'refs/heads/validation/windows-core-offline-eval-20261226' -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {
+            throw 'WINDOWS_CORE_WRONG_HOSTED_EVENT_OR_HEAD'
+          }
+          $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          if ($event.repository.full_name -cne $env:GITHUB_REPOSITORY -or
+              $event.ref -cnotin @('validation/windows-core-offline-eval-20261226',
+                                    'refs/heads/validation/windows-core-offline-eval-20261226') -or
+              $event.PSObject.Properties.Name -contains 'pull_request') {
+            throw 'WINDOWS_CORE_WRONG_MANUAL_PAYLOAD'
+          }
+          if ((git rev-parse HEAD^).Trim() -cne $baseline -or
+              (git rev-parse HEAD:src).Trim() -cne '986196c591233b7b567c75cc346caade61e53cb9' -or
+              (git rev-parse HEAD:src/picotoopet_core).Trim() -cne '707e8e8dfd7e38a4936f76f0343dcb2134555057' -or
+              (git rev-parse HEAD:pyproject.toml).Trim() -cne '048ff971e9bb6214a8a02f67b5a4d5f4bb9dfc3d' -or
+              (git rev-parse HEAD:contracts).Trim() -cne 'b13814015a3367d4c5aa30b7917aeeac275a9dfe') {
+            throw 'WINDOWS_CORE_BASELINE_TREE_MISMATCH'
+          }
+          $allowed = @(
+            '.github/workflows/windows-ui-preview-release.yml',
+            'scripts/windows/core/Get-PinnedCorePython.ps1',
+            'scripts/windows/core/build_offline_evaluation.py',
+            'tests/integration/windows_core_offline_cpu_fixture.py'
+          )
+          $changes = @(git diff --name-status $baseline HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changes.Count -ne $allowed.Count) {
+            throw 'WINDOWS_CORE_UNREVIEWED_CHANGE_COUNT'
+          }
+          $paths = @()
+          foreach ($change in $changes) {
+            $parts = $change -split "\`t", 2
+            if ($parts.Count -ne 2 -or
+                ($parts[1] -ceq '.github/workflows/windows-ui-preview-release.yml' -and $parts[0] -cne 'M') -or
+                ($parts[1] -cne '.github/workflows/windows-ui-preview-release.yml' -and $parts[0] -cne 'A')) {
+              throw 'WINDOWS_CORE_UNREVIEWED_CHANGE_KIND'
+            }
+            $paths += $parts[1]
+          }
+          if (@(Compare-Object ($allowed | Sort-Object) ($paths | Sort-Object) -CaseSensitive).Count -ne 0) {
+            throw 'WINDOWS_CORE_UNREVIEWED_PATH'
+          }
+          if (@(git status --porcelain).Count -ne 0) {
+            throw 'WINDOWS_CORE_DIRTY_CHECKOUT'
+          }
+          Write-Output "WINDOWS_CORE_EXACT_REVIEWED_HEAD=$head; BASELINE=$baseline; CORE_SOURCE_UNCHANGED"
+      - name: Exact immutable Astral CPython 3.12.13 x64 (isolated archive, no fallback)
+        id: python
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          & ./scripts/windows/core/Get-PinnedCorePython.ps1
+      - name: Resolve once, freeze actual hashed wheel closure, offline install and CPU acceptance
+        id: freeze
+        shell: pwsh
+        env:
+          PYTHON_EXACT: ${{ steps.python.outputs.python_path }}
+          WINDOWS_CORE_PYTHON_ROOT: ${{ steps.python.outputs.python_root }}
+          WINDOWS_CORE_PYTHON_ARCHIVE: ${{ steps.python.outputs.python_archive }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:PYTHON_EXACT) -or
+              -not [IO.Path]::IsPathFullyQualified($env:PYTHON_EXACT) -or
+              -not (Test-Path -LiteralPath $env:PYTHON_EXACT -PathType Leaf)) {
+            throw 'WINDOWS_CORE_EXACT_PYTHON_MISSING'
+          }
+          $item = Get-Item -LiteralPath $env:PYTHON_EXACT
+          if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw 'WINDOWS_CORE_PYTHON_REPARSE'
+          }
+          & $env:PYTHON_EXACT -I -B scripts/windows/core/build_offline_evaluation.py --repo $env:GITHUB_WORKSPACE --head $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_CORE_OFFLINE_EVALUATION_FAILED' }
+          if ([string]::IsNullOrWhiteSpace((Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw))) {
+            throw 'WINDOWS_CORE_PACKAGE_OUTPUT_MISSING'
+          }
+      - name: Upload verified CPU evaluation only
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-core-offline-evaluation-${{ github.sha }}
+          path: ${{ steps.freeze.outputs.package_root }}
+          if-no-files-found: error
+          retention-days: 7
