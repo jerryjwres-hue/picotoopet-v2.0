@@ -120,7 +120,11 @@ public sealed partial class ProductionSubmissionJournal
     // retained durable one-use receipt still forbids an initial /1 repin.
     private void RequireNoInstalledSuccessorUse(string profileSha)
     {
-        var count=0;
+        RequireInstalledSuccessorUses(profileSha,null,null);RequireAbortContinuationUses(profileSha);
+    }
+    private void RequireInstalledSuccessorUses(string profileSha,string? expectedRun,string? expectedSha)
+    {
+        var count=0;var matched=false;
         foreach(var path in Directory.EnumerateFileSystemEntries(_root,InstalledSuccessorPrefix+"*").Take(MaximumArchiveEntries+1))
         {
             const string suffix=".intent.json";
@@ -142,8 +146,12 @@ public sealed partial class ProductionSubmissionJournal
             if(Text("predecessor_run_id")!=run||!Path.IsPathFullyQualified(fresh)||Path.GetFullPath(fresh)!=fresh
                 ||!raw.AsSpan().SequenceEqual(InstalledSuccessorIntentBytes(run,HashField("successor_pin_sha256"),manifest,
                     HashField("build_sha256"),fresh,HashField("archived_marker_sha256"),HashField("archive_intent_sha256"),
-                    HashField("recovery_outer_receipt_sha256")))||manifest==profileSha)throw InstalledSuccessorHeld();
+                    HashField("recovery_outer_receipt_sha256"))))throw InstalledSuccessorHeld();
+            if(manifest!=profileSha)continue;
+            if(expectedRun!=run||expectedSha!=Convert.ToHexStringLower(SHA256.HashData(raw))||matched)throw InstalledSuccessorHeld();
+            matched=true;
         }
+        if((expectedRun is not null)!=matched)throw InstalledSuccessorHeld();
     }
 
     internal void RequireInstalledArchiveLineage(GpuLease gpu,string profileSha,string? predecessor)
@@ -198,6 +206,92 @@ public sealed partial class ProductionSubmissionJournal
             predecessor.MarkerSha256,archiveIntentSha,recoveryOuterSha);
         gpu.RequireOwnedBy(this);
         using(var stream=new FileStream(InstalledSuccessorIntentPath(predecessor.RunId),FileMode.CreateNew,FileAccess.Write,FileShare.None,4096,FileOptions.WriteThrough))
+        {stream.Write(raw);stream.Flush(flushToDisk:true);}
+        return raw;
+    }
+
+    private const string InstalledAbortPrefix="prepared-director-installed-abort-continuation-";
+    internal string InstalledAbortContinuationIntentPath(string predecessor)
+    {
+        if(!PreparedDirectorJournalPolicy.IsId(predecessor))throw InstalledSuccessorHeld();
+        return Path.Combine(_root,InstalledAbortPrefix+predecessor+".intent.json");
+    }
+    private static byte[] InstalledAbortIntentBytes(string predecessor,string useSha,string outerSha,string pinSha,string profileSha,string buildSha,string root)
+        =>CanonicalJson.Serialize(new JsonObject{
+            ["schema"]="picotoopet.prepared-director-installed-abort-continuation-use/1",["state"]="CANDIDATE_ABORT_CONTINUATION_RESERVED_NO_AUTHORITY",
+            ["predecessor_run_id"]=predecessor,["consumed_use_sha256"]=useSha,["aborted_outer_receipt_sha256"]=outerSha,
+            ["continuation_pin_sha256"]=pinSha,["profile_manifest_sha256"]=profileSha,["build_sha256"]=buildSha,["fresh_run_root"]=root,
+            ["candidate_only"]=true,["no_post"]=true,["runtime_readiness_verified"]=false,["enrollment_allowed"]=false,["render_or_post_allowed"]=false});
+    // One nonrecursive continuation. A retained valid use from another profile
+    // is unrelated; malformed or same-profile unknown uses fail closed.
+    private void RequireAbortContinuationUses(string profileSha,string? expectedRun=null,string? expectedSha=null)
+    {
+        var count=0;var matched=false;
+        foreach(var path in Directory.EnumerateFileSystemEntries(_root,InstalledAbortPrefix+"*").Take(MaximumArchiveEntries+1))
+        {
+            const string suffix=".intent.json";var leaf=Path.GetFileName(path);
+            if(++count>MaximumArchiveEntries||!leaf.StartsWith(InstalledAbortPrefix,StringComparison.Ordinal)
+                ||!leaf.EndsWith(suffix,StringComparison.Ordinal)||leaf.Length<=InstalledAbortPrefix.Length+suffix.Length)throw InstalledSuccessorHeld();
+            var run=leaf[InstalledAbortPrefix.Length..^suffix.Length];if(!PreparedDirectorJournalPolicy.IsId(run))throw InstalledSuccessorHeld();
+            var raw=ReadOrdinaryArchive(path);using var doc=JsonDocument.Parse(raw);var v=doc.RootElement;
+            string Text(string field)
+            {
+                if(v.ValueKind!=JsonValueKind.Object||!v.TryGetProperty(field,out var value)||value.ValueKind!=JsonValueKind.String)throw InstalledSuccessorHeld();
+                return value.GetString()!;
+            }
+            string HashField(string field){var hash=Text(field);if(!SuccessorSha(hash))throw InstalledSuccessorHeld();return hash;}
+            var manifest=HashField("profile_manifest_sha256");var fresh=Text("fresh_run_root");var previous=HashField("consumed_use_sha256");
+            if(Text("predecessor_run_id")!=run||!Path.IsPathFullyQualified(fresh)||Path.GetFullPath(fresh)!=fresh
+                ||Path.GetFileName(fresh)!="candidate-run"||Path.GetFileName(Path.GetDirectoryName(fresh))!="installed-abort-continuation-"+previous
+                ||!raw.AsSpan().SequenceEqual(InstalledAbortIntentBytes(run,previous,HashField("aborted_outer_receipt_sha256"),
+                    HashField("continuation_pin_sha256"),manifest,HashField("build_sha256"),fresh)))throw InstalledSuccessorHeld();
+            if(manifest!=profileSha)continue;
+            if(expectedRun!=run||expectedSha!=Convert.ToHexStringLower(SHA256.HashData(raw))||matched)throw InstalledSuccessorHeld();
+            matched=true;
+        }
+        if((expectedRun is not null)!=matched)throw InstalledSuccessorHeld();
+    }
+
+    internal static byte[] ExpectedInstalledSuccessorUse(string predecessor,string pinSha,string profileSha,string buildSha,string freshRoot,
+        string archiveMarkerSha,string archiveIntentSha,string recoveryOuterSha)
+        =>InstalledSuccessorIntentBytes(predecessor,pinSha,profileSha,buildSha,freshRoot,archiveMarkerSha,archiveIntentSha,recoveryOuterSha);
+
+    private void RequireInstalledAbortCore(string profileSha,string predecessor,string consumedUseSha,string? reservedSha,PreparedDirectorRuntimeMarker? ownPrestart=null)
+    {
+        RequireInstalledArchiveLineage(profileSha,predecessor);
+        RequireInstalledSuccessorUses(profileSha,predecessor,consumedUseSha);
+        RequireAbortContinuationUses(profileSha,reservedSha is null?null:predecessor,reservedSha);
+        if(ownPrestart is null)
+        {
+            if(RuntimeMarkerExists())throw InstalledSuccessorHeld();
+        }
+        else
+        {
+            if(reservedSha is null||ownPrestart.ManifestSha256!=profileSha||ownPrestart.RevisionDigest is not null
+                ||ownPrestart.Phase is not ("Prepared" or "StartIssued")||ownPrestart.Pid is not null||ownPrestart.CreationFiletime is not null
+                ||!RuntimeMarkerExists()||!ReadOrdinaryArchive(RuntimeMarkerPath).AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(ownPrestart)))
+                throw InstalledSuccessorHeld();
+        }
+        if(RecoveryPathExists(Path.Combine(_root,"flux-draft-in-progress.json"))
+            ||Directory.EnumerateFiles(_root,"*.submission.json").Any(file=>ReadFile(file).Phase!="Settled"))throw InstalledSuccessorHeld();
+        if(reservedSha is null&&RecoveryPathExists(InstalledAbortContinuationIntentPath(predecessor)))throw InstalledSuccessorHeld();
+    }
+    internal void RequireInstalledAbortContinuation(GpuLease gpu,string profileSha,string predecessor,string consumedUseSha,string? reservedSha=null,PreparedDirectorRuntimeIntent? ownIntent=null)
+    {
+        gpu.RequireOwnedBy(this);EnsureRoot();using var gate=Acquire("journal.lock");
+        var ownPrestart=ownIntent?.RequireCandidatePrestartMarker(this,gpu,profileSha);
+        RequireInstalledAbortCore(profileSha,predecessor,consumedUseSha,reservedSha,ownPrestart);
+    }
+    internal byte[] ReserveInstalledAbortContinuation(GpuLease gpu,string predecessor,string consumedUseSha,string outerSha,string pinSha,
+        string profileSha,string buildSha,string root)
+    {
+        gpu.RequireOwnedBy(this);EnsureRoot();using var gate=Acquire("journal.lock");
+        if(!SuccessorSha(consumedUseSha)||!SuccessorSha(outerSha)||!SuccessorSha(pinSha)||!SuccessorSha(profileSha)||!SuccessorSha(buildSha)
+            ||!Path.IsPathFullyQualified(root)||Path.GetFullPath(root)!=root||Path.GetFileName(root)!="candidate-run"
+            ||Path.GetFileName(Path.GetDirectoryName(root))!="installed-abort-continuation-"+consumedUseSha||RecoveryPathExists(root))throw InstalledSuccessorHeld();
+        RequireInstalledAbortCore(profileSha,predecessor,consumedUseSha,null);
+        var raw=InstalledAbortIntentBytes(predecessor,consumedUseSha,outerSha,pinSha,profileSha,buildSha,root);gpu.RequireOwnedBy(this);
+        using(var stream=new FileStream(InstalledAbortContinuationIntentPath(predecessor),FileMode.CreateNew,FileAccess.Write,FileShare.None,4096,FileOptions.WriteThrough))
         {stream.Write(raw);stream.Flush(flushToDisk:true);}
         return raw;
     }

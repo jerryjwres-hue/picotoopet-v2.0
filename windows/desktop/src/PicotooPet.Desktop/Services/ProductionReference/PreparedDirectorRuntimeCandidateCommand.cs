@@ -33,7 +33,7 @@ internal static class PreparedDirectorRuntimeCandidateCommand
         =>RunCoreAsync(manifest,expectedSha,snapshotRoot,root,historyPin,historyPinSha,ct,diagnosticHistory:true);
 
     internal static async Task<int> RunInstalledProfileAsync(string manifest,string expectedSha,string root,
-        string approvalPin,string approvalSha,CancellationToken ct,bool recoveredSuccessor=false)
+        string approvalPin,string approvalSha,CancellationToken ct,bool recoveredSuccessor=false,bool abortContinuation=false)
     {
         using var overall=CancellationTokenSource.CreateLinkedTokenSource(ct);overall.CancelAfter(TimeSpan.FromMinutes(20));
         ct=overall.Token;string stage="process_image";
@@ -46,12 +46,17 @@ internal static class PreparedDirectorRuntimeCandidateCommand
             using var gpu=journal.AcquireGpu();
             using var profile=await PreparedDirectorInstalledLaunchProfile.OpenAsync(manifest,expectedSha,ct).ConfigureAwait(false);
             root=Local(root);
-            using var security=recoveredSuccessor
+            Require(!(recoveredSuccessor&&abortContinuation));
+            using var security=abortContinuation
+                ? await PreparedDirectorReviewedHostSecurityLease.OpenInstalledAbortContinuationAsync(approvalPin,approvalSha,profile,
+                    executable.Sha256,root,journal,gpu,ct).ConfigureAwait(false)
+                : recoveredSuccessor
                 ? await PreparedDirectorReviewedHostSecurityLease.OpenInstalledRecoveredSuccessorAsync(approvalPin,approvalSha,manifest,
                     profile.ManifestSha256,profile.OriginalManifestSha256,executable.Sha256,root,journal,gpu,ct).ConfigureAwait(false)
                 : await PreparedDirectorReviewedHostSecurityLease.OpenInstalledTransitionAsync(approvalPin,approvalSha,
                     profile.ManifestSha256,profile.OriginalManifestSha256,executable.Sha256,root,journal,gpu,ct).ConfigureAwait(false);
             if(recoveredSuccessor)security.ReserveRecoveredSuccessor(ct);
+            if(abortContinuation)security.ReserveAbortContinuation(ct);
             stage="private_snapshot";
             using var snapshot=await profile.PrepareMirrorAsync(root,ct).ConfigureAwait(false);
             var start=snapshot.CreateStartInfo();stage="owned_runtime";security.RequireFreshRunRoot(ct);
@@ -146,6 +151,7 @@ internal static class PreparedDirectorOwnedRuntime
         PreparedDirectorRuntimeNetworkOwnership.RequirePortsIdle();
         snapshot.RequireExpectedInterpreterImage();start=snapshot.RequireRunBinding(start,runRoot,ct);var runId=Guid.NewGuid().ToString("D");
         using var intent=journal.BeginPreparedDirectorRuntime(gpu,runId,snapshot.ManifestSha256,null);
+        security?.BindAbortContinuationIntent(intent,ct);
         using var job=WindowsProcessJob.TryCreateSingleProcess()??throw new InvalidDataException("PREPARED_DIRECTOR_JOB_UNVERIFIED");
         _=job.RequireSingleProcessLimits();
         var elapsed=Stopwatch.StartNew();

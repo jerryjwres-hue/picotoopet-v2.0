@@ -103,6 +103,20 @@ internal static class PreparedDirectorRuntimeNetworkOwnership
         foreach(var row in UdpRows())
             Require(row.Owner!=(uint)parentPid && row.Owner!=(uint)childPid && row.Port is not (Port or LegacyPort));
     }
+    // Abort continuation only: retain the legacy owner rules, and require either
+    // fixed port idle at BOTH ends irrespective of IPv4/IPv6 address. No PID
+    // reuse exception applies to an observed active historical endpoint.
+    internal static bool IsAbortContinuationTcpIdle(int parentPid,int childPid,uint owner,int localPort,int remotePort,uint state)
+        =>owner!=(uint)parentPid&&owner!=(uint)childPid&&localPort is not (Port or LegacyPort)&&remotePort is not (Port or LegacyPort)
+            ||state is 1 or 11 or 12;
+    internal static bool IsAbortContinuationUdpIdle(int parentPid,int childPid,uint owner,int localPort)
+        =>owner!=(uint)parentPid&&owner!=(uint)childPid&&localPort is not (Port or LegacyPort);
+    internal static void RequireAbortContinuationPortsIdle(int parentPid,int childPid)
+    {
+        Require(parentPid>0&&childPid>0&&parentPid!=childPid);
+        foreach(var row in TcpRows())Require(IsAbortContinuationTcpIdle(parentPid,childPid,row.Owner,row.Port,row.RemotePort,row.State));
+        foreach(var row in UdpRows())Require(IsAbortContinuationUdpIdle(parentPid,childPid,row.Owner,row.Port));
+    }
     private static IEnumerable<TcpRow> TcpRows()
     {
         var table=ReadTable(true,false);

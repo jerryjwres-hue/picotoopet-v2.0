@@ -250,6 +250,17 @@ internal sealed class PreparedDirectorRuntimeCandidatePins : IDisposable
             Require(!standard.Contains(Stem(entry.RelativePath)));
     }
 
+
+    internal string[] OriginalRootPaths=>_rootPins.Values.Select(static pin=>pin.Last.FinalPath).ToArray();
+    internal int MirrorFileCount=>_entries.Count(static entry=>entry.Copy);
+    internal long MirrorBytes=>_entries.Where(static entry=>entry.Copy).Sum(static entry=>entry.Bytes);
+    internal Task<PreparedDirectorInstalledPartialPrefix> OpenRetainedInstalledPrefixAsync(RuntimeFileScope scope,string path,JsonElement receipt,CancellationToken ct)
+    {
+        Recheck(ct);RequireInstalledLayoutOrder();
+        return PreparedDirectorInstalledPartialPrefix.OpenAsync(scope,path,_entries.Where(static entry=>entry.Copy).ToArray(),
+            _rootPins.Values.Select(static value=>value.Last).ToArray(),receipt,ct);
+    }
+
     internal async Task<PreparedDirectorRuntimeSnapshot> PrepareInstalledMirrorAsync(string root,string profileSha,CancellationToken ct)
     {
         Recheck(ct);RequireInstalledLayoutOrder();Require(IsHash(profileSha)&&profileSha!=ManifestSha256);RequireDistinctRoot(root);

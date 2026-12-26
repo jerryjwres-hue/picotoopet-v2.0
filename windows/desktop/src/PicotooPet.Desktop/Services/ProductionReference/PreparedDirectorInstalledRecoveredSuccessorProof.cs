@@ -31,21 +31,32 @@ internal static class PreparedDirectorInstalledRecoveredSuccessorProof
 
     internal sealed record Context(PreparedDirectorInstalledProfileRecoveryCommand.FailedEvidence Failed,string FreshRoot,
         LocalEditorialDirectoryChain FutureParent,LocalEditorialDirectoryChain ProofRoot,(int Parent,int Child)[] Pairs,
-        string PinSha,string BuildSha,string ArchiveIntentSha,string RecoveryOuterSha);
+        string PinSha,string BuildSha,string ArchiveIntentSha,string RecoveryOuterSha,(int Pid,long Creation)[] Identities,string Source,string WorkflowRun,
+        string RecoverySource,string RecoveryWorkflow,string RecoveryBuild,LocalEditorialDirectoryChain[] HeldDirectories);
 
     internal static async Task<Context> ReadAsync(RuntimeFileScope scope,string pinPath,string pinSha,string profilePath,
         string profileSha,string originalSha,string buildSha,string freshRoot,string journalRoot,CancellationToken ct)
+        =>await ReadCoreAsync(scope,pinPath,pinSha,profilePath,profileSha,originalSha,buildSha,freshRoot,journalRoot,false,ct).ConfigureAwait(false);
+
+    // Retained consumed predecessor evidence only. This cannot reserve or launch an old root.
+    internal static Task<Context> ReadForConsumedAbortAsync(RuntimeFileScope scope,string pinPath,string pinSha,string profilePath,
+        string profileSha,string originalSha,string buildSha,string ownedRoot,string journalRoot,CancellationToken ct)
+        =>ReadCoreAsync(scope,pinPath,pinSha,profilePath,profileSha,originalSha,buildSha,ownedRoot,journalRoot,true,ct);
+
+    private static async Task<Context> ReadCoreAsync(RuntimeFileScope scope,string pinPath,string pinSha,string profilePath,
+        string profileSha,string originalSha,string buildSha,string freshRoot,string journalRoot,bool retainedOnly,CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();pinPath=Local(pinPath);profilePath=Local(profilePath);freshRoot=Local(freshRoot);journalRoot=Local(journalRoot);
         Require(PreparedDirectorRuntimeCandidatePins.IsHash(pinSha)&&PreparedDirectorRuntimeCandidatePins.IsHash(profileSha)
             &&PreparedDirectorRuntimeCandidatePins.IsHash(originalSha)&&PreparedDirectorRuntimeCandidatePins.IsHash(buildSha)
-            &&profileSha!=originalSha&&Path.GetFileName(pinPath)==PinLeaf&&!PreparedDirectorRuntimeCandidatePins.PathExists(freshRoot));
+            &&profileSha!=originalSha&&Path.GetFileName(pinPath)==PinLeaf&&PreparedDirectorRuntimeCandidatePins.PathExists(freshRoot)==retainedOnly);
         var proof=scope.DirectoryFor(Path.GetDirectoryName(pinPath)!);
         var future=scope.DirectoryFor(Path.GetDirectoryName(freshRoot)!);
         Require(proof.Last.FinalPath==Path.GetDirectoryName(pinPath)&&Path.Combine(future.Last.FinalPath,Path.GetFileName(freshRoot))==freshRoot
             &&DistinctTree(proof.Last.FinalPath,freshRoot)&&!future.HasAncestor(proof.Last)&&!proof.HasAncestor(future.Last)
             &&DistinctTree(profilePath,proof.Last.FinalPath)&&DistinctTree(profilePath,freshRoot)&&DistinctTree(journalRoot,proof.Last.FinalPath)
             &&DistinctTree(journalRoot,freshRoot));
+        if(retainedOnly)Require(scope.DirectoryFor(freshRoot).Last.FinalPath==freshRoot);
         RequireMembership(proof,ct);
         using var document=await ReadJsonAsync(scope,pinPath,proof,pinSha,ct).ConfigureAwait(false);
         var pin=document.RootElement;PreparedDirectorJson.Exact(pin,Fields);
@@ -128,7 +139,10 @@ internal static class PreparedDirectorInstalledRecoveredSuccessorProof
         // Same existing absence APIs: the recovery-only parent and old child
         // form a distinct additional census pair, not a claimed new child.
         (int Parent,int Child)[] pairs=[..old.Pairs,(evidence.ParentPid,evidence.ChildPid),(recoveryPid,evidence.ChildPid)];
-        var context=new Context(failed,freshRoot,future,proof,pairs,pinSha,buildSha,intentSha,recoverySha);
+        var context=new Context(failed,freshRoot,future,proof,pairs,pinSha,buildSha,intentSha,recoverySha,
+            [..old.Identities,(evidence.ParentPid,evidence.ParentCreationFiletime),(evidence.ChildPid,evidence.ChildCreationFiletime),(recoveryPid,recoveryCreation)],
+            Text(pin,"source"),Text(pin,"github_run_id"),Text(recovery,"source"),Text(recovery,"github_run_id"),recoveryBuild,
+            [..old.HistoricalDirectories,old.ProofRoot,failedDir,recoveryRoot,proof]);
         RequireCurrent(scope,context,ct);return context;
     }
 

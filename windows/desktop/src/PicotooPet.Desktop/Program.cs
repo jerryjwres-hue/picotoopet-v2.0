@@ -19,6 +19,9 @@ internal static class Program
         if (launch == LaunchMode.PreparedRuntimeInstalledProfileRecovery)
             return Services.ProductionReference.PreparedDirectorInstalledProfileRecoveryCommand.RunAsync(
                 args[1],args[2],args[3],args[4],args[5],args[6],args[7],args[8],args[9],args[10],CancellationToken.None).GetAwaiter().GetResult();
+        if (launch == LaunchMode.PreparedRuntimeInstalledProfileAbortContinuation)
+            return Services.ProductionReference.PreparedDirectorRuntimeCandidateCommand.RunInstalledProfileAsync(
+                args[1],args[2],args[3],args[4],args[5],CancellationToken.None,abortContinuation:true).GetAwaiter().GetResult();
         if (launch == LaunchMode.PreparedRuntimeInstalledProfileRecoveredSuccessor)
             return Services.ProductionReference.PreparedDirectorRuntimeCandidateCommand.RunInstalledProfileAsync(
                 args[1],args[2],args[3],args[4],args[5],CancellationToken.None,recoveredSuccessor:true).GetAwaiter().GetResult();
@@ -134,6 +137,7 @@ internal static class Program
 
     private const string PreparedInstalledProfileMode="--p0-prepared-runtime-installed-profile-candidate";
     private const string PreparedInstalledProfileRecoveryMode="--p0-reconcile-prepared-runtime-installed-profile";
+    private const string PreparedInstalledAbortContinuationMode="--p0-prepared-runtime-installed-profile-abort-continuation";
     private const string PreparedInstalledRecoveredSuccessorMode="--p0-prepared-runtime-installed-profile-recovered-successor";
     private const string PreparedRecoveryMode="--p0-reconcile-prepared-runtime-candidate";
     private const string PreparedReuseMode="--p0-prepared-runtime-candidate-reuse";
@@ -174,7 +178,7 @@ internal static class Program
     }
     private const string ReviewMode = "--local-editorial-review";
     private enum LaunchMode { Production, ReviewOnly, PreparedRuntimeCandidate, PreparedRuntimeCandidateReuse, PreparedRuntimeRecovery,
-        PreparedRuntimeCandidateReuseWithReviewedHostSecurity, PreparedRuntimeReuseRecovery, ExistingCommand, Invalid, PreparedRuntimeCandidateCleanStopSuccessor, PreparedRuntimeCandidateCleanStopDiagnostics, PreparedRuntimeInstalledProfileCandidate, PreparedRuntimeInstalledProfileRecovery, PreparedRuntimeInstalledProfileRecoveredSuccessor }
+        PreparedRuntimeCandidateReuseWithReviewedHostSecurity, PreparedRuntimeReuseRecovery, ExistingCommand, Invalid, PreparedRuntimeCandidateCleanStopSuccessor, PreparedRuntimeCandidateCleanStopDiagnostics, PreparedRuntimeInstalledProfileCandidate, PreparedRuntimeInstalledProfileRecovery, PreparedRuntimeInstalledProfileRecoveredSuccessor, PreparedRuntimeInstalledProfileAbortContinuation }
 
     // The no-argument production entry and explicitly recognized prior commands remain
     // intact. No unknown switch or file can accidentally start the production GUI/Worker.
@@ -188,6 +192,12 @@ internal static class Program
                 && Services.ProductionReference.PreparedDirectorRuntimeCandidatePins.IsHash(args[8])
                 && Services.ProductionReference.PreparedDirectorRuntimeCandidatePins.IsHash(args[10])
                 ? LaunchMode.PreparedRuntimeInstalledProfileRecovery : LaunchMode.Invalid;
+        if(args.Any(argument=>string.Equals(argument,PreparedInstalledAbortContinuationMode,StringComparison.OrdinalIgnoreCase)))
+            return args.Length==6 && args[0]==PreparedInstalledAbortContinuationMode
+                && DistinctLocalTrees(args[1],args[3])&&DistinctLocalTrees(args[4],args[3])&&DistinctLocalTrees(args[1],args[4])
+                && Services.ProductionReference.PreparedDirectorRuntimeCandidatePins.IsHash(args[2])
+                && Services.ProductionReference.PreparedDirectorRuntimeCandidatePins.IsHash(args[5])
+                ? LaunchMode.PreparedRuntimeInstalledProfileAbortContinuation : LaunchMode.Invalid;
         if(args.Any(argument=>string.Equals(argument,PreparedInstalledRecoveredSuccessorMode,StringComparison.OrdinalIgnoreCase)))
             return args.Length==6 && args[0]==PreparedInstalledRecoveredSuccessorMode
                 && DistinctLocalTrees(args[1],args[3])&&DistinctLocalTrees(args[4],args[3])&&DistinctLocalTrees(args[1],args[4])
