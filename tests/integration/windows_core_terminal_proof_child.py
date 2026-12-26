@@ -34,7 +34,7 @@ def main() -> None:
         and os.environ.get("RUNNER_OS") == "Windows"
         and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
         and os.environ.get("GITHUB_REF")
-        == "refs/heads/validation/windows-core-terminal-proof-eval-20261226-r5"
+        == "refs/heads/validation/windows-core-terminal-proof-eval-20261226-r6"
         and len(sys.argv) == 3,
         "TERMINAL_PROOF_HOSTED_ONLY",
     )
@@ -103,7 +103,10 @@ def main() -> None:
     import uvicorn
     from picotoopet_core.db.database import Database
     from picotoopet_core.production.private_terminal_app import _Ledger, _Binding
-    from picotoopet_core.production.private_terminal_socket_bridge import _candidate_config
+    from picotoopet_core.production.private_terminal_socket_bridge import (
+        _candidate_config,
+        _FixturePeerDiagnostic,
+    )
     from picotoopet_core.production.private_terminal_pair_io import (
         _parse_fixture_plan,
         _FIXTURE_DEVICE,
@@ -178,8 +181,17 @@ def main() -> None:
             return registry
 
         factory = _ParentProofFactory(plan.instance_id, plan.launch, plan.client, plan.scope, pair)
+
+        def fixture_peer_marker(line):
+            sys.stderr.write(line + "\n")
+            sys.stderr.flush()
+
         config = _candidate_config(
-            ledger, binding, factory.accept, fixture_registry=fixture_registry
+            ledger,
+            binding,
+            factory.accept,
+            fixture_registry=fixture_registry,
+            fixture_peer_diagnostic=_FixturePeerDiagnostic(fixture_peer_marker),
         )
         _stage = "LISTENER"
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:

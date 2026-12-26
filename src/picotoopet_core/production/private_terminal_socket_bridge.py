@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import threading
 import time
 from collections.abc import Callable
 from contextvars import ContextVar
@@ -35,6 +36,81 @@ _SESSION_SECONDS = 180.0
 _READ_BYTES = 16384
 _HANDSHAKE_BYTES = 4096
 _HANDSHAKE_SECONDS = 5.0
+
+_PEER_STAGES = frozenset(
+    (
+        "H11_READ_LIMIT",
+        "H11_PARSE",
+        "H11_REQUEST_SHAPE",
+        "H11_TRANSPORT",
+        "H11_HEADERS",
+        "H11_HOST",
+        "H11_UPGRADE",
+        "H11_KEY",
+        "H11_HANDOFF",
+        "H11_TIMEOUT",
+        "WS_TRANSPORT",
+        "WS_PARSE",
+        "WS_HANDSHAKE",
+        "WS_FRAME",
+        "WS_DISCONNECT",
+        "NATIVE_ACCEPT",
+        "NATIVE_SCOPE",
+        "NATIVE_FOREGROUND",
+        "ASGI_ACCEPT",
+        "ASGI_DENIAL",
+        "ASGI_RUN",
+        "ASGI_SEND",
+    )
+)
+_PEER_CATEGORIES = frozenset(
+    ("DENIED", "TIMEOUT", "OS_ERROR", "INVALID_WIRE", "INTERRUPTED", "INTERNAL")
+)
+
+
+class _FixturePeerDiagnostic:
+    """Explicit hosted positive-fixture observation, no production logging."""
+
+    def __init__(self, sink: Callable[[str], None]):
+        self._sink = sink
+        self._guard = threading.Lock()
+        self._marked = False
+
+    def note(self, stage, category):
+        try:
+            if (
+                type(stage) is not str
+                or type(category) is not str
+                or stage not in _PEER_STAGES
+                or category not in _PEER_CATEGORIES
+            ):
+                return
+            with self._guard:
+                if self._marked:
+                    return
+                self._marked = True
+            self._sink("WINDOWS_CORE_TERMINAL_PROOF_CHILD_PEER_FAILURE=" + stage + "," + category)
+        except BaseException:
+            # Diagnostics never affect authority, close/abort, or retry.
+            pass
+
+    def note_exception(self, stage, error):
+        try:
+            if isinstance(error, PermissionError):
+                category = "DENIED"
+            elif isinstance(error, TimeoutError):
+                category = "TIMEOUT"
+            elif isinstance(error, OSError):
+                category = "OS_ERROR"
+            elif isinstance(error, ValueError):
+                category = "INVALID_WIRE"
+            elif isinstance(error, Exception):
+                category = "INTERNAL"
+            else:
+                category = "INTERRUPTED"
+            self.note(stage, category)
+        except BaseException:
+            pass
 
 
 class _VerifiedNativePeer(Protocol):
@@ -105,10 +181,24 @@ def _candidate_config(
     native_accept: Callable[[object, float], _VerifiedNativePeer],
     *,
     fixture_registry=None,
+    fixture_peer_diagnostic=None,
 ):
     """Private source-only config. Never call without the exact hosted lock,
     actual verified native adapter, genuine foreground and held ledger custody.
     """
+    if fixture_peer_diagnostic is not None and (
+        fixture_registry is None or type(fixture_peer_diagnostic) is not _FixturePeerDiagnostic
+    ):
+        _deny()
+
+    def note(stage, category="DENIED"):
+        if fixture_peer_diagnostic is not None:
+            fixture_peer_diagnostic.note(stage, category)
+
+    def note_exception(stage, error):
+        if fixture_peer_diagnostic is not None:
+            fixture_peer_diagnostic.note_exception(stage, error)
+
     if version("uvicorn") != "0.58.0" or version("websockets") != "17.4":
         _deny()
     # Deliberate lazy imports: do not install or run a substitute runtime.
@@ -124,7 +214,7 @@ def _candidate_config(
         default=None,
     )
 
-    def current(protocol, lease, ws, inv) -> TerminalReleaseScope:
+    def _current_impl(protocol, lease, ws, inv) -> TerminalReleaseScope:
         lease.check(protocol)
         bound = context.get()
         if (
@@ -141,7 +231,8 @@ def _candidate_config(
             scope = lease.native.require_scope(
                 lease.socket, inv, min(lease.deadline, lease.frame_deadline)
             )
-        except Exception:
+        except Exception as error:
+            note_exception("NATIVE_SCOPE", error)
             _deny()
         lease.check(protocol)
         if type(scope) is not TerminalReleaseScope:
@@ -152,6 +243,13 @@ def _candidate_config(
         elif lease.scope != exact:
             _deny()
         return exact
+
+    def current(protocol, lease, ws, inv) -> TerminalReleaseScope:
+        try:
+            return _current_impl(protocol, lease, ws, inv)
+        except BaseException as error:
+            note_exception("NATIVE_SCOPE", error)
+            raise
 
     class _BoundPeer:
         def __init__(self, protocol, lease):
@@ -172,13 +270,14 @@ def _candidate_config(
                     scope,
                     min(self.lease.deadline, self.lease.frame_deadline),
                 )
-            except Exception:
+            except Exception as error:
+                note_exception("NATIVE_FOREGROUND", error)
                 _deny()
             if self.current_scope(ws, inv) != scope:
                 _deny()
             return result
 
-    def accepted_peer(ws, inv):
+    def _accepted_peer_impl(ws, inv):
         bound = context.get()
         if bound is None:
             _deny()
@@ -195,6 +294,13 @@ def _candidate_config(
         peer = _BoundPeer(protocol, lease)
         peer.current_scope(ws, inv)
         return peer
+
+    def accepted_peer(ws, inv):
+        try:
+            return _accepted_peer_impl(ws, inv)
+        except BaseException as error:
+            note_exception("ASGI_ACCEPT", error)
+            raise
 
     # Optional synthetic registry injection is only for the separate hosted
     # fixture. The ordinary default stays the exact protected Windows loader.
@@ -215,6 +321,7 @@ def _candidate_config(
             self._terminal_bytes = 0
             self._terminal_accepted = 0.0
             self._terminal_timer = None
+            self._terminal_stage = "H11_PARSE"
 
         def _terminal_invalidate(self):
             self._terminal_invalid = True
@@ -226,10 +333,14 @@ def _candidate_config(
             self._terminal_invalidate()
             self.transport.abort()
 
+        def _terminal_timeout(self):
+            note("H11_TIMEOUT", "TIMEOUT")
+            self._terminal_abort()
+
         def connection_made(self, transport):
             self._terminal_accepted = time.monotonic()
             super().connection_made(transport)
-            self._terminal_timer = self.loop.call_later(_HANDSHAKE_SECONDS, self._terminal_abort)
+            self._terminal_timer = self.loop.call_later(_HANDSHAKE_SECONDS, self._terminal_timeout)
 
         def connection_lost(self, exc):
             self._terminal_invalidate()
@@ -242,64 +353,81 @@ def _candidate_config(
             if self._terminal_invalid:
                 return
             try:
+                self._terminal_stage = "H11_READ_LIMIT"
                 self._terminal_bytes += len(data)
-                if (
-                    self._terminal_bytes > _HANDSHAKE_BYTES
-                    or time.monotonic() >= self._terminal_accepted + _HANDSHAKE_SECONDS
-                ):
+                if self._terminal_bytes > _HANDSHAKE_BYTES:
                     _deny()
+                if time.monotonic() >= self._terminal_accepted + _HANDSHAKE_SECONDS:
+                    note("H11_TIMEOUT", "TIMEOUT")
+                    _deny()
+                self._terminal_stage = "H11_PARSE"
                 self.conn.receive_data(data)
                 self.handle_events()
-            except Exception:
+            except Exception as error:
+                note_exception(self._terminal_stage, error)
                 self._terminal_abort()
 
         def handle_events(self):
             if self._terminal_invalid:
                 return
+            self._terminal_stage = "H11_PARSE"
             event = self.conn.next_event()
             if event is h11.NEED_DATA:
                 return
+            self._terminal_stage = "H11_REQUEST_SHAPE"
             if (
                 not isinstance(event, h11.Request)
                 or event.method != b"GET"
                 or event.target != b"/terminal"
                 or event.http_version != b"1.1"
                 or self.conn.trailing_data != (b"", False)
-                or self.transport.get_protocol() is not self
+            ):
+                _deny()
+            self._terminal_stage = "H11_TRANSPORT"
+            if (
+                self.transport.get_protocol() is not self
                 or self.transport.get_extra_info("ssl_object") is not None
                 or self.ws_protocol_class is not _TerminalProtocol
             ):
                 _deny()
             # Header grammar: no body, auth, cookie, proxy, extension,
             # subprotocol, query, duplicates or unrelated HTTP route.
+            self._terminal_stage = "H11_HEADERS"
             headers = [(k.lower(), v) for k, v in event.headers]
             values = dict(headers)
             sockname = self.transport.get_extra_info("sockname")
+            if len(headers) != 5 or set(values) != {
+                b"host",
+                b"connection",
+                b"upgrade",
+                b"sec-websocket-key",
+                b"sec-websocket-version",
+            }:
+                _deny()
+            self._terminal_stage = "H11_HOST"
             if (
-                len(headers) != 5
-                or set(values)
-                != {
-                    b"host",
-                    b"connection",
-                    b"upgrade",
-                    b"sec-websocket-key",
-                    b"sec-websocket-version",
-                }
-                or type(sockname) is not tuple
+                type(sockname) is not tuple
                 or len(sockname) != 2
                 or sockname[0] != "127.0.0.1"
                 or values[b"host"] != f"127.0.0.1:{sockname[1]}".encode("ascii")
-                or values[b"connection"].lower() != b"upgrade"
+            ):
+                _deny()
+            self._terminal_stage = "H11_UPGRADE"
+            if (
+                values[b"connection"].lower() != b"upgrade"
                 or values[b"upgrade"].lower() != b"websocket"
                 or values[b"sec-websocket-version"] != b"13"
             ):
                 _deny()
+            self._terminal_stage = "H11_KEY"
             key = values[b"sec-websocket-key"]
             decoded = base64.b64decode(key, validate=True)
             if len(decoded) != 16 or base64.b64encode(decoded) != key:
                 _deny()
             if time.monotonic() >= self._terminal_accepted + _HANDSHAKE_SECONDS:
+                note("H11_TIMEOUT", "TIMEOUT")
                 _deny()
+            self._terminal_stage = "H11_HANDOFF"
             self.headers = headers
             self._terminal_invalidate()
             # Base upgrade drops trailing_data. Required empty above.
@@ -324,6 +452,7 @@ def _candidate_config(
             self._permit_frame = False
             self._invalid = False
             self._closure_unknown = False
+            self._wire_stage = "WS_PARSE"
 
         def _invalidate(self):
             self._invalid = True
@@ -361,10 +490,13 @@ def _candidate_config(
                     prior[1] + _SESSION_SECONDS,
                     now + _FRAME_SECONDS,
                 )
-            except Exception:
+            except Exception as error:
+                note_exception("WS_TRANSPORT", error)
                 self._abort()
 
         def connection_lost(self, exc):
+            if not self._invalid and not self.handshake_complete:
+                note("WS_DISCONNECT")
             self._invalidate()
             super().connection_lost(exc)
 
@@ -372,12 +504,16 @@ def _candidate_config(
             self._abort()
 
         def handle_close(self, event):
+            if not self._invalid and not self.close_sent:
+                note("WS_DISCONNECT")
             self._abort()
 
         def handle_parser_exception(self):
+            note("WS_PARSE", "INVALID_WIRE")
             self._abort()
 
         def handle_handshake_exception(self):
+            note("WS_HANDSHAKE", "INVALID_WIRE")
             self._abort()
 
         def handle_events(self):
@@ -394,8 +530,10 @@ def _candidate_config(
                     else:
                         # Private command protocol disables keepalive; reject
                         # ping/pong, fragments, text and unknown control frames.
+                        note("WS_FRAME", "INVALID_WIRE")
                         self._abort()
                 else:
+                    note("WS_PARSE", "INVALID_WIRE")
                     self._abort()
 
         def data_received(self, data):
@@ -404,20 +542,26 @@ def _candidate_config(
             # Prevent unbounded batches of tiny frames reaching the SansIO
             # parser; websocket frame max_size independently caps payload.
             if len(data) > _READ_BYTES:
+                note("WS_FRAME", "INVALID_WIRE")
                 self._abort()
                 return
+            self._wire_stage = "WS_PARSE"
             try:
                 super().data_received(data)
-            except Exception:
+            except Exception as error:
+                note_exception(self._wire_stage, error)
                 self._abort()
 
         def handle_connect(self, event):
             # The stock server logs URL on accept/reject. Do not pass any
             # arbitrary path/query onward, even at warning-level logging.
+            self._wire_stage = "WS_HANDSHAKE"
             if self._invalid or event.path != "/terminal":
+                note("WS_HANDSHAKE", "INVALID_WIRE")
                 self._abort()
                 return
             if self.handshake_initiated:
+                note("WS_HANDSHAKE", "INVALID_WIRE")
                 self._abort()
                 return
             # Exact base accept/queue/task hooks, but no stock rejection body.
@@ -425,6 +569,7 @@ def _candidate_config(
             self.response = self.conn.accept(event)
             self.handshake_initiated = True
             if self.response.status_code != 101:
+                note("WS_HANDSHAKE", "INVALID_WIRE")
                 self._abort()
                 return
             self.scope = {
@@ -451,12 +596,15 @@ def _candidate_config(
             self.tasks.add(task)
 
         def handle_cont(self, event):
+            note("WS_FRAME", "INVALID_WIRE")
             self._abort()  # no fragments in this tiny private binary protocol
 
         def handle_text(self, event):
+            note("WS_FRAME", "INVALID_WIRE")
             self._abort()
 
         def handle_bytes(self, event):
+            self._wire_stage = "WS_FRAME"
             # Permit one complete binary command after the preceding response.
             # After delivering a command, deny pipelining until the app replies.
             if (
@@ -465,12 +613,14 @@ def _candidate_config(
                 or event.fin is not True
                 or not 0 < len(event.data) <= _FRAME_BYTES
             ):
+                note("WS_FRAME", "INVALID_WIRE")
                 self._abort()
                 return
             self._permit_frame = False
             try:
                 self._lease.check(self)
-            except Exception:
+            except Exception as error:
+                note_exception("WS_TRANSPORT", error)
                 self._abort()
                 return
             super().handle_bytes(event)
@@ -478,10 +628,13 @@ def _candidate_config(
         async def run_asgi(self):
             lease = self._lease
             if self._invalid or lease is None:
+                note("WS_TRANSPORT")
                 self._abort()
                 return
+            stage = "WS_TRANSPORT"
             try:
                 lease.check(self)
+                stage = "NATIVE_ACCEPT"
                 lease.native = native_accept(
                     lease.socket, min(lease.deadline, lease.frame_deadline)
                 )
@@ -489,6 +642,7 @@ def _candidate_config(
                     _deny()
                 lease.check(self)
                 lease.task = asyncio.current_task()
+                stage = "ASGI_RUN"
                 key = context.set((self, lease))
                 try:
                     remaining = lease.deadline - time.monotonic()
@@ -500,7 +654,8 @@ def _candidate_config(
                             _deny()
                 finally:
                     context.reset(key)
-            except BaseException:
+            except BaseException as error:
+                note_exception(stage, error)
                 # No stock run_asgi traceback/500, even on cancellation.
                 self._abort()
             finally:
@@ -512,13 +667,17 @@ def _candidate_config(
         async def send(self, message):
             kind = message.get("type")
             if kind == "websocket.close":
+                if message.get("code", 1000) != 1000:
+                    note("ASGI_DENIAL")
                 self._invalidate()
                 if self._closure_unknown:
+                    note("ASGI_SEND", "INTERNAL")
                     self.transport.abort()
                     return
                 await super().send(message)
                 return
             if kind not in {"websocket.accept", "websocket.send"} or self._invalid:
+                note("ASGI_SEND")
                 self._abort()
                 _deny()
             lease = self._lease
@@ -534,6 +693,7 @@ def _candidate_config(
                     or message.get("text") is not None
                     or self._permit_frame
                 ):
+                    note("ASGI_SEND")
                     self._abort()
                     _deny()
             try:
@@ -548,7 +708,8 @@ def _candidate_config(
                     _deny()
                 await super().send(message)
                 current(self, lease, lease.websocket, lease.invocation)
-            except BaseException:
+            except BaseException as error:
+                note_exception("ASGI_SEND", error)
                 self._abort()
                 raise
             # First or next command may arrive only after the response; all

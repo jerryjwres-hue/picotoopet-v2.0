@@ -45,7 +45,7 @@ internal sealed class TerminalSupervisorNativePair : IDisposable
              Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")=="github-hosted" &&
              Environment.GetEnvironmentVariable("RUNNER_OS")=="Windows" &&
              Environment.GetEnvironmentVariable("GITHUB_EVENT_NAME")=="workflow_dispatch" &&
-             Environment.GetEnvironmentVariable("GITHUB_REF")=="refs/heads/validation/windows-core-terminal-proof-eval-20261226-r5");
+             Environment.GetEnvironmentVariable("GITHUB_REF")=="refs/heads/validation/windows-core-terminal-proof-eval-20261226-r6");
     }
 
     // This launch-specific adapter receives exact retained handle, NOT a PID
@@ -442,8 +442,9 @@ internal sealed class TerminalSupervisorNativePair : IDisposable
     // idle wait is bounded by total deadline; body/capture/write by per-frame
     // five seconds. Capture uses existing strict same-socket/held process
     // evidence; no caller-supplied native facts. No raw data is logged.
-    internal async Task<int> ServeAsync(TerminalSupervisorProof proof,CancellationToken cancellationToken)
+    internal async Task<int> ServeAsync(TerminalSupervisorProof proof,TerminalPeerTrace peerTrace,CancellationToken cancellationToken)
     {
+        peerTrace.Begin(TerminalPeerTrace.Context.WORKER,TerminalPeerTrace.Step.PIPE_SETUP);
         Hosted();
         if(Interlocked.Exchange(ref _started,1)!=0)throw new InvalidDataException("TERMINAL_FIXTURE_PAIR_REUSED");
         using var total=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -453,14 +454,17 @@ internal sealed class TerminalSupervisorNativePair : IDisposable
         {
             while(true)
             {
+                peerTrace.At(TerminalPeerTrace.Step.PIPE_READ_HEADER);
                 var first=await _requestReader.ReadAsync(header,total.Token).ConfigureAwait(false);
                 if(first==0)
                 {
+                    peerTrace.At(TerminalPeerTrace.Step.PIPE_EOF);
                     Need(count>0&&proof.FinalFixtureProofObserved());
                     return count;
                 }
                 using var frameDeadline=CancellationTokenSource.CreateLinkedTokenSource(total.Token);
                 frameDeadline.CancelAfter(TimeSpan.FromSeconds(5));var ct=frameDeadline.Token;
+                peerTrace.At(TerminalPeerTrace.Step.PIPE_READ_BODY);
                 await _requestReader.ReadExactlyAsync(header.AsMemory(first),ct).ConfigureAwait(false);
                 var size=BinaryPrimitives.ReadUInt32LittleEndian(header);
                 Need(size is >0 and <=4096&&++count<=512);
@@ -469,17 +473,22 @@ internal sealed class TerminalSupervisorNativePair : IDisposable
                 // A serial child must not send another frame until it receives
                 // this exact reply. Extra bytes, disconnected pipe, or failed
                 // Peek deny (do not drain/make a second request).
-                Need(PeekNamedPipe(_requestReader.SafePipeHandle,IntPtr.Zero,0,IntPtr.Zero,out var available,IntPtr.Zero)
-                    &&available==0);
+                peerTrace.At(TerminalPeerTrace.Step.PIPE_PEEK);
+                var peek=PeekNamedPipe(_requestReader.SafePipeHandle,IntPtr.Zero,0,IntPtr.Zero,out var available,IntPtr.Zero);
+                if(!peek)peerTrace.FailNative(Marshal.GetLastPInvokeError());
+                Need(peek&&available==0);
                 ct.ThrowIfCancellationRequested();
+                peerTrace.At(TerminalPeerTrace.Step.PIPE_PROOF);
                 var reply=proof.HandleFixtureFrame(frame);
                 ct.ThrowIfCancellationRequested();
+                peerTrace.At(TerminalPeerTrace.Step.PIPE_REPLY);
                 await proof.BeginFixtureReply(()=>_replyWriter.WriteAsync(reply,ct)).ConfigureAwait(false);
+                peerTrace.At(TerminalPeerTrace.Step.PIPE_CHECK);
                 ct.ThrowIfCancellationRequested();
             }
         }
-        catch(Exception)
-        { throw new InvalidDataException("TERMINAL_FIXTURE_PRIVATE_PAIR_UNVERIFIED"); }
+        catch(Exception error)
+        { peerTrace.Fail(error);throw new InvalidDataException("TERMINAL_FIXTURE_PRIVATE_PAIR_UNVERIFIED"); }
         finally { proof.Abort();Dispose(); }
     }
 

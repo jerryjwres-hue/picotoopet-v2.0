@@ -16,6 +16,7 @@
     <Compile Remove="LocalEditorialEvaluationEntry.cs" />
     <Compile Include="../PicotooPet.WindowsTerminalSupervisorProof.PrivateSmoke/WindowsTerminalSupervisorProof.cs" Link="WindowsTerminalSupervisorProof.cs" />
     <Compile Include="../PicotooPet.WindowsTerminalSupervisorProof.PrivateSmoke/TerminalSupervisorNativePair.cs" Link="TerminalSupervisorNativePair.cs" />
+    <Compile Include="../PicotooPet.WindowsTerminalSupervisorProof.PrivateSmoke/TerminalPeerTrace.cs" Link="TerminalPeerTrace.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\PicotooPet.Desktop.Core\PicotooPet.Desktop.Core.csproj" />

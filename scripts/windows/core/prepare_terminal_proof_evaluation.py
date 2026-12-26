@@ -25,7 +25,7 @@ from email.parser import BytesParser
 from pathlib import Path
 from zipfile import ZipFile
 
-REF = "refs/heads/validation/windows-core-terminal-proof-eval-20261226-r5"
+REF = "refs/heads/validation/windows-core-terminal-proof-eval-20261226-r6"
 REPO = "jerryjwres-hue/picotoopet-v2.0"
 OLD_HEAD = "b275ef2d019f29ea397774b62525fbb43cfa5218"
 OLD_RUN = "51998149480"
@@ -40,8 +40,8 @@ TEST_LOCK_SHA = "f24e0ae9c3775d4188047ee615adb89f18494e6c9af27636e98faee0a66769d
 UV_SHA = "530a83fa2617804777689e3b88f7e5c80ef5f1e437461710f82d00cf4a868064"
 CHILD = "tests/integration/windows_core_terminal_proof_child.py"
 CHILD_HASHES = {
-    "9f890dc2778d0af6a4c02b36048a4512617fd117324c8b2e5ad262fb672751fb": 10603,
-    "e87ecbd42831feb03ba54174e12ecbd78c10920eadb6541d460910426e80fcb8": 10868,
+    "8aeaed0bef46fa3951cc7c45dd91132d5de0d4a4ec7fe12111333a648f95337c": 10884,
+    "970dd7ce0ba2c1f29090aa0aa2eaa27e1ff0923ac041fd80480c897b3cb4d0e3": 11161,
 }
 NEW_MEMBERS = {
     "picotoopet_core/config/windows_owner_creation.py",
@@ -81,6 +81,7 @@ TESTS = [
     "tests/production/test_private_terminal_hosted_child_source.py",
     "tests/production/test_private_terminal_pair_io.py",
     "tests/production/test_private_terminal_pair_win32_source.py",
+    "tests/production/test_private_terminal_peer_diagnostic.py",
     "tests/production/test_private_terminal_parent_proof.py",
     "tests/production/test_private_terminal_socket_bridge_source.py",
     "tests/unit/security/test_owner_principal_v1.py",
@@ -244,6 +245,14 @@ def verify_project_delta(old: Path, new: Path, repo: Path) -> list[dict]:
                         "afbfd6e68fd3b48b743e1ba4d5b9332a27c25e1b84d83da679eb84c5820206ed": 13333,
                     }.get(sha(actual)) == len(actual),
                     "EXACT_REMOTE_REJECT_PROJECT_MEMBER",
+                )
+            if name == "picotoopet_core/production/private_terminal_socket_bridge.py":
+                require(
+                    {
+                        "c5c961b7e3c987bbe7127d22cfbeb4704d6c6060337f5a46365fadce0ca2365b": 27283,
+                        "afbf9d91d15b115d2497b741b62e74fe4ba1ae55ac434ad06ab9dce2fff45354": 28023,
+                    }.get(sha(actual)) == len(actual),
+                    "EXACT_PEER_DIAGNOSTIC_PROJECT_MEMBER",
                 )
             result.append(
                 {

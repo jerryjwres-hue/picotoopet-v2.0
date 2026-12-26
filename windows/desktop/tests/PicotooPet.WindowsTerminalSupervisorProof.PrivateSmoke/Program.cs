@@ -276,6 +276,9 @@ static int Run()
     var metadataType=typeof(TerminalSupervisorProof).Assembly.GetType("PicotooPet.Desktop.Core.OwnerReview.TerminalPipeMetadataPolicy");
     if(metadataType is null)throw new InvalidOperationException("TERMINAL_PIPE_METADATA_RED: exact reject-remote endpoint contract absent");
     TerminalPipeMetadataFixture.Run(metadataType,traceType);
+    var peerTraceType=typeof(TerminalSupervisorProof).Assembly.GetType("PicotooPet.Desktop.Core.OwnerReview.TerminalPeerTrace");
+    if(peerTraceType is null)throw new InvalidOperationException("TERMINAL_PEER_TRACE_RED: bounded peer diagnostic absent");
+    TerminalPeerTraceFixture.Run(peerTraceType,launch,peer);
     Console.WriteLine($"TERMINAL_SUPERVISOR_PROOF=PASS; SYNTHETIC_CASES={cases}; REAL_TRANSPORT=ABSENT; NO_AUTHORITY");
     return 0;
 }
