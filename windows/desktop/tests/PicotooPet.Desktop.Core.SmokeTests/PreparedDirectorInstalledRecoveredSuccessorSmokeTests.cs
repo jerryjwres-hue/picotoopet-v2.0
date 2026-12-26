@@ -390,5 +390,11 @@ internal static class PreparedDirectorInstalledRecoveredSuccessorSmokeTests
             await task.ConfigureAwait(false);using var lease=(IDisposable)task.GetType().GetProperty("Result")!.GetValue(task)!;
         }
         SmokeAssert.True(useRaw.AsSpan().SequenceEqual(File.ReadAllBytes(useIntent)),"reserved predecessor receipt remains byte identical");Unchanged();
+        if(PreparedDirectorInstalledAbortContinuationSmokeTests.Active)
+        {
+            Write(pinPath,baseline); // restore exact original consumed pin, never repin it
+            await PreparedDirectorInstalledAbortContinuationSmokeTests.CheckAsync(root,journalRoot,journal,profilePath,pinPath,useIntent,
+                fresh,verify,registry,heldName).ConfigureAwait(false);
+        }
     }
 }

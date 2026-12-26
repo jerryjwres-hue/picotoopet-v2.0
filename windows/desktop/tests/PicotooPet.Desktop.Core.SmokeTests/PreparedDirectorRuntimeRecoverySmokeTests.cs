@@ -52,7 +52,8 @@ internal static class PreparedDirectorRuntimeRecoverySmokeTests
                 && (File.GetAttributes(root)&FileAttributes.ReparsePoint)==0)Directory.Delete(root,recursive:true);
         }
     }
-    private static string Pin(string label)=>ProductionSubmissionJournal.Hash("invented-recovery-"+label);
+    private static string Pin(string label)=>label=="manifest"&&PreparedDirectorInstalledAbortContinuationSmokeTests.Active
+        ?PreparedDirectorInstalledAbortContinuationSmokeTests.OriginalManifestDigest:ProductionSubmissionJournal.Hash("invented-recovery-"+label);
     private static string Hash(byte[] bytes)=>Convert.ToHexStringLower(SHA256.HashData(bytes));
     private static byte[] Raw(JsonNode node)=>CanonicalJson.Serialize(node);
     private static void Deny(Action action,string reason)
@@ -180,6 +181,8 @@ internal static class PreparedDirectorRuntimeRecoverySmokeTests
             var priorModule=@"C:\synthetic\exact-host-module.dll";
             if(forCleanStopSuccessor)
                 priorModule=PreparedDirectorCleanStopSuccessorSmokeTests.CreateSyntheticModule(desktop,root);
+            if(PreparedDirectorInstalledAbortContinuationSmokeTests.Active)
+                PreparedDirectorInstalledAbortContinuationSmokeTests.InitializeManifest(Path.GetDirectoryName(Path.GetDirectoryName(priorModule)!)!);
             void Current()=>SmokeAssert.True(journal.Pending(pruneSettled:false).Count==0,"callback outside journal lock");
             using(var gpu=journal.AcquireGpu())
             using(var intent=journal.BeginPreparedDirectorRuntime(gpu,RunId,Pin("manifest"),null))

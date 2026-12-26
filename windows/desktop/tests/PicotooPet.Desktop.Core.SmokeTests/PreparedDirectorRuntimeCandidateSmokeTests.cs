@@ -273,6 +273,14 @@ internal static class PreparedDirectorRuntimeCandidateSmokeTests
         var file=PathOf(roots,root,relative);Directory.CreateDirectory(Path.GetDirectoryName(file)!);File.WriteAllBytes(file,bytes);
         rows.Add(new JsonObject{["root"]=root,["relative_path"]=relative,["kind"]=kind,["bytes"]=(long)bytes.Length,["sha256"]=Hash(bytes)});
     }
+    internal static string CreateAbortContinuationManifest(string parent)
+    {
+        var fixture=Create(parent,"abort-actual-original");
+        File.Move(Path.Combine(fixture.Python,"DLLs","synthetic.pyd"),Path.Combine(fixture.Python,"DLLs","synthetic_stdlib.pyd"));
+        Row(fixture.Definition["files"]!.AsArray(),"python","DLLs/synthetic.pyd")["relative_path"]="DLLs/synthetic_stdlib.pyd";
+        Rewrite(fixture);return fixture.Manifest;
+    }
+
     private static Fixture Create(string parent,string name)
     {
         var home=Path.Combine(parent,name);var python=Path.Combine(home,"python");var comfy=Path.Combine(home,"original-comfy");

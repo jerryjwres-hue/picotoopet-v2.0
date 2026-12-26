@@ -58,6 +58,12 @@ internal static class Program
                 Console.WriteLine("PREPARED_DIRECTOR_REUSE_RECOVERY=PASS; SYNTHETIC_EXACT_PROOF_AND_TEMP_ARCHIVE_CAS; NO_REAL_MARKER");
                 return 0;
             }
+            if (args.Contains("--prepared-director-installed-abort-continuation", StringComparer.Ordinal))
+            {
+                PreparedDirectorInstalledAbortContinuationSmokeTests.Run();
+                Console.WriteLine("PREPARED_DIRECTOR_INSTALLED_ABORT_CONTINUATION=PASS; EXACT_TEMP_PREFIX_AND_ONE_USE; ACTUAL_HOSTED_PROCESS_IDENTITY; NO_RUNTIME_OR_AUTHORITY");
+                return 0;
+            }
             if (args.Contains("--prepared-director-installed-recovered-successor", StringComparer.Ordinal))
             {
                 PreparedDirectorInstalledRecoveredSuccessorSmokeTests.Run();
