@@ -45,7 +45,7 @@ internal sealed class TerminalSupervisorNativePair : IDisposable
              Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")=="github-hosted" &&
              Environment.GetEnvironmentVariable("RUNNER_OS")=="Windows" &&
              Environment.GetEnvironmentVariable("GITHUB_EVENT_NAME")=="workflow_dispatch" &&
-             Environment.GetEnvironmentVariable("GITHUB_REF")=="refs/heads/validation/windows-core-terminal-proof-eval-20261226-r4");
+             Environment.GetEnvironmentVariable("GITHUB_REF")=="refs/heads/validation/windows-core-terminal-proof-eval-20261226-r5");
     }
 
     // This launch-specific adapter receives exact retained handle, NOT a PID
@@ -192,7 +192,9 @@ internal sealed class TerminalSupervisorNativePair : IDisposable
 
     private static NamedPipeServerStream CreateServer(string name,PipeDirection direction,SecurityIdentifier owner,TerminalPrepermitTrace trace,Direction role)
     {
-        trace.Begin(role,Operation.SERVER_DIRECTION);Need((direction is PipeDirection.In or PipeDirection.Out)&&EffectiveUserMatches(owner),trace);
+        trace.Begin(role,Operation.SERVER_DIRECTION);
+        Need(((role==Direction.WRITE&&direction==PipeDirection.In)||
+            (role==Direction.READ&&direction==PipeDirection.Out))&&EffectiveUserMatches(owner),trace);
         // Exactly current owner SID, protected DACL, noninheritable handle.
         // The caller has already checked canonical actual primary token SID.
         trace.Begin(role,Operation.SECURITY_DESCRIPTOR);
@@ -260,7 +262,9 @@ internal sealed class TerminalSupervisorNativePair : IDisposable
         var parent=(uint)Environment.ProcessId;
         trace.Begin(role,Operation.CONNECTED_HANDLES);
         var s=server.SafePipeHandle;var c=client.SafePipeHandle;
-        Need(server.IsConnected&&client.IsConnected,trace);
+        Need(server.IsConnected&&client.IsConnected&&
+            ((role==Direction.WRITE&&server.CanRead&&!server.CanWrite&&!client.CanRead&&client.CanWrite)||
+            (role==Direction.READ&&!server.CanRead&&server.CanWrite&&client.CanRead&&!client.CanWrite)),trace);
         RequireNonInheritable(s,trace,role,Operation.SERVER_HANDLE_INFO);
         RequireNonInheritable(c,trace,role,Operation.CLIENT_HANDLE_INFO);
         trace.Begin(role,Operation.SERVER_PID_QUERY);
@@ -271,10 +275,44 @@ internal sealed class TerminalSupervisorNativePair : IDisposable
         var clientKnown=GetNamedPipeClientProcessId(s,out var clientPid);
         Need(trace.Native(clientKnown,clientKnown?0:Marshal.GetLastPInvokeError()));
         trace.Begin(role,Operation.CLIENT_PID_MATCH);Need(clientPid==parent,trace);
+        // The Windows HLK Named Pipe Reject Remote Clients test expects
+        // GetNamedPipeInfo to report PIPE_REJECT_REMOTE_CLIENTS (8). Require
+        // exact byte/client (8) flags and max/current one for both clients.
+        // The WRITE-role parent server is inbound (GENERIC_READ), so query
+        // its byte/server (9) flags and max/current one too. The READ-role
+        // parent server is outbound/write-only: Win32 documents that these
+        // queries require FILE_READ_ATTRIBUTES in addition to GENERIC_WRITE,
+        // which its original creation mask does not establish. Do not widen
+        // it. The exact role/direction, successful FIRST/max1/remote-reject
+        // creation, held parent PID/noninherit/ACL, and paired read client
+        // metadata remain mandatory. Explicitly record this sole omission.
         trace.Begin(role,Operation.PIPE_INFO);
-        var info=GetNamedPipeInfo(c,out var cf,out _,out _,out var cm);
-        Need(trace.Native(info,info?0:Marshal.GetLastPInvokeError()));
-        trace.Begin(role,Operation.PIPE_END_INSTANCE);Need(cf==0&&cm==1,trace);
+        var clientInfo=GetNamedPipeInfo(c,out var cf,out _,out _,out var cm);
+        var clientInfoError=clientInfo?0:Marshal.GetLastPInvokeError();
+        var clientState=GetNamedPipeHandleStateW(c,IntPtr.Zero,out var cc,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,0);
+        var clientStateError=clientState?0:Marshal.GetLastPInvokeError();
+        var queryServer=role==Direction.WRITE;
+        var serverInfo=false;var serverState=false;
+        uint sf=0,sm=0,sc=0;var serverInfoError=0;var serverStateError=0;
+        if(queryServer)
+        {
+            serverInfo=GetNamedPipeInfo(s,out sf,out _,out _,out sm);
+            serverInfoError=serverInfo?0:Marshal.GetLastPInvokeError();
+            serverState=GetNamedPipeHandleStateW(s,IntPtr.Zero,out sc,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,0);
+            serverStateError=serverState?0:Marshal.GetLastPInvokeError();
+        }
+        // Keep each actual unsigned result (or explicit unobserved value),
+        // even on failure. Native errors are separate from logical mismatch.
+        trace.ObservePipeMetadata(role,clientInfo?cf:null,clientInfo?cm:null,clientState?cc:null,
+            serverInfo?sf:null,serverInfo?sm:null,serverState?sc:null);
+        trace.Native(clientInfo,clientInfoError);
+        if(!clientState){trace.Begin(role,Operation.CLIENT_PIPE_CURRENT);trace.Native(false,clientStateError);}
+        if(queryServer&&!serverInfo){trace.Begin(role,Operation.SERVER_PIPE_INFO);trace.Native(false,serverInfoError);}
+        if(queryServer&&!serverState){trace.Begin(role,Operation.SERVER_PIPE_CURRENT);trace.Native(false,serverStateError);}
+        Need(clientInfo&&clientState&&(!queryServer||serverInfo&&serverState));
+        trace.Begin(role,Operation.PIPE_END_INSTANCE);
+        Need(queryServer?TerminalPipeMetadataPolicy.Matches(cf,cm,cc,sf,sm,sc):
+            TerminalPipeMetadataPolicy.MatchesOutboundServerOmitted(cf,cm,cc),trace);
     }
     private static bool EffectiveUserMatches(SecurityIdentifier owner)
     {
@@ -510,6 +548,11 @@ internal sealed class TerminalSupervisorNativePair : IDisposable
     private static extern bool GetNamedPipeInfo(SafePipeHandle pipe,out uint flags,out uint outBuffer,
         out uint inBuffer,out uint instances);
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true,ExactSpelling=true)]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetNamedPipeHandleStateW(SafePipeHandle pipe,IntPtr state,out uint currentInstances,
+        IntPtr maxCollection,IntPtr collectionTimeout,IntPtr userName,uint maxUserNameSize);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("kernel32.dll",SetLastError=true,ExactSpelling=true)]
     [return:MarshalAs(UnmanagedType.Bool)]
     private static extern bool DuplicateHandle(IntPtr sourceProcess,SafePipeHandle source,SafeProcessHandle targetProcess,
@@ -535,7 +578,7 @@ internal sealed class TerminalPrepermitTrace
         CREATE_PIPE, SERVER_HANDLE, VALID_HANDLE, SERVER_HANDLE_INFO, CLIENT_HANDLE_INFO,
         NONINHERITABLE, LOCAL_FREE, WRAP_SERVER, CREATE_CLIENT, START_WAIT, START_CONNECT,
         WAIT_CONNECTION, CONNECT, CONNECTED_HANDLES, SERVER_PID_QUERY, SERVER_PID_MATCH,
-        CLIENT_PID_QUERY, CLIENT_PID_MATCH, PIPE_INFO, PIPE_END_INSTANCE,
+        CLIENT_PID_QUERY, CLIENT_PID_MATCH, PIPE_INFO, CLIENT_PIPE_CURRENT, SERVER_PIPE_INFO, SERVER_PIPE_CURRENT, PIPE_END_INSTANCE,
         RETAINED_BEFORE_DUPLICATE, DUPLICATE_MASK, DUPLICATE_SOURCE_INFO, DUPLICATE_HANDLE,
         DUPLICATE_VALUE, CLOSE_PARENT_CLIENT, RETAINED_AFTER_DUPLICATE, DIFFERENT_HANDLES,
         PAIR_RESULT, PACKAGE_RECHECK, FINAL_WAIT, BUILD_PERMIT, CLEANUP_CLIENT, CLEANUP_SERVER,
@@ -550,7 +593,12 @@ internal sealed class TerminalPrepermitTrace
     }
     private readonly record struct Row(Direction Direction,Operation Operation,Outcome Outcome,uint Code);
     private readonly Row[] _rows=new Row[136];
-    private int _used;
+    // At most two checks per direction (after connect and repeated held pair).
+    // Values are unsigned data, not native status; null means unobserved.
+    private readonly record struct PipeMetadata(Direction Direction,uint? ClientFlags,uint? ClientMax,uint? ClientCurrent,
+        uint? ServerFlags,uint? ServerMax,uint? ServerCurrent);
+    private readonly PipeMetadata[] _pipeRows=new PipeMetadata[4];
+    private int _used,_pipeUsed;
     private bool _overflow,_pending,_localCleanupUnknown;
     internal bool LocalCleanupKnown=>!_localCleanupUnknown&&!_overflow;
     internal void MarkLocalCleanupUnknown()=>_localCleanupUnknown=true;
@@ -596,13 +644,33 @@ internal sealed class TerminalPrepermitTrace
         else if(task.IsFaulted&&task.Exception?.InnerException is Exception error)Managed(error);
         else { MarkLocalCleanupUnknown();Add(Outcome.TASK_PENDING); }
     }
+    internal void ObservePipeMetadata(Direction direction,uint? clientFlags,uint? clientMax,uint? clientCurrent,
+        uint? serverFlags,uint? serverMax,uint? serverCurrent)
+    {
+        if(direction is not (Direction.READ or Direction.WRITE)||_pipeUsed==_pipeRows.Length||
+            (direction==Direction.READ&&(serverFlags.HasValue||serverMax.HasValue||serverCurrent.HasValue)))
+        { _overflow=true;return; }
+        _pipeRows[_pipeUsed++]=new(direction,clientFlags,clientMax,clientCurrent,serverFlags,serverMax,serverCurrent);
+    }
+    private static string Dword(uint? value)=>value.HasValue?FormattableString.Invariant($"{value.Value:X8}"):"--------";
     internal string[] Lines()
     {
-        var lines=new string[_used+(_overflow?1:0)];
+        var lines=new string[_used+_pipeUsed+(_overflow?1:0)];
         for(var i=0;i<_used;i++)
         {
             var row=_rows[i];
             lines[i]=FormattableString.Invariant($"WINDOWS_CORE_TERMINAL_PROOF_PRE_G_TRACE={i:D3},{row.Direction},{row.Operation},{row.Outcome},{row.Code:X8}");
+        }
+        // Client flags/max/current fixed uints. WRITE-role server has three
+        // further uints; READ outbound server is explicitly not queried
+        // for documented access, never represented as measured or failed.
+        // No handles, PID, names, or bytes.
+        for(var i=0;i<_pipeUsed;i++)
+        {
+            var row=_pipeRows[i];
+            var server=row.Direction==Direction.READ?"NOT_QUERIED_DOCUMENTED_ACCESS":
+                FormattableString.Invariant($"{Dword(row.ServerFlags)},{Dword(row.ServerMax)},{Dword(row.ServerCurrent)}");
+            lines[_used+i]=FormattableString.Invariant($"WINDOWS_CORE_TERMINAL_PROOF_PIPE_META={i},{row.Direction},{Dword(row.ClientFlags)},{Dword(row.ClientMax)},{Dword(row.ClientCurrent)},{server}");
         }
         if(_overflow)lines[^1]="WINDOWS_CORE_TERMINAL_PROOF_PRE_G_TRACE_OVERFLOW";
         return lines;
@@ -634,4 +702,18 @@ internal static class TerminalPipeAclPolicy
         catch(Exception error) when(error is ArgumentException or IndexOutOfRangeException or OverflowException)
         { return false; }
     }
+}
+
+// Pure exact numeric contract; zero/other pipe flags, different max/current,
+// or an unknown queried native outcome never qualify. Only the documented
+// outbound WRITE-only server has no numeric query; its source role is bound
+// separately to exact creation/held identity, never arbitrary server data.
+internal static class TerminalPipeMetadataPolicy
+{
+    internal static bool Matches(uint clientFlags,uint clientMax,uint clientCurrent,
+        uint serverFlags,uint serverMax,uint serverCurrent)=>
+        MatchesOutboundServerOmitted(clientFlags,clientMax,clientCurrent)&&
+        serverFlags==9&&serverMax==1&&serverCurrent==1;
+    internal static bool MatchesOutboundServerOmitted(uint clientFlags,uint clientMax,uint clientCurrent)=>
+        clientFlags==8&&clientMax==1&&clientCurrent==1;
 }

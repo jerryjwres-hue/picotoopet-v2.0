@@ -19,7 +19,7 @@ namespace PicotooPet.Desktop.Core.SmokeTests;
 // All marker/archive and owner facts in this mode are generic TEMP fixtures.
 internal static partial class WindowsCoreDirectGuiSmokeTests
 {
-    private const string TerminalRef="refs/heads/validation/windows-core-terminal-proof-eval-20261226-r4";
+    private const string TerminalRef="refs/heads/validation/windows-core-terminal-proof-eval-20261226-r5";
     private const string TerminalChildRelative="tests/integration/windows_core_terminal_proof_child.py";
     private static void TerminalHosted()
     {
@@ -103,8 +103,8 @@ internal static partial class WindowsCoreDirectGuiSmokeTests
         var childSha=Text(p,"child_sha256");
         // Audited exact Git LF blob, or the sole deterministic Windows CRLF
         // checkout representation of those same reviewed source bytes.
-        Require(childSha is "a4cef1f3af95e851016a20cf49e7ce6320f2028a901b45f41578ecd1334000c9" or
-            "4fe5d4f89c8826c9ce5a37e9e0fefd92f98df160218838441457ddba3374fc3d","TERMINAL_PROOF_EXACT_CHILD_SOURCE");
+        Require(childSha is "9f890dc2778d0af6a4c02b36048a4512617fd117324c8b2e5ad262fb672751fb" or
+            "e87ecbd42831feb03ba54174e12ecbd78c10920eadb6541d460910426e80fcb8","TERMINAL_PROOF_EXACT_CHILD_SOURCE");
         var childScript=scope.Pin(script,null,1,65536);
         await childScript.RequireHashAsync(childSha,outerToken).ConfigureAwait(false);
         using var parent=Process.GetCurrentProcess();

@@ -273,6 +273,9 @@ static int Run()
     var aclType=typeof(TerminalSupervisorProof).Assembly.GetType("PicotooPet.Desktop.Core.OwnerReview.TerminalPipeAclPolicy");
     if(aclType is null)throw new InvalidOperationException("TERMINAL_PIPE_ACL_RED: exact TokenUser ACL verifier absent");
     TerminalPipeAclFixture.Run(aclType);
+    var metadataType=typeof(TerminalSupervisorProof).Assembly.GetType("PicotooPet.Desktop.Core.OwnerReview.TerminalPipeMetadataPolicy");
+    if(metadataType is null)throw new InvalidOperationException("TERMINAL_PIPE_METADATA_RED: exact reject-remote endpoint contract absent");
+    TerminalPipeMetadataFixture.Run(metadataType,traceType);
     Console.WriteLine($"TERMINAL_SUPERVISOR_PROOF=PASS; SYNTHETIC_CASES={cases}; REAL_TRANSPORT=ABSENT; NO_AUTHORITY");
     return 0;
 }

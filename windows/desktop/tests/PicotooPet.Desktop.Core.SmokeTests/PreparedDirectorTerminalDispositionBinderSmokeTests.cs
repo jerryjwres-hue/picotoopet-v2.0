@@ -48,7 +48,7 @@ internal static class PreparedDirectorTerminalDispositionBinderSmokeTests
         Func<TerminalSupervisorScope,Func<Action<string,string,string,string>,Task>,Task> heldSession)
     {
         SmokeAssert.True(PreparedDirectorOwnedRuntimeSmokeTests.IsHostedGuiFixture()&&
-            Environment.GetEnvironmentVariable("GITHUB_REF")=="refs/heads/validation/windows-core-terminal-proof-eval-20261226-r4"&&
+            Environment.GetEnvironmentVariable("GITHUB_REF")=="refs/heads/validation/windows-core-terminal-proof-eval-20261226-r5"&&
             actualGuiImage.Length is >0 and <=64*1024*1024&&heldSession is not null,
             "terminal proof hosted synthetic scope only");
         return RunCoreAsync(actualGuiImage,heldSession);

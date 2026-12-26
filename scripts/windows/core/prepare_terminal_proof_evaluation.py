@@ -25,7 +25,7 @@ from email.parser import BytesParser
 from pathlib import Path
 from zipfile import ZipFile
 
-REF = "refs/heads/validation/windows-core-terminal-proof-eval-20261226-r4"
+REF = "refs/heads/validation/windows-core-terminal-proof-eval-20261226-r5"
 REPO = "jerryjwres-hue/picotoopet-v2.0"
 OLD_HEAD = "b275ef2d019f29ea397774b62525fbb43cfa5218"
 OLD_RUN = "51998149480"
@@ -40,8 +40,8 @@ TEST_LOCK_SHA = "f24e0ae9c3775d4188047ee615adb89f18494e6c9af27636e98faee0a66769d
 UV_SHA = "530a83fa2617804777689e3b88f7e5c80ef5f1e437461710f82d00cf4a868064"
 CHILD = "tests/integration/windows_core_terminal_proof_child.py"
 CHILD_HASHES = {
-    "a4cef1f3af95e851016a20cf49e7ce6320f2028a901b45f41578ecd1334000c9": 10603,
-    "4fe5d4f89c8826c9ce5a37e9e0fefd92f98df160218838441457ddba3374fc3d": 10868,
+    "9f890dc2778d0af6a4c02b36048a4512617fd117324c8b2e5ad262fb672751fb": 10603,
+    "e87ecbd42831feb03ba54174e12ecbd78c10920eadb6541d460910426e80fcb8": 10868,
 }
 NEW_MEMBERS = {
     "picotoopet_core/config/windows_owner_creation.py",
@@ -237,6 +237,14 @@ def verify_project_delta(old: Path, new: Path, repo: Path) -> list[dict]:
                 and source.read_bytes() == actual,
                 "EXACT_REVIEWED_PROJECT_MEMBER",
             )
+            if name == "picotoopet_core/production/private_terminal_pair_win32.py":
+                require(
+                    {
+                        "dd8425c1507bb83cb88e9400e22cc23bbb4599fc31232ef012ccef7adbada74b": 12972,
+                        "afbfd6e68fd3b48b743e1ba4d5b9332a27c25e1b84d83da679eb84c5820206ed": 13333,
+                    }.get(sha(actual)) == len(actual),
+                    "EXACT_REMOTE_REJECT_PROJECT_MEMBER",
+                )
             result.append(
                 {
                     "path": name,

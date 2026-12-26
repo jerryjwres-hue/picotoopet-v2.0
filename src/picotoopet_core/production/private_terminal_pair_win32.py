@@ -148,20 +148,30 @@ class _NativePipeOps:
     def _validate(self, handle, mask):
         api = self._api
         flags = w.DWORD()
+        pipe_flags = w.DWORD()
+        maximum_instances = w.DWORD()
+        current_instances = w.DWORD()
         mode = w.DWORD()
         pid = w.DWORD()
         basic = _ObjectBasic()
         length = w.DWORD()
-        # Noninherit and not protect-from-close; client end byte-mode only.
+        # Noninherit and not protect-from-close; client end byte-mode with
+        # PIPE_REJECT_REMOTE_CLIENTS (8), exactly one max/current instance.
         # Server PID is queried from the actual handle, never its name.
         if (
             api.file_type(handle) != 3
             or not api.handle_info(handle, ct.byref(flags))
             or flags.value != 0
-            or not api.pipe_info(handle, ct.byref(flags), None, None, None)
-            or flags.value != 0
-            or not api.pipe_state(handle, ct.byref(mode), None, None, None, None, 0)
+            or not api.pipe_info(
+                handle, ct.byref(pipe_flags), None, None, ct.byref(maximum_instances)
+            )
+            or pipe_flags.value != 8
+            or maximum_instances.value != 1
+            or not api.pipe_state(
+                handle, ct.byref(mode), ct.byref(current_instances), None, None, None, 0
+            )
             or mode.value != 0
+            or current_instances.value != 1
             or not api.pipe_server(handle, ct.byref(pid))
             or pid.value != self._parent
             or api.query_object(handle, 0, ct.byref(basic), ct.sizeof(basic), ct.byref(length)) != 0

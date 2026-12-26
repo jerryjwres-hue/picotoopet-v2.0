@@ -113,3 +113,88 @@ def test_successful_fake_transfer_releases_native_anchor(monkeypatch):
     assert ops._transfer(123, b"test", 4, m.time.monotonic() + 3) == 4
     assert not m._ACTIVE_NATIVE and ops._active is None
     m._require_clean_native_state()
+
+# The transferred handle is checked using only fake ABI outputs. The real
+# child must require the remote-reject bit and exactly one max/current pipe
+# instance, not confuse those flags with noninherit/protect-from-close.
+@pytest.mark.parametrize(
+    "pipe_flags,maximum,current,handle_flags,mode,info_ok,state_ok,accepted",
+    [
+        (8, 1, 1, 0, 0, True, True, True),
+        (0, 1, 1, 0, 0, True, True, False),
+        (1, 1, 1, 0, 0, True, True, False),
+        (4, 1, 1, 0, 0, True, True, False),
+        (9, 1, 1, 0, 0, True, True, False),
+        (12, 1, 1, 0, 0, True, True, False),
+        (16, 1, 1, 0, 0, True, True, False),
+        (8, 0, 1, 0, 0, True, True, False),
+        (8, 2, 1, 0, 0, True, True, False),
+        (8, 255, 1, 0, 0, True, True, False),
+        (8, 1, 0, 0, 0, True, True, False),
+        (8, 1, 2, 0, 0, True, True, False),
+        (8, 1, 1, 1, 0, True, True, False),
+        (8, 1, 1, 2, 0, True, True, False),
+        (8, 1, 1, 0, 2, True, True, False),
+        (8, 1, 1, 0, 0, False, True, False),
+        (8, 1, 1, 0, 0, True, False, False),
+    ],
+)
+@pytest.mark.parametrize("desired", ["read", "write"])
+def test_exact_transferred_pipe_metadata(
+    monkeypatch, pipe_flags, maximum, current, handle_flags, mode, info_ok, state_ok, accepted,
+    desired,
+):
+    from types import SimpleNamespace
+
+    from picotoopet_core.production import private_terminal_pair_win32 as m
+
+    monkeypatch.setattr(m, "_ACTIVE_NATIVE", {})
+    monkeypatch.setattr(m, "_QUARANTINE", [])
+    mask = m._READ_MASK if desired == "read" else m._WRITE_MASK
+
+    def put(ptr, value):
+        if ptr is not None:
+            ptr._obj.value = value
+
+    def handle_info(_handle, flags):
+        put(flags, handle_flags)
+        return True
+
+    def pipe_info(_handle, flags, _out, _in, max_instances):
+        put(flags, pipe_flags)
+        put(max_instances, maximum)
+        return info_ok
+
+    def pipe_state(_handle, state, current_instances, _count, _timeout, _user, _user_length):
+        put(state, mode)
+        put(current_instances, current)
+        return state_ok
+
+    def pipe_server(_handle, pid):
+        put(pid, 123)
+        return True
+
+    def query_object(_handle, _kind, basic, size, actual):
+        basic._obj.GrantedAccess = mask
+        put(actual, size)
+        return 0
+
+    def query_file(_handle, io, file_mode, size, _kind):
+        io._obj.Information = size
+        put(file_mode, 0)
+        return 0
+
+    ops = object.__new__(m._NativePipeOps)
+    ops._api = SimpleNamespace(
+        file_type=lambda _: 3, handle_info=handle_info, pipe_info=pipe_info,
+        pipe_state=pipe_state, pipe_server=pipe_server, query_object=query_object,
+        query_file=query_file,
+    )
+    ops._parent = 123
+    ops._unknown = False
+    if accepted:
+        ops._validate(987, mask)
+        m._require_clean_native_state()
+    else:
+        with pytest.raises(PermissionError):
+            ops._validate(987, mask)
