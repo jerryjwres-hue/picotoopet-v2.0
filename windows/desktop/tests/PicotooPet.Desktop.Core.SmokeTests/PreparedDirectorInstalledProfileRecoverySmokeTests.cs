@@ -21,6 +21,7 @@ internal static class PreparedDirectorInstalledProfileRecoverySmokeTests
     private const long ParentTime=134000000001000000L,ChildTime=134000000001010000L;
     private const int Held=unchecked((int)0x80131501),Canceled=unchecked((int)0x8013153b);
     private const string MarkerName="prepared-director-runtime-in-progress.json";
+    private static readonly string[] UnexpectedObservations=["candidate-observation.json","python-module-observation.json","python-module-observation.tmp"];
     private static MethodInfo? _recover;
     internal static bool Active=>_recover is not null;
     private static string Hash(byte[] bytes)=>Convert.ToHexStringLower(SHA256.HashData(bytes));
@@ -207,6 +208,9 @@ internal static class PreparedDirectorInstalledProfileRecoverySmokeTests
         await Change("historical_pin_sha256",Pin("wrong-history")).ConfigureAwait(false);
         await Change("profile_manifest_sha256",Pin("unknown-field")).ConfigureAwait(false);
         await Change("snapshot_reuse_requested",true).ConfigureAwait(false);
+        await Change("scope","R9_OFFICIAL_ISOLATED_CONTROLLED_RUNTIME_CANDIDATE").ConfigureAwait(false);
+        await Change("manifest_sha256",originalManifestSha).ConfigureAwait(false);
+        await Change("unexpected_processes",new JsonArray(new JsonObject{["pid"]=Child})).ConfigureAwait(false);
         var bad=Copy(diagnostic);bad["guard_first_failure"]!["facts"]!["process_id"]=Child+1;
         var newOuter=Copy(outer);newOuter["diagnostic_sha256"]=Hash(Raw(bad));Files(newOuter,parent,bad,progress);
         await Reject(()=>Recover(),"rehashed diagnostic child contradicts marker").ConfigureAwait(false);
@@ -219,6 +223,16 @@ internal static class PreparedDirectorInstalledProfileRecoverySmokeTests
         await Reject(()=>Recover(),"rehashed progress cannot imply G").ConfigureAwait(false);
         bad=Copy(progress);bad["offsets_ms"]!["waiting_received"]=130;Files(outer,parent,diagnostic,bad);
         await Reject(()=>Recover(),"rehashed progress cannot imply WAIT").ConfigureAwait(false);
+        bad=Copy(progress);bad["offsets_ms"]!["child_exit_confirmed"]=null;Files(outer,parent,diagnostic,bad);
+        await Reject(()=>Recover(),"synthetic default child_exited cannot replace actual exit milestone").ConfigureAwait(false);
+        bad=Copy(progress);bad["offsets_ms"]!["listener_observed"]=130;Files(outer,parent,diagnostic,bad);
+        await Reject(()=>Recover(),"listener observation not before-permit recovery").ConfigureAwait(false);
+        bad=Copy(progress);bad["offsets_ms"]!["marker_retired"]=145;Files(outer,parent,diagnostic,bad);
+        await Reject(()=>Recover(),"marker retirement contradicts retained marker").ConfigureAwait(false);
+        bad=Copy(progress);bad["deadline_cancellation_requested"]=true;Files(outer,parent,diagnostic,bad);
+        await Reject(()=>Recover(),"deadline cancellation contradicts before-permit guard stop").ConfigureAwait(false);
+        bad=Copy(progress);bad["caller_cancellation_requested"]=true;Files(outer,parent,diagnostic,bad);
+        await Reject(()=>Recover(),"caller cancellation contradicts before-permit guard stop").ConfigureAwait(false);
         bad=Copy(progress);bad["guard_check"]!["post_g"]!["count"]=1;Files(outer,parent,diagnostic,bad);
         await Reject(()=>Recover(),"post-G counters denied").ConfigureAwait(false);
         var mismatch=Verification(outer,progress);mismatch["facts"]!["offsets_ms"]!["cleanup_finished"]=161;Files(outer,parent,diagnostic,progress,mismatch);
@@ -238,6 +252,15 @@ internal static class PreparedDirectorInstalledProfileRecoverySmokeTests
         live=17002;try{await Reject(()=>Recover(),"live final historical child denied").ConfigureAwait(false);}finally{live=0;}
         busy=Parent;try{await Reject(()=>Recover(),"current endpoint active").ConfigureAwait(false);}finally{busy=0;}
         busy=16001;try{await Reject(()=>Recover(),"historical endpoint active").ConfigureAwait(false);}finally{busy=0;}
+        foreach(var leaf in UnexpectedObservations)
+        {
+            var unexpected=Path.Combine(run,leaf);File.WriteAllText(unexpected,"invented unexpected observation");
+            try{await Reject(()=>Recover(),"actual observation file contradicts unpermitted runtime").ConfigureAwait(false);
+                SmokeAssert.Equal("invented unexpected observation",File.ReadAllText(unexpected),"unexpected observation retained");}
+            finally{File.Delete(unexpected);}
+        }
+        using(var busyGpu=new FileStream(Path.Combine(journalRoot,"gpu.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None))
+            await Reject(()=>Recover(),"actual held GPU journal lock blocks recovery").ConfigureAwait(false);
         var flux=Path.Combine(journalRoot,"flux-draft-in-progress.json");File.WriteAllText(flux,"invented unknown runtime");
         try{await Reject(()=>Recover(),"flux precedence").ConfigureAwait(false);SmokeAssert.Equal("invented unknown runtime",File.ReadAllText(flux),"flux not touched");}
         finally{File.Delete(flux);}

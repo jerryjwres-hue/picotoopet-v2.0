@@ -19,18 +19,35 @@ internal static class PreparedDirectorInstalledRuntimeTransitionProof
         "historical_snapshot_root","historical_pin_path","historical_pin_sha256","terminal_outer_receipt_sha256",
         "terminal_parent_receipt_sha256","terminal_diagnostic_sha256","terminal_progress_sha256","terminal_progress_verification_sha256"];
     internal sealed record Context(string FreshRoot,LocalEditorialDirectoryChain FutureParent,string JournalRoot,JsonElement Module,
-        (int Parent,int Child)[] Pairs,LocalEditorialDirectoryChain OldProofRoot,string[] OldProofLeaves,LocalEditorialDirectoryChain ProofRoot);
+        (int Parent,int Child)[] Pairs,LocalEditorialDirectoryChain OldProofRoot,string[] OldProofLeaves,LocalEditorialDirectoryChain ProofRoot,
+        long LastChildCreation,string[] RunIds);
 
-    internal static async Task<Context> ReadAsync(RuntimeFileScope scope,string pinPath,string pinSha,string profileSha,string originalSha,
+    internal static Task<Context> ReadAsync(RuntimeFileScope scope,string pinPath,string pinSha,string profileSha,string originalSha,
         string buildSha,string freshRoot,string journalRoot,CancellationToken ct)
+        =>ReadCoreAsync(scope,pinPath,pinSha,profileSha,originalSha,buildSha,freshRoot,journalRoot,false,ct);
+
+    // Existing-root validation is evidence-only and called solely by the strict
+    // recovery command. The ordinary start admission still requires absence.
+    internal static Task<Context> ReadForRecoveryAsync(RuntimeFileScope scope,string pinPath,string pinSha,string profileSha,string originalSha,
+        string buildSha,string ownedRoot,string journalRoot,CancellationToken ct)
+        =>ReadCoreAsync(scope,pinPath,pinSha,profileSha,originalSha,buildSha,ownedRoot,journalRoot,true,ct);
+
+    private static async Task<Context> ReadCoreAsync(RuntimeFileScope scope,string pinPath,string pinSha,string profileSha,string originalSha,
+        string buildSha,string freshRoot,string journalRoot,bool recoveryEvidenceOnly,CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();Require(profileSha!=originalSha&&PreparedDirectorRuntimeCandidatePins.IsHash(profileSha)
             &&PreparedDirectorRuntimeCandidatePins.IsHash(originalSha)&&PreparedDirectorRuntimeCandidatePins.IsHash(buildSha)
             &&PreparedDirectorRuntimeCandidatePins.IsHash(pinSha));
         pinPath=Local(pinPath);freshRoot=Local(freshRoot);journalRoot=Local(journalRoot);
-        Require(Path.GetFileName(pinPath)==PinName&&!PreparedDirectorRuntimeCandidatePins.PathExists(freshRoot));
+        Require(Path.GetFileName(pinPath)==PinName&&PreparedDirectorRuntimeCandidatePins.PathExists(freshRoot)==recoveryEvidenceOnly);
         var proof=scope.DirectoryFor(Path.GetDirectoryName(pinPath)!);var parent=scope.DirectoryFor(Path.GetDirectoryName(freshRoot)!);
         Require(proof.Last.FinalPath==Path.GetDirectoryName(pinPath)&&Path.Combine(parent.Last.FinalPath,Path.GetFileName(freshRoot))==freshRoot);
+        LocalEditorialDirectoryChain? ownedRoot=null;
+        if(recoveryEvidenceOnly)
+        {
+            ownedRoot=scope.DirectoryFor(freshRoot);
+            Require(ownedRoot.Last.FinalPath==freshRoot&&ownedRoot.HasAncestor(parent.Last));
+        }
         RequireMembership(proof,ct);
         var file=scope.Pin(pinPath,proof,1,Limit);Require(file.Identity.FinalPath==pinPath);
         var bytes=await file.ReadBytesAsync(Limit,ct).ConfigureAwait(false);Require(PreparedDirectorJson.Digest(bytes)==pinSha);
@@ -51,10 +68,13 @@ internal static class PreparedDirectorInstalledRuntimeTransitionProof
         {
             Require(!proof.HasAncestor(held.Last)&&!held.HasAncestor(proof.Last));
             Require(!parent.HasAncestor(held.Last)&&DistinctTree(freshRoot,held.Last.FinalPath));
+            if(ownedRoot is not null)Require(!ownedRoot.HasAncestor(held.Last)&&!held.HasAncestor(ownedRoot.Last));
         }
         Require(!parent.HasAncestor(proof.Last)&&DistinctTree(freshRoot,proof.Last.FinalPath));
+        if(ownedRoot is not null)Require(!ownedRoot.HasAncestor(proof.Last)&&!proof.HasAncestor(ownedRoot.Last));
         scope.Recheck(ct);RequireMembership(proof,ct);
-        return new Context(freshRoot,parent,history.JournalRoot,history.Module,history.Pairs,history.ProofRoot,history.ProofLeaves,proof);
+        return new Context(freshRoot,parent,history.JournalRoot,history.Module,history.Pairs,history.ProofRoot,history.ProofLeaves,proof,
+            history.LastChildCreation,history.RunIds);
     }
 
     internal static void RequireMembership(LocalEditorialDirectoryChain proof,CancellationToken ct)
