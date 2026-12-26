@@ -37,7 +37,7 @@ permissions:
 jobs:
   windows-ui-preview:
     # Only isolated P0 GUI-fix and localized-executor recovery PRs may build via pull_request.
-    if: github.ref != 'refs/heads/validation/windows-core-offline-eval-20261226' && github.ref != 'refs/heads/validation/windows-core-offline-eval-20261226-r2' && github.ref != 'refs/heads/validation/windows-core-direct-gui-eval-20261226' && github.ref != 'refs/heads/validation/windows-core-terminal-proof-eval-20261226' && (github.event_name != 'pull_request' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle' || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028') || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369'))
+    if: github.ref != 'refs/heads/validation/windows-core-offline-eval-20261226' && github.ref != 'refs/heads/validation/windows-core-offline-eval-20261226-r2' && github.ref != 'refs/heads/validation/windows-core-direct-gui-eval-20261226' && github.ref != 'refs/heads/validation/windows-core-terminal-proof-eval-20261226' && github.ref != 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r2' && (github.event_name != 'pull_request' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle' || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028') || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369'))
     name: Build and lifecycle-test Windows UI Preview
     runs-on: windows-2025
     timeout-minutes: 60
@@ -1160,7 +1160,7 @@ jobs:
           }
 
   terminal-core-proof-evaluation:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/windows-core-terminal-proof-eval-20261226'
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r2'
     permissions:
       contents: read
       actions: read
@@ -1182,33 +1182,33 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $parent = '7b5230b91f62de4e309154acb11b668d52bc4ee4'
+          $parent = 'e5e980bd958b68914721299b949b7b668bae1ebb'
           $head = (git rev-parse HEAD).Trim()
           $parents = @((git rev-list --parents -n 1 HEAD).Trim().Split(' '))
           if ($LASTEXITCODE -ne 0 -or $head -cnotmatch '^[0-9a-f]{40}$' -or
               $parents.Count -ne 2 -or $parents[0] -cne $head -or $parents[1] -cne $parent -or
               $env:GITHUB_SHA -cne $head -or $env:GITHUB_WORKFLOW_SHA -cne $head -or
-              $env:GITHUB_WORKFLOW_REF -cne 'jerryjwres-hue/picotoopet-v2.0/.github/workflows/windows-ui-preview-release.yml@refs/heads/validation/windows-core-terminal-proof-eval-20261226' -or
+              $env:GITHUB_WORKFLOW_REF -cne 'jerryjwres-hue/picotoopet-v2.0/.github/workflows/windows-ui-preview-release.yml@refs/heads/validation/windows-core-terminal-proof-eval-20261226-r2' -or
               $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
               $env:GITHUB_REPOSITORY -cne 'jerryjwres-hue/picotoopet-v2.0' -or
-              $env:GITHUB_REF -cne 'refs/heads/validation/windows-core-terminal-proof-eval-20261226' -or
+              $env:GITHUB_REF -cne 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r2' -or
               $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
               $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {
             throw 'TERMINAL_EVALUATION_SOURCE_OR_EVENT_MISMATCH'
           }
           $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
           if ($event.repository.full_name -cne $env:GITHUB_REPOSITORY -or
-              $event.ref -cnotin @('validation/windows-core-terminal-proof-eval-20261226','refs/heads/validation/windows-core-terminal-proof-eval-20261226') -or
+              $event.ref -cnotin @('validation/windows-core-terminal-proof-eval-20261226-r2','refs/heads/validation/windows-core-terminal-proof-eval-20261226-r2') -or
               $event.PSObject.Properties.Name -contains 'pull_request') { throw 'TERMINAL_MANUAL_PAYLOAD' }
           $pins = [ordered]@{
               'src' = 'f90afcd6fba0437a47b7dae349249c8f56884779'
               'src/picotoopet_core' = 'b298d8fbd0976a8d129632cf40214924d0dc89a6'
-              'tests' = 'e5d8a63e9695d16efe926c289d0462a372500501'
+              'tests' = 'bb3b6a85bc9ab57f5e35838396e7ed396840fa2d'
               'windows/desktop/src' = '2c2a6400180b96ffe7e80d7723ff2f8a7e6368f4'
-              'windows/desktop/tests' = 'a1af732a889d80885d35318f69a246dd787648bf'
-              'scripts/windows/core' = '8dce9f790c7d7d2d8b4db8b0f978ba686e56940d'
+              'windows/desktop/tests' = '7700c52ee097b75d7ca38196eb632b5c1eca7d49'
+              'scripts/windows/core' = '68a7e19557ffe1ecb862efe2e5e567e93564ad6e'
               'pyproject.toml' = '048ff971e9bb6214a8a02f67b5a4d5f4bb9dfc3d'
-              'tests/integration/windows_core_terminal_proof_child.py' = '9e95503da99ce491b4399effaebc8e65bd021c84'
+              'tests/integration/windows_core_terminal_proof_child.py' = '8b697f65ac738c9dc79dfa5b3fa72fe3d43c045a'
               'contracts' = 'b13814015a3367d4c5aa30b7917aeeac275a9dfe'
           }
           foreach ($pin in $pins.GetEnumerator()) {
@@ -1216,70 +1216,14 @@ jobs:
             if ($LASTEXITCODE -ne 0 -or $actual -cne $pin.Value) { throw "TERMINAL_SOURCE_PIN_MISMATCH: $($pin.Key)" }
           }
           $allowed = @(
-            'A:scripts/windows/core/prepare_terminal_proof_evaluation.py',
-            'A:src/picotoopet_core/config/windows_owner_creation.py',
-            'A:src/picotoopet_core/config/windows_owner_provisioning.py',
-            'A:src/picotoopet_core/config/windows_owner_registry.py',
-            'A:src/picotoopet_core/production/private_terminal_app.py',
-            'A:src/picotoopet_core/production/private_terminal_pair_io.py',
-            'A:src/picotoopet_core/production/private_terminal_pair_win32.py',
-            'A:src/picotoopet_core/production/private_terminal_parent_proof.py',
-            'A:src/picotoopet_core/production/private_terminal_socket_bridge.py',
-            'A:src/picotoopet_core/production/terminal_disposition_release.py',
-            'A:src/picotoopet_core/security/windows_console_diagnostic_lease.py',
-            'A:src/picotoopet_core/security/windows_console_session_capture.py',
-            'A:src/picotoopet_core/security/windows_held_path_capture.py',
-            'A:src/picotoopet_core/security/windows_local_console.py',
-            'A:src/picotoopet_core/security/windows_owner_dpapi.py',
-            'A:tests/integration/windows_core_terminal_proof_child.py',
-            'A:tests/production/test_private_terminal_app.py',
-            'A:tests/production/test_private_terminal_hosted_child_source.py',
-            'A:tests/production/test_private_terminal_pair_io.py',
-            'A:tests/production/test_private_terminal_pair_win32_source.py',
-            'A:tests/production/test_private_terminal_parent_proof.py',
-            'A:tests/production/test_private_terminal_socket_bridge_source.py',
-            'A:tests/production/test_terminal_disposition_release.py',
-            'A:tests/security/test_windows_console_diagnostic_lease.py',
-            'A:tests/security/test_windows_console_session_capture.py',
-            'A:tests/security/test_windows_held_path_capture.py',
-            'A:tests/security/test_windows_local_console_evidence.py',
-            'A:tests/security/test_windows_owner_ancestor_policy.py',
-            'A:tests/security/test_windows_owner_creation.py',
-            'A:tests/security/test_windows_owner_creation_parent.py',
-            'A:tests/security/test_windows_owner_creation_rename.py',
-            'A:tests/security/test_windows_owner_dpapi.py',
-            'A:tests/security/test_windows_owner_dpapi_protect.py',
-            'A:tests/security/test_windows_owner_provisioning.py',
-            'A:tests/security/test_windows_owner_registry.py',
-            'A:windows/desktop/src/PicotooPet.Desktop.Core/Production/PreparedDirectorTerminalDiagnosticDisposition.cs',
-            'A:windows/desktop/src/PicotooPet.Desktop.Core/Production/ProductionSubmissionJournal.TerminalDisposition.cs',
-            'A:windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorTerminalCurrentEvidence.cs',
-            'A:windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorTerminalDispositionBinder.cs',
-            'A:windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorTerminalCurrentEvidenceSmokeTests.cs',
-            'A:windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorTerminalDiagnosticDispositionSmokeTests.cs',
-            'A:windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorTerminalDispositionBinderSmokeTests.cs',
-            'A:windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/WindowsCoreTerminalProofSmokeTests.cs',
-            'A:windows/desktop/tests/PicotooPet.WindowsTerminalSupervisorProof.PrivateSmoke/PicotooPet.WindowsTerminalSupervisorProof.PrivateSmoke.csproj',
-            'A:windows/desktop/tests/PicotooPet.WindowsTerminalSupervisorProof.PrivateSmoke/Program.cs',
-            'A:windows/desktop/tests/PicotooPet.WindowsTerminalSupervisorProof.PrivateSmoke/TerminalSupervisorNativePair.cs',
-            'A:windows/desktop/tests/PicotooPet.WindowsTerminalSupervisorProof.PrivateSmoke/WindowsTerminalSupervisorProof.cs',
             'M:.github/workflows/windows-ui-preview-release.yml',
             'M:scripts/windows/core/Get-PinnedCorePython.ps1',
-            'M:src/picotoopet_core/db/database.py',
-            'M:src/picotoopet_core/security/owner_principal.py',
-            'M:windows/desktop/src/PicotooPet.Desktop.Core/Production/ProductionSubmissionJournal.InstalledSuccessor.cs',
-            'M:windows/desktop/src/PicotooPet.Desktop.Core/Production/ProductionSubmissionJournal.cs',
-            'M:windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorHistoricalProcessCensus.cs',
-            'M:windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorInstalledAbortContinuationProof.cs',
-            'M:windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorInstalledLaunchProfile.cs',
-            'M:windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorInstalledPartialPrefix.cs',
-            'M:windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCandidateCommand.cs',
-            'M:windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCandidatePins.cs',
-            'M:windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeNetworkOwnership.cs',
-            'M:windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj',
-            'M:windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorInstalledAbortContinuationSmokeTests.cs',
-            'M:windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/Program.cs',
-            'M:windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/WindowsCoreDirectGuiSmokeTests.cs'
+            'M:scripts/windows/core/prepare_terminal_proof_evaluation.py',
+            'M:tests/integration/windows_core_terminal_proof_child.py',
+            'M:tests/production/test_private_terminal_hosted_child_source.py',
+            'M:windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorTerminalDispositionBinderSmokeTests.cs',
+            'M:windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/WindowsCoreTerminalProofSmokeTests.cs',
+            'M:windows/desktop/tests/PicotooPet.WindowsTerminalSupervisorProof.PrivateSmoke/TerminalSupervisorNativePair.cs'
           )
           $changes = @(git diff --no-renames --name-status $parent HEAD)
           if ($LASTEXITCODE -ne 0 -or $changes.Count -ne $allowed.Count) { throw 'TERMINAL_CHANGED_PATH_COUNT' }

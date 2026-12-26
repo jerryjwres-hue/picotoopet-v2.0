@@ -18,7 +18,7 @@ namespace PicotooPet.Desktop.Core.SmokeTests;
 // All marker/archive and owner facts in this mode are generic TEMP fixtures.
 internal static partial class WindowsCoreDirectGuiSmokeTests
 {
-    private const string TerminalRef="refs/heads/validation/windows-core-terminal-proof-eval-20261226";
+    private const string TerminalRef="refs/heads/validation/windows-core-terminal-proof-eval-20261226-r2";
     private const string TerminalChildRelative="tests/integration/windows_core_terminal_proof_child.py";
     private static void TerminalHosted()
     {
@@ -102,8 +102,8 @@ internal static partial class WindowsCoreDirectGuiSmokeTests
         var childSha=Text(p,"child_sha256");
         // Audited exact Git LF blob, or the sole deterministic Windows CRLF
         // checkout representation of those same reviewed source bytes.
-        Require(childSha is "9957756b24390da3cd51dcbd8186efda87a8a715e429985f8eec5ef426f7403e" or
-            "031b776b9bce432ab00aaad7227e6f062ff5acfe62598cd7a3668d2ddb380108","TERMINAL_PROOF_EXACT_CHILD_SOURCE");
+        Require(childSha is "7a8d666de72bb028e3ef42c54b4c337f9b1620e68852f96b3cc3300b53f29aad" or
+            "a6f88212bea96aaa0c0a4aa2bd656900e46eecb62f3a9508cada8b488beb99b2","TERMINAL_PROOF_EXACT_CHILD_SOURCE");
         var childScript=scope.Pin(script,null,1,65536);
         await childScript.RequireHashAsync(childSha,outerToken).ConfigureAwait(false);
         using var parent=Process.GetCurrentProcess();
@@ -138,7 +138,7 @@ internal static partial class WindowsCoreDirectGuiSmokeTests
         RequireIdle();scope.Recheck(outerToken);
         using var child=Process.Start(start)??throw new InvalidDataException("TERMINAL_PROOF_START");
         var capture=new StderrCapture();
-        var stderr=Task.Run(()=>capture.DrainAsync(child.StandardError.BaseStream));
+        var stderr=Task.Run(()=>capture.DrainAsync(child.StandardError.BaseStream),CancellationToken.None);
         using var runBudget=CancellationTokenSource.CreateLinkedTokenSource(outerToken);
         runBudget.CancelAfter(TimeSpan.FromSeconds(120));var ct=runBudget.Token;
         TerminalSupervisorNativePair? pair=null;
@@ -392,11 +392,11 @@ internal static partial class WindowsCoreDirectGuiSmokeTests
             }
             if(loop is not null)
             {
-                try{await loop.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);}
+                try{await loop.WaitAsync(TimeSpan.FromSeconds(5),CancellationToken.None).ConfigureAwait(false);}
                 catch(Exception)
                 {teardownComplete=false;Console.WriteLine("WINDOWS_CORE_TERMINAL_PROOF_PAIR_CLOSURE_UNVERIFIED");}
             }
-            try{await stderr.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);}catch(Exception){teardownComplete=false;}
+            try{await stderr.WaitAsync(TimeSpan.FromSeconds(5),CancellationToken.None).ConfigureAwait(false);}catch(Exception){teardownComplete=false;}
             var captured=capture.Snapshot();
             captureComplete=captured.Completed&&!captured.Faulted&&!captured.Truncated;
             var seen=false;for(var i=0;i<=token.Length-8;i++)seen|=captured.Bytes.AsSpan().IndexOf(token.AsSpan(i,8))>=0;
