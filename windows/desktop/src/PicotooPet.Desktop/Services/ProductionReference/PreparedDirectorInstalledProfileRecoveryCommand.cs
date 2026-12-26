@@ -56,6 +56,10 @@ internal static class PreparedDirectorInstalledProfileRecoveryCommand
     private static readonly string[] ProgressGroups=["guard_check","security_require_current"];
     private static readonly string[] UnexpectedObservations=["candidate-observation.json","python-module-observation.json","python-module-observation.tmp"];
 
+    internal sealed record FailedEvidence(PreparedDirectorRuntimeCandidateRecovery Recovery,
+        PreparedDirectorInstalledRuntimeTransitionProof.Context Transition,string RunRoot,string Source,string WorkflowRun,string OriginalManifestSha,
+        string TransitionSha,string ProgressSha,string ProgressVerificationSha);
+
     internal static async Task<int> RunAsync(string receiptPath,string receiptSha,string parentSha,string progressSha,string progressVerificationSha,
         string markerSha,string profilePath,string profileSha,string transitionPath,string transitionSha,CancellationToken ct)
     {
@@ -89,6 +93,29 @@ internal static class PreparedDirectorInstalledProfileRecoveryCommand
     {
         ArgumentNullException.ThrowIfNull(journal);ArgumentNullException.ThrowIfNull(requireProcessesAbsent);
         ArgumentNullException.ThrowIfNull(requirePortsIdle);ArgumentNullException.ThrowIfNull(requireCurrent);ct.ThrowIfCancellationRequested();
+        using var scope=new RuntimeFileScope();
+        var failed=await ReadFailedEvidenceAsync(scope,receiptPath,receiptSha,parentSha,progressSha,progressVerificationSha,markerSha,
+            profilePath,profileSha,transitionPath,transitionSha,journalRoot,ct).ConfigureAwait(false);
+        var evidence=failed.Recovery;
+        // The journal owns the only possible marker mutation. Keep all evidence
+        // and current checks under its two callbacks and outside journal.lock.
+        journal.ReconcilePreparedDirectorCandidateRuntime(evidence,()=>
+        {
+            ct.ThrowIfCancellationRequested();scope.Recheck(ct);requireCurrent();
+            requireProcessesAbsent(evidence.ParentPid,evidence.ChildPid);requirePortsIdle(evidence.ParentPid,evidence.ChildPid);
+            foreach(var pair in failed.Transition.Pairs)
+            {requireProcessesAbsent(pair.Parent,pair.Child);requirePortsIdle(pair.Parent,pair.Child);}
+            RequireFailedEvidenceCurrent(scope,failed,ct);
+        });
+    }
+
+    // Same closed, non-mutating before-permit proof for recovery and a later
+    // separately pinned successor. A successor never calls the journal CAS.
+    internal static async Task<FailedEvidence> ReadFailedEvidenceAsync(RuntimeFileScope scope,string receiptPath,string receiptSha,
+        string parentSha,string progressSha,string progressVerificationSha,string markerSha,string profilePath,string profileSha,
+        string transitionPath,string transitionSha,string journalRoot,CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
         Require(PreparedDirectorRuntimeCandidatePins.IsHash(markerSha));
         receiptPath=Local(receiptPath);profilePath=Local(profilePath);transitionPath=Local(transitionPath);journalRoot=Local(journalRoot);
         Require(Path.GetFileName(receiptPath)=="outer-acceptance-private.json");
@@ -96,7 +123,7 @@ internal static class PreparedDirectorInstalledProfileRecoveryCommand
         var transitionRoot=Path.GetDirectoryName(transitionPath)!;
         Require(DistinctTree(witness,profilePath)&&DistinctTree(witness,transitionRoot)&&DistinctTree(profilePath,transitionRoot)
             &&DistinctTree(witness,journalRoot)&&DistinctTree(transitionRoot,journalRoot)&&DistinctTree(profilePath,journalRoot));
-        using var scope=new RuntimeFileScope();var witnessPin=scope.DirectoryFor(witness);var runPin=scope.DirectoryFor(runRoot);
+        var witnessPin=scope.DirectoryFor(witness);var runPin=scope.DirectoryFor(runRoot);
         Require(witnessPin.Last.FinalPath==witness&&runPin.Last.FinalPath==runRoot&&runPin.HasAncestor(witnessPin.Last));
         using var outerDocument=await ReadPinnedAsync(scope,receiptPath,witnessPin,receiptSha,Limit,ct).ConfigureAwait(false);
         var outer=outerDocument.RootElement;PreparedDirectorJson.Exact(outer,OuterFields);
@@ -176,19 +203,16 @@ internal static class PreparedDirectorInstalledProfileRecoveryCommand
         RequireNoObservations(runRoot);
         var evidence=new PreparedDirectorRuntimeCandidateRecovery(runId,profileSha,build,parentPid,parentCreation,childPid,childCreation,
             markerSha,receiptSha,parentSha,diagnosticSha);
-        // The journal owns the only possible marker mutation. Keep all evidence
-        // and current checks under its two callbacks and outside journal.lock.
-        journal.ReconcilePreparedDirectorCandidateRuntime(evidence,()=>
-        {
-            ct.ThrowIfCancellationRequested();scope.Recheck(ct);requireCurrent();
-            requireProcessesAbsent(parentPid,childPid);requirePortsIdle(parentPid,childPid);
-            foreach(var pair in proof.Pairs)
-            {requireProcessesAbsent(pair.Parent,pair.Child);requirePortsIdle(pair.Parent,pair.Child);}
-            scope.Recheck(ct);RequireNoObservations(runRoot);
-            PreparedDirectorRuntimeDiagnosticHistoryProof.RequireMembership(proof.OldProofRoot,proof.OldProofLeaves,ct);
-            PreparedDirectorInstalledRuntimeTransitionProof.RequireMembership(proof.ProofRoot,ct);
-            ct.ThrowIfCancellationRequested();
-        });
+        var failed=new FailedEvidence(evidence,proof,runRoot,Text(outer,"source"),Text(outer,"github_run_id"),originalSha,
+            transitionSha,progressSha,progressVerificationSha);
+        RequireFailedEvidenceCurrent(scope,failed,ct);return failed;
+    }
+
+    internal static void RequireFailedEvidenceCurrent(RuntimeFileScope scope,FailedEvidence failed,CancellationToken ct)
+    {
+        scope.Recheck(ct);RequireNoObservations(failed.RunRoot);
+        PreparedDirectorRuntimeDiagnosticHistoryProof.RequireMembership(failed.Transition.OldProofRoot,failed.Transition.OldProofLeaves,ct);
+        PreparedDirectorInstalledRuntimeTransitionProof.RequireMembership(failed.Transition.ProofRoot,ct);ct.ThrowIfCancellationRequested();
     }
 
     private static (int Pid,long Creation) RequireDiagnostic(JsonElement outer,JsonElement diagnostic,string runRoot)

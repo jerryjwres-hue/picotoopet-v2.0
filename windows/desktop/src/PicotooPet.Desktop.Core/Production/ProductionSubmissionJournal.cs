@@ -48,7 +48,7 @@ public sealed class ProductionWorkerException(string code) : Exception(code)
 }
 
 /// <summary>每用户跨进程排他文件；崩溃自动释放句柄，未对账提交仍由 journal 阻止重复。</summary>
-public sealed class ProductionSubmissionJournal
+public sealed partial class ProductionSubmissionJournal
 {
     private static readonly JsonSerializerOptions Strict = new()
     {
@@ -211,16 +211,7 @@ public sealed class ProductionSubmissionJournal
                 throw new ProductionWorkerException("MEDIA_PREPARED_DIRECTOR_CANDIDATE_RECOVERY_EXISTS");
             // An intent written before move is NOT a clean stop or a completed archive.
             // A crash or failed rename retains the original marker and any written intent.
-            var bytes=CanonicalJson.Serialize(new JsonObject{
-                ["schema"]="picotoopet.prepared-director-runtime-candidate-reconciliation/1",
-                ["state"]="CANDIDATE_HOLD_ARCHIVE_INTENT",["run_id"]=evidence.RunId,
-                ["manifest_sha256"]=evidence.ManifestSha256,["prior_build_sha256"]=evidence.PriorBuildSha256,
-                ["marker_sha256"]=evidence.MarkerSha256,["outer_receipt_sha256"]=evidence.OuterReceiptSha256,
-                ["parent_receipt_sha256"]=evidence.ParentReceiptSha256,["diagnostic_sha256"]=evidence.DiagnosticSha256,
-                ["parent_pid"]=evidence.ParentPid,["parent_creation_filetime"]=evidence.ParentCreationFiletime,
-                ["child_pid"]=evidence.ChildPid,["child_creation_filetime"]=evidence.ChildCreationFiletime,
-                ["prior_guard_failed"]=true,["prior_clean_stop_verified"]=false,["no_post"]=true,
-                ["runtime_readiness_verified"]=false,["enrollment_allowed"]=false,["render_or_post_allowed"]=false});
+            var bytes=CandidateArchiveIntentBytes(evidence);
             using(var file=new FileStream(receipt,FileMode.CreateNew,FileAccess.Write,FileShare.None,4096,FileOptions.WriteThrough))
             {file.Write(bytes);file.Flush(flushToDisk:true);}
             gpu.RequireOwnedBy(this);
@@ -242,8 +233,7 @@ public sealed class ProductionSubmissionJournal
             || Directory.EnumerateFiles(_root,"*.submission.json").Any(file=>ReadFile(file).Phase!="Settled")
             || !RuntimeMarkerExists() || (File.GetAttributes(RuntimeMarkerPath)&(FileAttributes.ReparsePoint|FileAttributes.Directory))!=0)
             throw new ProductionWorkerException("MEDIA_PREPARED_DIRECTOR_CANDIDATE_RECOVERY_INVALID");
-        var expected=JsonSerializer.SerializeToUtf8Bytes(new PreparedDirectorRuntimeMarker(RuntimeMarkerSchema,evidence.RunId,
-            evidence.ManifestSha256,null,"OwnedWaiting",evidence.ChildPid,evidence.ChildCreationFiletime));
+        var expected=CandidateArchiveMarkerBytes(evidence);
         using var fileStream=new FileStream(RuntimeMarkerPath,FileMode.Open,FileAccess.Read,FileShare.Read);
         if(fileStream.Length!=expected.Length||fileStream.Length>4096)
             throw new ProductionWorkerException("MEDIA_PREPARED_DIRECTOR_CANDIDATE_RECOVERY_INVALID");

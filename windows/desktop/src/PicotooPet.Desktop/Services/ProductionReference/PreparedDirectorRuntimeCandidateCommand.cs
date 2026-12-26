@@ -33,7 +33,7 @@ internal static class PreparedDirectorRuntimeCandidateCommand
         =>RunCoreAsync(manifest,expectedSha,snapshotRoot,root,historyPin,historyPinSha,ct,diagnosticHistory:true);
 
     internal static async Task<int> RunInstalledProfileAsync(string manifest,string expectedSha,string root,
-        string approvalPin,string approvalSha,CancellationToken ct)
+        string approvalPin,string approvalSha,CancellationToken ct,bool recoveredSuccessor=false)
     {
         using var overall=CancellationTokenSource.CreateLinkedTokenSource(ct);overall.CancelAfter(TimeSpan.FromMinutes(20));
         ct=overall.Token;string stage="process_image";
@@ -46,8 +46,12 @@ internal static class PreparedDirectorRuntimeCandidateCommand
             using var gpu=journal.AcquireGpu();
             using var profile=await PreparedDirectorInstalledLaunchProfile.OpenAsync(manifest,expectedSha,ct).ConfigureAwait(false);
             root=Local(root);
-            using var security=await PreparedDirectorReviewedHostSecurityLease.OpenInstalledTransitionAsync(approvalPin,approvalSha,
-                profile.ManifestSha256,profile.OriginalManifestSha256,executable.Sha256,root,journal,gpu,ct).ConfigureAwait(false);
+            using var security=recoveredSuccessor
+                ? await PreparedDirectorReviewedHostSecurityLease.OpenInstalledRecoveredSuccessorAsync(approvalPin,approvalSha,manifest,
+                    profile.ManifestSha256,profile.OriginalManifestSha256,executable.Sha256,root,journal,gpu,ct).ConfigureAwait(false)
+                : await PreparedDirectorReviewedHostSecurityLease.OpenInstalledTransitionAsync(approvalPin,approvalSha,
+                    profile.ManifestSha256,profile.OriginalManifestSha256,executable.Sha256,root,journal,gpu,ct).ConfigureAwait(false);
+            if(recoveredSuccessor)security.ReserveRecoveredSuccessor(ct);
             stage="private_snapshot";
             using var snapshot=await profile.PrepareMirrorAsync(root,ct).ConfigureAwait(false);
             var start=snapshot.CreateStartInfo();stage="owned_runtime";security.RequireFreshRunRoot(ct);

@@ -304,7 +304,8 @@ jobs:
             @('--prepared-director-bootstrap-milestones-only','PREPARED_DIRECTOR_BOOTSTRAP_MILESTONES=PASS; SYNTHETIC_CLOSED_BOUNDED_MARKERS; NO_RUNTIME'),
             @('--prepared-director-installed-launch-profile-only','PREPARED_DIRECTOR_INSTALLED_LAUNCH_PROFILE=PASS; SYNTHETIC_PINNED_LAYOUT; NO_RUNTIME_OR_AUTHORITY'),
             @('--prepared-director-installed-mapped-module-only','PREPARED_DIRECTOR_INSTALLED_MAPPED_MODULE=PASS; HOSTED_READ_ONLY_IMAGE_AND_EXACT_PIN; NO_RUNTIME'),
-            @('--prepared-director-installed-profile-recovery-only','PREPARED_DIRECTOR_INSTALLED_PROFILE_RECOVERY=PASS; SYNTHETIC_BEFORE_PERMIT_AND_TEMP_ARCHIVE_CAS; NO_RUNTIME_OR_AUTHORITY')
+            @('--prepared-director-installed-profile-recovery-only','PREPARED_DIRECTOR_INSTALLED_PROFILE_RECOVERY=PASS; SYNTHETIC_BEFORE_PERMIT_AND_TEMP_ARCHIVE_CAS; NO_RUNTIME_OR_AUTHORITY'),
+            @('--prepared-director-installed-recovered-successor','PREPARED_DIRECTOR_INSTALLED_RECOVERED_SUCCESSOR=PASS; SYNTHETIC_ARCHIVE_CHAIN_AND_ONE_USE; NO_RUNTIME_OR_AUTHORITY')
           )) {
             $lines = @(dotnet run --project windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --no-build -- $case[0] 2>&1 | ForEach-Object { $_.ToString() })
             $code = $LASTEXITCODE
