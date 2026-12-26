@@ -6,6 +6,7 @@ using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using Microsoft.Win32.SafeHandles;
 
@@ -44,7 +45,7 @@ internal sealed class TerminalSupervisorNativePair : IDisposable
              Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")=="github-hosted" &&
              Environment.GetEnvironmentVariable("RUNNER_OS")=="Windows" &&
              Environment.GetEnvironmentVariable("GITHUB_EVENT_NAME")=="workflow_dispatch" &&
-             Environment.GetEnvironmentVariable("GITHUB_REF")=="refs/heads/validation/windows-core-terminal-proof-eval-20261226-r3");
+             Environment.GetEnvironmentVariable("GITHUB_REF")=="refs/heads/validation/windows-core-terminal-proof-eval-20261226-r4");
     }
 
     // This launch-specific adapter receives exact retained handle, NOT a PID
@@ -62,7 +63,7 @@ internal sealed class TerminalSupervisorNativePair : IDisposable
             retainedChild is not null && !retainedChild.IsInvalid && !retainedChild.IsClosed,trace);
         trace.Begin(Direction.PARENT,Operation.PAIR_OWNER_SID);
         var owner=new SecurityIdentifier(ownerSid);
-        Need(owner.Value==ownerSid,trace);
+        Need(owner.Value==ownerSid&&EffectiveUserMatches(owner),trace);
         // Non-authorizing comparison only: .NET CurrentUserOnly checks
         // WindowsIdentity.Owner, while our protected DACL names TokenUser.
         trace.Begin(Direction.PARENT,Operation.TOKEN_OWNER_MATCH);
@@ -83,15 +84,17 @@ internal sealed class TerminalSupervisorNativePair : IDisposable
         {
             trace.Begin(Direction.PARENT,Operation.RETAINED_BEFORE_PAIR);requireRetained();trace.Passed();
             RequireProcessId(retainedChild,expectedChildPid,trace,Direction.PARENT);
-            (reader,childWriter)=await PairAsync(PipeDirection.In,ChildWriteMask,ownerSid,trace,Direction.WRITE,ct).ConfigureAwait(false);
-            (writer,childReader)=await PairAsync(PipeDirection.Out,ChildReadMask,ownerSid,trace,Direction.READ,ct).ConfigureAwait(false);
+            (reader,childWriter)=await PairAsync(PipeDirection.In,ChildWriteMask,owner,trace,Direction.WRITE,ct).ConfigureAwait(false);
+            (writer,childReader)=await PairAsync(PipeDirection.Out,ChildReadMask,owner,trace,Direction.READ,ct).ConfigureAwait(false);
             RequireLocalPair(reader,childWriter,trace,Direction.WRITE);RequireLocalPair(writer,childReader,trace,Direction.READ);
             trace.Begin(Direction.READ,Operation.RETAINED_BEFORE_DUPLICATE);ct.ThrowIfCancellationRequested();requireRetained();trace.Passed();
             RequireProcessId(retainedChild,expectedChildPid,trace,Direction.READ);
-            var remoteRead=DuplicateExact(childReader.SafePipeHandle,retainedChild,ChildReadMask,trace,Direction.READ);
+            var remoteRead=DuplicateExact(writer.SafePipeHandle,childReader.SafePipeHandle,owner,
+                retainedChild,ChildReadMask,trace,Direction.READ,ct);
             trace.Begin(Direction.WRITE,Operation.RETAINED_BEFORE_DUPLICATE);ct.ThrowIfCancellationRequested();requireRetained();trace.Passed();
             RequireProcessId(retainedChild,expectedChildPid,trace,Direction.WRITE);
-            var remoteWrite=DuplicateExact(childWriter.SafePipeHandle,retainedChild,ChildWriteMask,trace,Direction.WRITE);
+            var remoteWrite=DuplicateExact(reader.SafePipeHandle,childWriter.SafePipeHandle,owner,
+                retainedChild,ChildWriteMask,trace,Direction.WRITE,ct);
             // Parent copies of child ends must be closed before permit, so EOF
             // cannot be faked by a lingering parent-side client handle.
             if(CloseLocal(childReader,trace,Direction.READ,Operation.CLOSE_PARENT_CLIENT) is not null)
@@ -129,7 +132,7 @@ internal sealed class TerminalSupervisorNativePair : IDisposable
     }
 
     private static async Task<(NamedPipeServerStream Server,NamedPipeClientStream Client)> PairAsync(
-        PipeDirection serverDirection,uint clientMask,string ownerSid,TerminalPrepermitTrace trace,Direction direction,CancellationToken ct)
+        PipeDirection serverDirection,uint clientMask,SecurityIdentifier owner,TerminalPrepermitTrace trace,Direction direction,CancellationToken ct)
     {
         // Unpredictable local-only single instance; names never leave parent.
         trace.Begin(direction,Operation.RANDOM_NAME);
@@ -141,10 +144,10 @@ internal sealed class TerminalSupervisorNativePair : IDisposable
         Exception? cleanup=null;
         try
         {
-            server=CreateServer(name,serverDirection,ownerSid,trace,direction);
+            server=CreateServer(name,serverDirection,owner,trace,direction);
             trace.Begin(direction,Operation.CREATE_CLIENT);
             client=new NamedPipeClientStream(".",name,(PipeAccessRights)clientMask,
-                PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly,
+                PipeOptions.Asynchronous,
                 TokenImpersonationLevel.Anonymous,HandleInheritability.None);trace.Passed();
             // Both native operations on own ordinary asynchronous handles;
             // cancellation is delivered to the pending server wait.
@@ -159,6 +162,11 @@ internal sealed class TerminalSupervisorNativePair : IDisposable
                 observed=true;
             }
             RequireLocalPair(server,client,trace,direction);
+            // The runtime's CurrentUserOnly is a managed default-Owner check.
+            // It is replaced by exact measured TokenUser ownership and raw
+            // DACL proof from BOTH actual connected held handles.
+            RequirePipeAcl(server.SafePipeHandle,owner,trace,direction,Operation.SERVER_ACL_AFTER_CONNECT);
+            RequirePipeAcl(client.SafePipeHandle,owner,trace,direction,Operation.CLIENT_ACL_AFTER_CONNECT);
             result=(server,client);server=null;client=null;
         }
         catch(Exception error){trace.Managed(error);throw;}
@@ -182,12 +190,13 @@ internal sealed class TerminalSupervisorNativePair : IDisposable
         return result;
     }
 
-    private static NamedPipeServerStream CreateServer(string name,PipeDirection direction,string sid,TerminalPrepermitTrace trace,Direction role)
+    private static NamedPipeServerStream CreateServer(string name,PipeDirection direction,SecurityIdentifier owner,TerminalPrepermitTrace trace,Direction role)
     {
-        trace.Begin(role,Operation.SERVER_DIRECTION);Need(direction is PipeDirection.In or PipeDirection.Out,trace);
+        trace.Begin(role,Operation.SERVER_DIRECTION);Need((direction is PipeDirection.In or PipeDirection.Out)&&EffectiveUserMatches(owner),trace);
         // Exactly current owner SID, protected DACL, noninheritable handle.
         // The caller has already checked canonical actual primary token SID.
         trace.Begin(role,Operation.SECURITY_DESCRIPTOR);
+        var sid=owner.Value;
         var converted=ConvertStringSecurityDescriptorToSecurityDescriptorW(
             "O:"+sid+"D:P(A;;GA;;;"+sid+")",1,out var descriptor,IntPtr.Zero);
         Need(trace.Native(converted,converted?0:Marshal.GetLastPInvokeError()));
@@ -204,6 +213,7 @@ internal sealed class TerminalSupervisorNativePair : IDisposable
             Need(trace.Native(created,created?0:Marshal.GetLastPInvokeError()));
             trace.Begin(role,Operation.SERVER_HANDLE);Need(!handle.IsClosed,trace);
             RequireNonInheritable(handle,trace,role,Operation.SERVER_HANDLE_INFO);
+            RequirePipeAcl(handle,owner,trace,role,Operation.SERVER_ACL_PRECONNECT);
         }
         catch(Exception error){trace.Managed(error);_=CloseLocal(handle,trace,role,Operation.CLEANUP_SERVER);throw;}
         finally
@@ -266,12 +276,106 @@ internal sealed class TerminalSupervisorNativePair : IDisposable
         Need(trace.Native(info,info?0:Marshal.GetLastPInvokeError()));
         trace.Begin(role,Operation.PIPE_END_INSTANCE);Need(cf==0&&cm==1,trace);
     }
-    private static ulong DuplicateExact(SafePipeHandle source,SafeProcessHandle target,uint desired,
-        TerminalPrepermitTrace trace,Direction role)
+    private static bool EffectiveUserMatches(SecurityIdentifier owner)
+    {
+        using var impersonating=WindowsIdentity.GetCurrent(ifImpersonating:true);
+        if(impersonating is not null)return false;
+        using var effective=WindowsIdentity.GetCurrent();
+        return effective.User==owner;
+    }
+    private static void RequirePipeAcl(SafePipeHandle handle,SecurityIdentifier owner,TerminalPrepermitTrace trace,
+        Direction role,Operation operation)
+    {
+        trace.Begin(role,operation);
+        IntPtr descriptor=IntPtr.Zero;var ownsDescriptor=false;var freeFailed=false;
+        try
+        {
+            // Do not substitute TokenOwner/default group. The independently
+            // retained parent/child TokenUser was measured by the caller.
+            // No impersonated context, and no effective-vs-primary drift.
+            if(!EffectiveUserMatches(owner)||handle.IsInvalid||handle.IsClosed)
+            { trace.Logical(false);Need(false); }
+            // SE_KERNEL_OBJECT=6, OWNER_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION=5.
+            // GetSecurityInfo returns Win32 DWORD directly, not GetLastError.
+            var status=GetSecurityInfo(handle,6,5,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,ref descriptor);
+            if(status!=0)
+            {
+                if(descriptor!=IntPtr.Zero)trace.MarkLocalCleanupUnknown();
+                trace.Native(false,unchecked((int)status));Need(false);
+            }
+            ownsDescriptor=descriptor!=IntPtr.Zero;
+            if(!ownsDescriptor)
+            { trace.MarkLocalCleanupUnknown();trace.Logical(false);Need(false); }
+            if(!IsValidSecurityDescriptor(descriptor))
+            { trace.Logical(false);Need(false); }
+            // Do not copy an absolute descriptor as a contiguous byte blob,
+            // even though GetSecurityInfo's documented output is self-relative.
+            var controlled=GetSecurityDescriptorControl(descriptor,out var control,out var revision);
+            if(!controlled)
+            { trace.Native(false,Marshal.GetLastPInvokeError());Need(false); }
+            if(revision!=1||(control&0x8000)==0)
+            { trace.Logical(false);Need(false); }
+            var bytes=GetSecurityDescriptorLength(descriptor);
+            if(bytes is <20 or >4096)
+            { trace.Logical(false);Need(false); }
+            var raw=new byte[checked((int)bytes)];
+            try
+            {
+                Marshal.Copy(descriptor,raw,0,raw.Length);
+                if(!TerminalPipeAclPolicy.Matches(raw,owner))
+                { trace.Logical(false);Need(false); }
+            }
+            finally{CryptographicOperations.ZeroMemory(raw);}
+        }
+        catch(Exception error)
+        {
+            if(!ownsDescriptor&&descriptor!=IntPtr.Zero)trace.MarkLocalCleanupUnknown();
+            trace.Managed(error);throw;
+        }
+        finally
+        {
+            if(ownsDescriptor)
+            {
+                // Free exactly the successful GetSecurityInfo output. Failure
+                // invalidates known cleanup, and cannot replace primary error.
+                try
+                {
+                    var freed=LocalFree(descriptor)==IntPtr.Zero;
+                    if(!freed)
+                    {
+                        var error=Marshal.GetLastPInvokeError();
+                        trace.MarkLocalCleanupUnknown();
+                        trace.Begin(role,Operation.ACL_DESCRIPTOR_FREE);trace.Native(false,error);freeFailed=true;
+                    }
+                }
+                catch(Exception error)
+                {
+                    trace.MarkLocalCleanupUnknown();
+                    trace.Begin(role,Operation.ACL_DESCRIPTOR_FREE);trace.Managed(error);freeFailed=true;
+                }
+            }
+        }
+        Need(!freeFailed);trace.Passed();
+    }
+    // Retained servers only: original client handles are already closed and
+    // transferred to the exact child. Recheck immediately before G; no lookup
+    // or reopening of the remote handle, no name or descriptor in output.
+    internal void RequireHeldServerAcl(string ownerSid,TerminalPrepermitTrace trace,CancellationToken ct)
+    {
+        var owner=new SecurityIdentifier(ownerSid);
+        ct.ThrowIfCancellationRequested();
+        RequirePipeAcl(_requestReader.SafePipeHandle,owner,trace,Direction.WRITE,Operation.SERVER_ACL_BEFORE_G);
+        RequirePipeAcl(_replyWriter.SafePipeHandle,owner,trace,Direction.READ,Operation.SERVER_ACL_BEFORE_G);
+        ct.ThrowIfCancellationRequested();
+    }
+    private static ulong DuplicateExact(SafePipeHandle server,SafePipeHandle source,SecurityIdentifier owner,
+        SafeProcessHandle target,uint desired,TerminalPrepermitTrace trace,Direction role,CancellationToken ct)
     {
         trace.Begin(role,Operation.DUPLICATE_MASK);Need(desired is ChildReadMask or ChildWriteMask,trace);
         RequireNonInheritable(source,trace,role,Operation.DUPLICATE_SOURCE_INFO);
-        trace.Begin(role,Operation.DUPLICATE_HANDLE);
+        RequirePipeAcl(server,owner,trace,role,Operation.SERVER_ACL_BEFORE_DUPLICATE);
+        RequirePipeAcl(source,owner,trace,role,Operation.CLIENT_ACL_BEFORE_DUPLICATE);
+        trace.Begin(role,Operation.DUPLICATE_HANDLE);ct.ThrowIfCancellationRequested();
         var duplicated=DuplicateHandle(GetCurrentProcess(),source,target,out var remote,desired,false,0);
         Need(trace.Native(duplicated,duplicated?0:Marshal.GetLastPInvokeError()));
         var value=(ulong)(nuint)remote;
@@ -356,6 +460,21 @@ internal sealed class TerminalSupervisorNativePair : IDisposable
         internal int Length;internal IntPtr SecurityDescriptor;internal int Inherit;
     }
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("advapi32.dll",ExactSpelling=true)]
+    private static extern uint GetSecurityInfo(SafePipeHandle handle,uint objectType,uint securityInfo,
+        IntPtr owner,IntPtr group,IntPtr dacl,IntPtr sacl,ref IntPtr descriptor);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("advapi32.dll",ExactSpelling=true)]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsValidSecurityDescriptor(IntPtr descriptor);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("advapi32.dll",ExactSpelling=true,SetLastError=true)]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetSecurityDescriptorControl(IntPtr descriptor,out ushort control,out uint revision);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("advapi32.dll",ExactSpelling=true)]
+    private static extern uint GetSecurityDescriptorLength(IntPtr descriptor);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true,ExactSpelling=true)]
     [return:MarshalAs(UnmanagedType.Bool)]
     private static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -419,7 +538,9 @@ internal sealed class TerminalPrepermitTrace
         CLIENT_PID_QUERY, CLIENT_PID_MATCH, PIPE_INFO, PIPE_END_INSTANCE,
         RETAINED_BEFORE_DUPLICATE, DUPLICATE_MASK, DUPLICATE_SOURCE_INFO, DUPLICATE_HANDLE,
         DUPLICATE_VALUE, CLOSE_PARENT_CLIENT, RETAINED_AFTER_DUPLICATE, DIFFERENT_HANDLES,
-        PAIR_RESULT, PACKAGE_RECHECK, FINAL_WAIT, BUILD_PERMIT, CLEANUP_CLIENT, CLEANUP_SERVER
+        PAIR_RESULT, PACKAGE_RECHECK, FINAL_WAIT, BUILD_PERMIT, CLEANUP_CLIENT, CLEANUP_SERVER,
+        SERVER_ACL_PRECONNECT, SERVER_ACL_AFTER_CONNECT, CLIENT_ACL_AFTER_CONNECT,
+        SERVER_ACL_BEFORE_DUPLICATE, CLIENT_ACL_BEFORE_DUPLICATE, SERVER_ACL_BEFORE_G, ACL_DESCRIPTOR_FREE
     }
     private enum Outcome
     {
@@ -428,7 +549,7 @@ internal sealed class TerminalPrepermitTrace
         MANAGED_OTHER, TASK_CANCELLED, TASK_PENDING, OWNER_MATCH, OWNER_MISMATCH
     }
     private readonly record struct Row(Direction Direction,Operation Operation,Outcome Outcome,uint Code);
-    private readonly Row[] _rows=new Row[128];
+    private readonly Row[] _rows=new Row[136];
     private int _used;
     private bool _overflow,_pending,_localCleanupUnknown;
     internal bool LocalCleanupKnown=>!_localCleanupUnknown&&!_overflow;
@@ -485,5 +606,32 @@ internal sealed class TerminalPrepermitTrace
         }
         if(_overflow)lines[^1]="WINDOWS_CORE_TERMINAL_PROOF_PRE_G_TRACE_OVERFLOW";
         return lines;
+    }
+}
+
+
+// The kernel maps the explicit SDDL GA to FILE_ALL_ACCESS for this pipe.
+// Only this exact plain ACE is admitted; do not normalize/merge access rules.
+[SupportedOSPlatform("windows")]
+internal static class TerminalPipeAclPolicy
+{
+    internal static bool Matches(byte[] raw,SecurityIdentifier owner)
+    {
+        if(raw.Length is <20 or >4096)return false;
+        try
+        {
+            var descriptor=new RawSecurityDescriptor(raw,0);
+            const ControlFlags required=ControlFlags.SelfRelative|ControlFlags.DiscretionaryAclPresent|ControlFlags.DiscretionaryAclProtected;
+            var flags=descriptor.ControlFlags;
+            var acl=descriptor.DiscretionaryAcl;
+            return descriptor.BinaryLength==raw.Length&&(flags&required)==required&&
+                (flags&ControlFlags.DiscretionaryAclDefaulted)==0&&descriptor.Owner==owner&&
+                acl is not null&&acl.Revision==GenericAcl.AclRevision&&acl.Count==1&&
+                acl[0] is CommonAce ace&&ace.AceType==AceType.AccessAllowed&&ace.AceQualifier==AceQualifier.AccessAllowed&&
+                ace.AceFlags==AceFlags.None&&!ace.IsCallback&&ace.OpaqueLength==0&&
+                ace.AccessMask==0x001F01FF&&ace.SecurityIdentifier==owner;
+        }
+        catch(Exception error) when(error is ArgumentException or IndexOutOfRangeException or OverflowException)
+        { return false; }
     }
 }

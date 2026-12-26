@@ -53,7 +53,7 @@ internal static class TerminalPrepermitTraceFixture
         Check(ReferenceEquals(final,firstError)&&bad.Calls==1&&good.Calls==1&&!(bool)localKnown.GetValue(second)!);
 
         for(var i=0;i<200;i++){Begin("PARENT","TOKEN");Call("Passed");}
-        observed=Lines();Check(observed.Length==129&&observed[^1]=="WINDOWS_CORE_TERMINAL_PROOF_PRE_G_TRACE_OVERFLOW");
+        observed=Lines();Check(observed.Length==137&&observed[^1]=="WINDOWS_CORE_TERMINAL_PROOF_PRE_G_TRACE_OVERFLOW");
         Check(observed[2].EndsWith("READ,DUPLICATE_HANDLE,WIN32,00000005",StringComparison.Ordinal));
         Console.WriteLine("TERMINAL_PREPERMIT_TRACE=PASS; CPU_ONLY; CLOSED_NUMERIC_DIAGNOSTICS");
     }

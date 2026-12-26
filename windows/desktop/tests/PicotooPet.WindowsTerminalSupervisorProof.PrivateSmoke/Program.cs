@@ -270,6 +270,9 @@ static int Run()
     var traceType=typeof(TerminalSupervisorProof).Assembly.GetType("PicotooPet.Desktop.Core.OwnerReview.TerminalPrepermitTrace");
     if(traceType is null)throw new InvalidOperationException("TERMINAL_PREPERMIT_TRACE_RED: closed trace absent");
     TerminalPrepermitTraceFixture.Run(traceType);
+    var aclType=typeof(TerminalSupervisorProof).Assembly.GetType("PicotooPet.Desktop.Core.OwnerReview.TerminalPipeAclPolicy");
+    if(aclType is null)throw new InvalidOperationException("TERMINAL_PIPE_ACL_RED: exact TokenUser ACL verifier absent");
+    TerminalPipeAclFixture.Run(aclType);
     Console.WriteLine($"TERMINAL_SUPERVISOR_PROOF=PASS; SYNTHETIC_CASES={cases}; REAL_TRANSPORT=ABSENT; NO_AUTHORITY");
     return 0;
 }

@@ -12,7 +12,7 @@ def test_hosted_child_source_not_shipping_launcher():
     source = SOURCE.read_text(encoding="utf-8")
     tree = ast.parse(source)
     compile(tree, str(SOURCE), "exec")
-    assert "refs/heads/validation/windows-core-terminal-proof-eval-20261226-r3" in source
+    assert "refs/heads/validation/windows-core-terminal-proof-eval-20261226-r4" in source
     for marker in (
         "WINDOWS_CORE_TERMINAL_PROOF_WAIT",
         "WINDOWS_CORE_TERMINAL_PROOF_READY",

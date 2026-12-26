@@ -19,7 +19,7 @@ namespace PicotooPet.Desktop.Core.SmokeTests;
 // All marker/archive and owner facts in this mode are generic TEMP fixtures.
 internal static partial class WindowsCoreDirectGuiSmokeTests
 {
-    private const string TerminalRef="refs/heads/validation/windows-core-terminal-proof-eval-20261226-r3";
+    private const string TerminalRef="refs/heads/validation/windows-core-terminal-proof-eval-20261226-r4";
     private const string TerminalChildRelative="tests/integration/windows_core_terminal_proof_child.py";
     private static void TerminalHosted()
     {
@@ -103,8 +103,8 @@ internal static partial class WindowsCoreDirectGuiSmokeTests
         var childSha=Text(p,"child_sha256");
         // Audited exact Git LF blob, or the sole deterministic Windows CRLF
         // checkout representation of those same reviewed source bytes.
-        Require(childSha is "f97bfcdaebc276de801f8b8784a99969619473607bbb95fc4a5b07f3f86a383c" or
-            "7056fd7da8e3d049d57acb66d36fd18de2e5bdf6e8d080a88e72ce379bf263e7","TERMINAL_PROOF_EXACT_CHILD_SOURCE");
+        Require(childSha is "a4cef1f3af95e851016a20cf49e7ce6320f2028a901b45f41578ecd1334000c9" or
+            "4fe5d4f89c8826c9ce5a37e9e0fefd92f98df160218838441457ddba3374fc3d","TERMINAL_PROOF_EXACT_CHILD_SOURCE");
         var childScript=scope.Pin(script,null,1,65536);
         await childScript.RequireHashAsync(childSha,outerToken).ConfigureAwait(false);
         using var parent=Process.GetCurrentProcess();
@@ -206,6 +206,7 @@ internal static partial class WindowsCoreDirectGuiSmokeTests
             await package.RequireCurrentAsync(ct).ConfigureAwait(false);prepermitTrace.Passed();
             prepermitTrace.Begin(Direction.PARENT,Operation.FINAL_WAIT);
             RequireWaiting();prepermitTrace.Passed();
+            pair.RequireHeldServerAcl(owner,prepermitTrace,ct);
             Console.WriteLine("WINDOWS_CORE_TERMINAL_PROOF_PREPERMIT=PASS; ACTUAL_GUI_JOB; EXACT_DUPLICATED_PAIR; NO_LISTENER");
             prepermitTrace.Begin(Direction.PARENT,Operation.BUILD_PERMIT);
             var plan=new TerminalSupervisorPlan(instanceId,expected,clientPin,terminalScope,principal);

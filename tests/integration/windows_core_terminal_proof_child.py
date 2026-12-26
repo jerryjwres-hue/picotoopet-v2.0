@@ -34,7 +34,7 @@ def main() -> None:
         and os.environ.get("RUNNER_OS") == "Windows"
         and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
         and os.environ.get("GITHUB_REF")
-        == "refs/heads/validation/windows-core-terminal-proof-eval-20261226-r3"
+        == "refs/heads/validation/windows-core-terminal-proof-eval-20261226-r4"
         and len(sys.argv) == 3,
         "TERMINAL_PROOF_HOSTED_ONLY",
     )
