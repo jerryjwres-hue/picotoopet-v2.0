@@ -37,7 +37,7 @@ permissions:
 jobs:
   windows-ui-preview:
     # Only isolated P0 GUI-fix and localized-executor recovery PRs may build via pull_request.
-    if: github.ref != 'refs/heads/validation/windows-core-offline-eval-20261226' && github.ref != 'refs/heads/validation/windows-core-offline-eval-20261226-r2' && (github.event_name != 'pull_request' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle' || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028') || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369'))
+    if: github.ref != 'refs/heads/validation/windows-core-offline-eval-20261226' && github.ref != 'refs/heads/validation/windows-core-offline-eval-20261226-r2' && github.ref != 'refs/heads/validation/windows-core-direct-gui-eval-20261226' && (github.event_name != 'pull_request' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle' || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028') || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369'))
     name: Build and lifecycle-test Windows UI Preview
     runs-on: windows-2025
     timeout-minutes: 60
@@ -980,3 +980,181 @@ jobs:
           path: ${{ steps.freeze.outputs.package_root }}
           if-no-files-found: error
           retention-days: 7
+
+  direct-gui-core-evaluation:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/windows-core-direct-gui-eval-20261226'
+    permissions:
+      contents: read
+      actions: read
+    name: Windows Core direct GUI CPU acceptance only
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Exact reviewed CPU direct GUI source and old scope isolation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $parent = 'b275ef2d019f29ea397774b62525fbb43cfa5218'
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cnotmatch '^[a-f0-9]{40}$' -or
+              $env:GITHUB_SHA -cne $head -or $env:GITHUB_WORKFLOW_SHA -cne $head -or
+              $env:GITHUB_WORKFLOW_REF -cne 'jerryjwres-hue/picotoopet-v2.0/.github/workflows/windows-ui-preview-release.yml@refs/heads/validation/windows-core-direct-gui-eval-20261226' -or
+              $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
+              $env:GITHUB_REPOSITORY -cne 'jerryjwres-hue/picotoopet-v2.0' -or
+              $env:GITHUB_REF -cne 'refs/heads/validation/windows-core-direct-gui-eval-20261226' -or
+              $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or
+              (git rev-parse HEAD^).Trim() -cne $parent -or
+              (git rev-parse HEAD:src).Trim() -cne '986196c591233b7b567c75cc346caade61e53cb9' -or
+              (git rev-parse HEAD:windows/desktop/src).Trim() -cne 'b151e311fcc54c39d4847c7e53a6f7c88be184c2') {
+            throw 'DIRECT_GUI_EXACT_HOSTED_SOURCE_MISMATCH'
+          }
+          $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          if ($event.repository.full_name -cne $env:GITHUB_REPOSITORY -or
+              $event.ref -cnotin @('validation/windows-core-direct-gui-eval-20261226',
+                                    'refs/heads/validation/windows-core-direct-gui-eval-20261226') -or
+              $event.PSObject.Properties.Name -contains 'pull_request') {
+            throw 'DIRECT_GUI_MANUAL_PAYLOAD'
+          }
+          $allowed = @(
+            'M:.github/workflows/windows-ui-preview-release.yml',
+            'M:scripts/windows/core/Get-PinnedCorePython.ps1',
+            'A:scripts/windows/core/prepare_direct_gui_evaluation.py',
+            'A:tests/integration/windows_core_direct_gui_child.py',
+            'M:windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/Program.cs',
+            'A:windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/WindowsCoreDirectGuiSmokeTests.cs',
+            'A:windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/WindowsLocalCorePeerProof.cs'
+          )
+          $changes = @(git diff --no-renames --name-status $parent HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changes.Count -ne $allowed.Count) { throw 'DIRECT_GUI_CHANGED_PATH_COUNT' }
+          $actual = @($changes | ForEach-Object { $_.Replace([char]9,[char]58) })
+          if (@(Compare-Object ($allowed | Sort-Object) ($actual | Sort-Object) -CaseSensitive).Count -ne 0 -or
+              @(git status --porcelain).Count -ne 0) { throw 'DIRECT_GUI_CHANGED_PATHS' }
+          Write-Output "WINDOWS_CORE_DIRECT_GUI_EXACT_SOURCE=PASS; SOURCE=$head; FROZEN_CORE_AND_DESKTOP_PRODUCT"
+      - name: Exact immutable Astral Python 3.12.13 x64 isolated standalone only
+        id: python
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          & ./scripts/windows/core/Get-PinnedCorePython.ps1
+      - name: Exact prior official CPU artifact only, no dependency resolver
+        id: artifact
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $repo = 'jerryjwres-hue/picotoopet-v2.0'
+          $id = 17930724734
+          $meta = gh api "repos/$repo/actions/artifacts/$id" | ConvertFrom-Json
+          $digest = '84c88bd61d521f999baf45a1f651a25d9b95ed7a054abbd131103baacd3e5766'
+          if ($LASTEXITCODE -ne 0 -or $meta.id -ne $id -or $meta.expired -or
+              $meta.size_in_bytes -ne 28394944 -or $meta.digest -cne "sha256:$digest" -or
+              $meta.workflow_run.id -ne 51998149480 -or
+              $meta.workflow_run.head_sha -cne 'b275ef2d019f29ea397774b62525fbb43cfa5218') {
+            throw 'DIRECT_GUI_OFFICIAL_786_ARTIFACT_METADATA'
+          }
+          $root = Join-Path $env:RUNNER_TEMP ('core-direct-evaluation-artifact-' + [Guid]::NewGuid().ToString('N'))
+          if (Test-Path -LiteralPath $root) { throw 'DIRECT_GUI_ARTIFACT_ROOT_EXISTS' }
+          [void][IO.Directory]::CreateDirectory($root)
+          $zip = Join-Path $root 'official-786.zip'
+          gh api "repos/$repo/actions/artifacts/$id/zip" > $zip
+          if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath $zip).Length -ne 28394944 -or
+              (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne $digest) {
+            throw 'DIRECT_GUI_OFFICIAL_786_ARTIFACT_HASH'
+          }
+          Remove-Item Env:GH_TOKEN
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "archive=$zip" -Encoding utf8
+          Write-Output 'WINDOWS_CORE_DIRECT_786_ARTIFACT=PASS; EXACT_PRIOR_HASH; NO_RESOLVER'
+      - name: Offline exact runtime lock into private standalone slot, no venv redirector
+        id: stage
+        shell: pwsh
+        timeout-minutes: 7
+        env:
+          PYTHON_EXACT: ${{ steps.python.outputs.python_path }}
+          PYTHON_ROOT: ${{ steps.python.outputs.python_root }}
+          OFFICIAL_ZIP: ${{ steps.artifact.outputs.archive }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not [IO.Path]::IsPathFullyQualified($env:PYTHON_EXACT) -or
+              -not (Test-Path -LiteralPath $env:PYTHON_EXACT -PathType Leaf)) {
+            throw 'DIRECT_GUI_PRIVATE_STANDALONE_PYTHON_MISSING'
+          }
+          & $env:PYTHON_EXACT -I -B scripts/windows/core/prepare_direct_gui_evaluation.py --repo $env:GITHUB_WORKSPACE --artifact $env:OFFICIAL_ZIP --python-root $env:PYTHON_ROOT
+          if ($LASTEXITCODE -ne 0) { throw 'DIRECT_GUI_OFFLINE_SLOT_FAILED' }
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: windows/desktop/global.json
+      - name: Strict fresh Windows GUI smoke apphost build
+        id: smoke
+        shell: pwsh
+        timeout-minutes: 7
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $gui = Join-Path $env:RUNNER_TEMP ('core-direct-gui-fixture-' + [Guid]::NewGuid().ToString('N'))
+          if (Test-Path -LiteralPath $gui) { throw 'DIRECT_GUI_APPHOST_ROOT_EXISTS' }
+          dotnet build windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --nologo --no-incremental -warnaserror -p:PreparedDirectorOwnedRuntimeHostedGuiFixture=true -o $gui
+          if ($LASTEXITCODE -ne 0) { throw 'DIRECT_GUI_STRICT_SMOKE_BUILD_FAILED' }
+          $apphost = Join-Path $gui 'PicotooPet.Desktop.Core.SmokeTests.exe'
+          if (-not (Test-Path -LiteralPath $apphost -PathType Leaf)) { throw 'DIRECT_GUI_APPHOST_MISSING' }
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "apphost=$apphost" -Encoding utf8
+      - name: Actual direct WinGUI Core process, strict Job and same-socket CPU proof
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          APPHOST: ${{ steps.smoke.outputs.apphost }}
+          PROFILE: ${{ steps.stage.outputs.profile }}
+          PROFILE_SHA: ${{ steps.stage.outputs.profile_sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $file = Get-Item -LiteralPath $env:APPHOST
+          if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+              $file.Name -cne 'PicotooPet.Desktop.Core.SmokeTests.exe' -or
+              $env:PROFILE_SHA -cnotmatch '^[0-9a-f]{64}$') { throw 'DIRECT_GUI_APPHOST_OR_PROFILE' }
+          $start = [Diagnostics.ProcessStartInfo]::new($file.FullName)
+          $start.WorkingDirectory = $file.DirectoryName
+          $start.UseShellExecute = $false
+          $start.CreateNoWindow = $true
+          $start.RedirectStandardOutput = $true
+          $start.RedirectStandardError = $true
+          $start.ArgumentList.Add('--windows-core-direct-gui-only')
+          $start.ArgumentList.Add($env:PROFILE)
+          $start.ArgumentList.Add($env:PROFILE_SHA)
+          $process = [Diagnostics.Process]::new()
+          $process.StartInfo = $start
+          $started = $false
+          try {
+            $started = $process.Start()
+            if (-not $started) { throw 'DIRECT_GUI_APPHOST_START' }
+            $out = $process.StandardOutput.ReadToEndAsync()
+            $err = $process.StandardError.ReadToEndAsync()
+            if (-not $process.WaitForExit(270000)) { throw 'DIRECT_GUI_APPHOST_TIMEOUT' }
+            if (-not [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($out,$err),10000)) {
+              throw 'DIRECT_GUI_APPHOST_DRAIN'
+            }
+            $stdout = $out.GetAwaiter().GetResult()
+            $stderr = $err.GetAwaiter().GetResult()
+            if ($stdout.Length -gt 16384 -or $stderr.Length -gt 65536) { throw 'DIRECT_GUI_APPHOST_OUTPUT_LIMIT' }
+            # Child stderr is retained bounded in private runner temp by the smoke.
+            # Do not relay raw diagnostic output or credentials into the public log.
+            $stdout -split '\r?\n' | Where-Object { $_ -cmatch '^WINDOWS_CORE_DIRECT_GUI(?:_|=)' } | Write-Output
+            if ($process.ExitCode -ne 0) {
+              [regex]::Matches($stderr,'DIRECT_GUI_[A-Z0-9_]+') | ForEach-Object { $_.Value } | Select-Object -Unique -First 8 | Write-Output
+              throw 'DIRECT_GUI_HOSTED_FIXTURE_FAILED'
+            }
+            $expected = 'WINDOWS_CORE_DIRECT_GUI=PASS; ACTUAL_PYTHONW; STRICT_JOB; SAME_SOCKET_PEER; FULL_CREATE_APP; NO_AUTHORITY'
+            if (@(($stdout -split '\r?\n') | Where-Object { $_ -ceq $expected }).Count -ne 1) {
+              throw 'DIRECT_GUI_HOSTED_MARKER_MISSING'
+            }
+          } finally {
+            if ($started -and -not $process.HasExited) { $process.Kill($false); [void]$process.WaitForExit(5000) }
+            $process.Dispose()
+          }

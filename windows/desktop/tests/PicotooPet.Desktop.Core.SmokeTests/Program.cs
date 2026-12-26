@@ -15,6 +15,11 @@ internal static class Program
     {
         try
         {
+            if (args is ["--windows-core-direct-gui-only", var profile, var sha])
+            {
+                await WindowsCoreDirectGuiSmokeTests.RunAsync(profile, sha).ConfigureAwait(false);
+                return 0;
+            }
             if (args.Contains("--prepared-director-completion-only", StringComparer.Ordinal))
             {
                 await PreparedDirectorCompletionSmokeTests.RunAsync().ConfigureAwait(false);
