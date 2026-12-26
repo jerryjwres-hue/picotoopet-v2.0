@@ -25,7 +25,7 @@ from pathlib import Path
 from urllib.parse import quote
 from zipfile import ZipFile
 
-_SOURCE_PARENT = "2ffd605cf226f63031eeccafd33cf5688e9ce36a"
+_SOURCE_PARENT = "c4985ff2e8098f5359c2c16b02ce89757babcb9b"
 _CORE_TREE = "707e8e8dfd7e38a4936f76f0343dcb2134555057"
 _PYPROJECT_BLOB = "048ff971e9bb6214a8a02f67b5a4d5f4bb9dfc3d"
 _PYTHON_VERSION = (3, 12, 13)
@@ -33,7 +33,7 @@ _BUILD_REQUIREMENT = "uv_build>=0.11,<0.12"
 _TEST_REQUIREMENT = "pytest==9.1.1"
 _ROOT_PACKAGE = "picotoopet-core"
 _PACKAGE_VERSION = "2.3.0.dev2"
-_EVALUATION_REF = "refs/heads/validation/windows-core-offline-eval-20261226"
+_EVALUATION_REF = "refs/heads/validation/windows-core-offline-eval-20261226-r2"
 _PUBLIC_INDEX = "https://pypi.org/simple"
 _REPOSITORY = "jerryjwres-hue/picotoopet-v2.0"
 _PYTHON_ARCHIVE = "cpython-3.12.13+20260510-x86_64-pc-windows-msvc-install_only.tar.gz"
@@ -226,6 +226,55 @@ def offline_install(python: Path, wheels: Path, lock: Path, *, cwd: Path) -> Non
     pip(python, ["check"], cwd=cwd, timeout=90)
 
 
+def build_project_wheel(
+    builder: Path, record: dict[str, str | int], wheelhouse: Path,
+    repo: Path, project_dist: Path, *, cwd: Path,
+) -> None:
+    # uv_build 0.11.33 resolves its native backend via shutil.which, not the
+    # location of its imported shim. Keep the project build in the same fresh
+    # venv and sanitized environment, but admit only its measured executable.
+    scripts = builder.parent
+    ordinary_directory(scripts)
+    executable = scripts / "uv-build.exe"
+    require(regular(executable), "BUILDER_UV_EXECUTABLE_NOT_ORDINARY")
+    wheel = wheelhouse / str(record["file"])
+    require(sha256_file(wheel) == record["sha256"], "BUILDER_WHEEL_CHANGED")
+    member = f'uv_build-{record["version"]}.data/scripts/uv-build.exe'
+    with ZipFile(wheel) as archive:
+        entries = [entry for entry in archive.infolist() if entry.filename == member]
+        require(len(entries) == 1 and not entries[0].is_dir()
+                and 0 < entries[0].file_size <= 64 * 1024 * 1024,
+                "BUILDER_UV_WHEEL_EXECUTABLE_MISSING")
+        with archive.open(entries[0]) as source:
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+        require(executable.stat().st_size == entries[0].file_size
+                and sha256_file(executable) == digest, "BUILDER_UV_EXECUTABLE_MISMATCH")
+    env = child_environment(cwd)
+    windows = Path(env["SYSTEMROOT"])
+    require(windows.is_absolute(), "BUILDER_SYSTEMROOT_NOT_ABSOLUTE")
+    ordinary_directory(windows)
+    ordinary_directory(windows / "System32")
+    env["PATH"] = os.pathsep.join((str(scripts), str(windows / "System32"), str(windows)))
+    env["PATHEXT"] = ".EXE"
+    env["NoDefaultCurrentDirectoryInExePath"] = "1"
+    lookup = (
+        "import pathlib,shutil,sys;"
+        "actual=shutil.which('uv-build');"
+        "assert actual is not None and pathlib.Path(actual).resolve(strict=True)"
+        "==pathlib.Path(sys.argv[1]).resolve(strict=True), 'EXACT_UV_BUILD_LOOKUP_FAILED'"
+    )
+    # Probe with the exact same interpreter/environment as the subsequent PEP
+    # 517 call. A missing or unexpectedly resolved executable denies the build.
+    subprocess.run([str(builder), "-I", "-B", "-c", lookup, str(executable)],
+                   check=True, cwd=cwd, env=env, timeout=60)
+    print("WINDOWS_CORE_BUILDER_UV_EXECUTABLE=PASS; OWN_VENV_WHEEL_HASH; EXACT_LOOKUP")
+    subprocess.run(
+        [str(builder), "-I", "-B", "-m", "pip", "--disable-pip-version-check",
+         "--no-input", "wheel", "--no-index", "--no-build-isolation", "--no-deps",
+         "--wheel-dir", str(project_dist), str(repo)],
+        check=True, cwd=cwd, env=env, timeout=900,
+    )
+
 def versions(records: list[dict[str, str | int]]) -> dict[str, str]:
     return {str(r["name"]): str(r["version"]) for r in records}
 
@@ -375,8 +424,8 @@ def main() -> None:
     verify_installed(builder, builder_bootstrap | versions(build_records), cwd=work)
     project_dist = work / "project-dist"
     project_dist.mkdir()
-    pip(builder, ["wheel", "--no-index", "--no-build-isolation", "--no-deps",
-                  "--wheel-dir", str(project_dist), str(repo)], cwd=work)
+    build_record = next(record for record in build_records if record["name"] == "uv-build")
+    build_project_wheel(builder, build_record, directories["build"], repo, project_dist, cwd=work)
     project = wheel_set(project_dist)
     require(len(project) == 1 and versions(project) == {_ROOT_PACKAGE: _PACKAGE_VERSION},
             "PROJECT_WHEEL_IDENTITY_MISMATCH")

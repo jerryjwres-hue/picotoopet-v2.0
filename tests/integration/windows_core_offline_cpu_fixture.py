@@ -27,7 +27,7 @@ from picotoopet_core.api.app import create_app
 from picotoopet_core.config.models import AppSettings
 from picotoopet_core.config.paths import RuntimePaths
 
-_EVALUATION_REF = "refs/heads/validation/windows-core-offline-eval-20261226"
+_EVALUATION_REF = "refs/heads/validation/windows-core-offline-eval-20261226-r2"
 
 
 def require(condition: bool, message: str) -> None:

@@ -37,7 +37,7 @@ permissions:
 jobs:
   windows-ui-preview:
     # Only isolated P0 GUI-fix and localized-executor recovery PRs may build via pull_request.
-    if: github.ref != 'refs/heads/validation/windows-core-offline-eval-20261226' && (github.event_name != 'pull_request' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle' || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028') || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369'))
+    if: github.ref != 'refs/heads/validation/windows-core-offline-eval-20261226' && github.ref != 'refs/heads/validation/windows-core-offline-eval-20261226-r2' && (github.event_name != 'pull_request' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle' || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028') || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369'))
     name: Build and lifecycle-test Windows UI Preview
     runs-on: windows-2025
     timeout-minutes: 60
@@ -875,7 +875,7 @@ jobs:
             });
 
   offline-core-evaluation:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/windows-core-offline-eval-20261226'
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/windows-core-offline-eval-20261226-r2'
     permissions:
       contents: read
     name: Build exact Windows Core offline CPU evaluation
@@ -887,28 +887,28 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 2
           persist-credentials: false
-      - name: Exact reviewed #784 Core baseline and isolated hosted workflow
+      - name: Exact reviewed #785 retry baseline and isolated hosted workflow
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $baseline = '2ffd605cf226f63031eeccafd33cf5688e9ce36a'
+          $baseline = 'c4985ff2e8098f5359c2c16b02ce89757babcb9b'
           $head = (git rev-parse HEAD).Trim()
           if ($LASTEXITCODE -ne 0 -or $head -cnotmatch '^[a-f0-9]{40}$' -or
               $env:GITHUB_WORKFLOW_SHA -cne $head -or $env:GITHUB_SHA -cne $head -or
-              $env:GITHUB_WORKFLOW_REF -cne 'jerryjwres-hue/picotoopet-v2.0/.github/workflows/windows-ui-preview-release.yml@refs/heads/validation/windows-core-offline-eval-20261226' -or
+              $env:GITHUB_WORKFLOW_REF -cne 'jerryjwres-hue/picotoopet-v2.0/.github/workflows/windows-ui-preview-release.yml@refs/heads/validation/windows-core-offline-eval-20261226-r2' -or
               $env:GITHUB_ACTIONS -cne 'true' -or
               $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
               $env:GITHUB_RUN_ATTEMPT -cne '1' -or
               $env:GITHUB_REPOSITORY -cne 'jerryjwres-hue/picotoopet-v2.0' -or
-              $env:GITHUB_REF -cne 'refs/heads/validation/windows-core-offline-eval-20261226' -or
+              $env:GITHUB_REF -cne 'refs/heads/validation/windows-core-offline-eval-20261226-r2' -or
               $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
               $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {
             throw 'WINDOWS_CORE_WRONG_HOSTED_EVENT_OR_HEAD'
           }
           $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
           if ($event.repository.full_name -cne $env:GITHUB_REPOSITORY -or
-              $event.ref -cnotin @('validation/windows-core-offline-eval-20261226',
-                                    'refs/heads/validation/windows-core-offline-eval-20261226') -or
+              $event.ref -cnotin @('validation/windows-core-offline-eval-20261226-r2',
+                                    'refs/heads/validation/windows-core-offline-eval-20261226-r2') -or
               $event.PSObject.Properties.Name -contains 'pull_request') {
             throw 'WINDOWS_CORE_WRONG_MANUAL_PAYLOAD'
           }
@@ -932,9 +932,7 @@ jobs:
           $paths = @()
           foreach ($change in $changes) {
             $parts = $change -split "\`t", 2
-            if ($parts.Count -ne 2 -or
-                ($parts[1] -ceq '.github/workflows/windows-ui-preview-release.yml' -and $parts[0] -cne 'M') -or
-                ($parts[1] -cne '.github/workflows/windows-ui-preview-release.yml' -and $parts[0] -cne 'A')) {
+            if ($parts.Count -ne 2 -or $parts[0] -cne 'M') {
               throw 'WINDOWS_CORE_UNREVIEWED_CHANGE_KIND'
             }
             $paths += $parts[1]
