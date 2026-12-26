@@ -45,7 +45,7 @@ internal sealed class TerminalSupervisorNativePair : IDisposable
              Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")=="github-hosted" &&
              Environment.GetEnvironmentVariable("RUNNER_OS")=="Windows" &&
              Environment.GetEnvironmentVariable("GITHUB_EVENT_NAME")=="workflow_dispatch" &&
-             Environment.GetEnvironmentVariable("GITHUB_REF")=="refs/heads/validation/windows-core-terminal-proof-eval-20261226-r7");
+             Environment.GetEnvironmentVariable("GITHUB_REF")=="refs/heads/validation/windows-core-terminal-proof-eval-20261226-r8");
     }
 
     // This launch-specific adapter receives exact retained handle, NOT a PID

@@ -17,8 +17,23 @@ internal static class Program
         {
             if (args is ["--windows-core-terminal-proof-only", var terminalProfile, var terminalSha])
             {
-                await WindowsCoreDirectGuiSmokeTests.RunTerminalProofAsync(terminalProfile, terminalSha).ConfigureAwait(false);
-                return 0;
+                try
+                {
+                    await WindowsCoreDirectGuiSmokeTests.RunTerminalProofAsync(terminalProfile, terminalSha).ConfigureAwait(false);
+                    return 0;
+                }
+                catch(Exception error)
+                {
+                    // Exact terminal selector only. Keep the incumbent exit1
+                    // failure, never render a raw exception or its stack.
+                    try
+                    {
+                        Console.Error.WriteLine(PicotooPet.Desktop.Core.OwnerReview.TerminalPeerTrace.ApphostFailure(error));
+                        Console.Error.Flush();
+                    }
+                    catch(Exception){ /* Logging cannot replace the denial. */ }
+                    return 1;
+                }
             }
             if (args is ["--windows-core-direct-gui-only", var profile, var sha])
             {

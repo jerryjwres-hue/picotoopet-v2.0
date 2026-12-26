@@ -73,6 +73,18 @@ internal static class TerminalPeerTraceFixture
         Need(Relay(prefix+"H11_HOST,DENIED\n"+prefix+"H11_PARSE,DENIED\n")==relay+"UNVERIFIED");
         Need(Relay(prefix+"UNKNOWN,DENIED\n")==relay+"UNVERIFIED");
         Need(Relay(prefix+"WS_FRAME,RAW_SECRET\n")==relay+"UNVERIFIED");
-        Need(Relay("raw private\n")==relay+"UNOBSERVED");        Console.WriteLine("TERMINAL_PEER_TRACE=PASS; FIRST_FAILURE_LATCH; HELD_SNAPSHOT_COUNTS; CLOSED_NATIVE_OR_UNKNOWN; NO_NATIVE");
+        Need(Relay("raw private\n")==relay+"UNOBSERVED");        // Terminal selector top-level managed exception marker, never raw.
+        var apphost=type.GetMethod("ApphostFailure",BindingFlags.Static|BindingFlags.NonPublic);
+        if(apphost is null)throw new InvalidOperationException("TERMINAL_APPHOST_FAILURE_RED: closed managed marker absent");
+        string Apphost(Exception error)=>(string)apphost.Invoke(null,[error])!;
+        Need(Apphost(new InvalidDataException("RAW_FIXTURE_SECRET"))==
+            "WINDOWS_CORE_TERMINAL_APPHOST_MANAGED_FAILURE=INVALID_DATA,80131501");
+        Need(Apphost(new Win32Exception(5,"RAW_NATIVE_TEXT"))==
+            "WINDOWS_CORE_TERMINAL_APPHOST_MANAGED_FAILURE=WIN32,80004005");
+        var unknown=Apphost(new NotSupportedException("RAW_UNKNOWN_TEXT"));
+        Need(unknown.StartsWith("WINDOWS_CORE_TERMINAL_APPHOST_MANAGED_FAILURE=OTHER,",StringComparison.Ordinal)&&
+             !unknown.Contains("RAW",StringComparison.Ordinal)&&unknown.Length<=128);
+        Console.WriteLine("TERMINAL_APPHOST_FAILURE_POLICY=PASS; CLOSED_CATEGORY_HRESULT; NO_RAW; NO_NATIVE");
+        Console.WriteLine("TERMINAL_PEER_TRACE=PASS; FIRST_FAILURE_LATCH; HELD_SNAPSHOT_COUNTS; CLOSED_NATIVE_OR_UNKNOWN; NO_NATIVE");
     }
 }

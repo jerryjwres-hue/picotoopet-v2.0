@@ -111,6 +111,19 @@ internal sealed class TerminalPeerTrace
             (e.SocketBefore==e.SocketAfter?4:0)|(Held(e.ServerBefore,launch)?8:0)|(Held(e.ServerAfter,launch)?16:0)|
             (e.ServerBefore==e.ServerAfter?32:0)|(e.Ipv4Complete&&e.Ipv6Complete?64:0));
     }
+    // Only the exact hosted terminal selector uses this top-level managed
+    // failure marker. Do not render exception messages/stacks/native paths.
+    internal static string ApphostFailure(Exception error)
+    {
+        var category=error switch
+        {
+            SocketException=>"SOCKET",WebSocketException=>"WEBSOCKET",Win32Exception=>"WIN32",
+            InvalidDataException=>"INVALID_DATA",UnauthorizedAccessException=>"UNAUTHORIZED",
+            OperationCanceledException=>"CANCELLED",TimeoutException=>"TIMEOUT",IOException=>"IO",
+            ObjectDisposedException=>"DISPOSED",ArgumentException=>"ARGUMENT",InvalidOperationException=>"INVALID_STATE",_=>"OTHER"
+        };
+        return FormattableString.Invariant($"WINDOWS_CORE_TERMINAL_APPHOST_MANAGED_FAILURE={category},{unchecked((uint)error.HResult):X8}");
+    }
     private static string Dword(uint? n)=>n.HasValue?n.Value.ToString("X8",CultureInfo.InvariantCulture):"--------";
     private static string Word(ushort? n)=>n.HasValue?n.Value.ToString("X4",CultureInfo.InvariantCulture):"----";
     // Only exact fixed source error codes map to a diagnostic tag; no message

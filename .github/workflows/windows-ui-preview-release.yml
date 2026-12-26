@@ -37,7 +37,7 @@ permissions:
 jobs:
   windows-ui-preview:
     # Only isolated P0 GUI-fix and localized-executor recovery PRs may build via pull_request.
-    if: github.ref != 'refs/heads/validation/windows-core-offline-eval-20261226' && github.ref != 'refs/heads/validation/windows-core-offline-eval-20261226-r2' && github.ref != 'refs/heads/validation/windows-core-direct-gui-eval-20261226' && github.ref != 'refs/heads/validation/windows-core-terminal-proof-eval-20261226' && github.ref != 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r2' && github.ref != 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r3' && github.ref != 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r4' && github.ref != 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r5' && github.ref != 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r6' && github.ref != 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r7' && (github.event_name != 'pull_request' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle' || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028') || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369'))
+    if: github.ref != 'refs/heads/validation/windows-core-offline-eval-20261226' && github.ref != 'refs/heads/validation/windows-core-offline-eval-20261226-r2' && github.ref != 'refs/heads/validation/windows-core-direct-gui-eval-20261226' && github.ref != 'refs/heads/validation/windows-core-terminal-proof-eval-20261226' && github.ref != 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r2' && github.ref != 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r3' && github.ref != 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r4' && github.ref != 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r5' && github.ref != 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r6' && github.ref != 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r7' && github.ref != 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r8' && (github.event_name != 'pull_request' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle' || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028') || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369'))
     name: Build and lifecycle-test Windows UI Preview
     runs-on: windows-2025
     timeout-minutes: 60
@@ -1160,7 +1160,7 @@ jobs:
           }
 
   terminal-core-proof-evaluation:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r7'
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r8'
     permissions:
       contents: read
       actions: read
@@ -1182,23 +1182,23 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $parent = '1b310f4e94ae0c2263ddc502e947c00e4a1e0608'
+          $parent = '709baa456632dc4af2c8c804ead76d9f9825338c'
           $head = (git rev-parse HEAD).Trim()
           $parents = @((git rev-list --parents -n 1 HEAD).Trim().Split(' '))
           if ($LASTEXITCODE -ne 0 -or $head -cnotmatch '^[0-9a-f]{40}$' -or
               $parents.Count -ne 2 -or $parents[0] -cne $head -or $parents[1] -cne $parent -or
               $env:GITHUB_SHA -cne $head -or $env:GITHUB_WORKFLOW_SHA -cne $head -or
-              $env:GITHUB_WORKFLOW_REF -cne 'jerryjwres-hue/picotoopet-v2.0/.github/workflows/windows-ui-preview-release.yml@refs/heads/validation/windows-core-terminal-proof-eval-20261226-r7' -or
+              $env:GITHUB_WORKFLOW_REF -cne 'jerryjwres-hue/picotoopet-v2.0/.github/workflows/windows-ui-preview-release.yml@refs/heads/validation/windows-core-terminal-proof-eval-20261226-r8' -or
               $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
               $env:GITHUB_REPOSITORY -cne 'jerryjwres-hue/picotoopet-v2.0' -or
-              $env:GITHUB_REF -cne 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r7' -or
+              $env:GITHUB_REF -cne 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r8' -or
               $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
               $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {
             throw 'TERMINAL_EVALUATION_SOURCE_OR_EVENT_MISMATCH'
           }
           $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
           if ($event.repository.full_name -cne $env:GITHUB_REPOSITORY -or
-              $event.ref -cnotin @('validation/windows-core-terminal-proof-eval-20261226-r7','refs/heads/validation/windows-core-terminal-proof-eval-20261226-r7') -or
+              $event.ref -cnotin @('validation/windows-core-terminal-proof-eval-20261226-r8','refs/heads/validation/windows-core-terminal-proof-eval-20261226-r8') -or
               $event.PSObject.Properties.Name -contains 'pull_request') { throw 'TERMINAL_MANUAL_PAYLOAD' }
           $pins = [ordered]@{
               'src' = '5d31fcf5f01c1e931bc16863e1c015f641015352'
@@ -1207,12 +1207,12 @@ jobs:
               'src/picotoopet_core/production/private_terminal_pair_io.py' = '27e350eccea742d072ab757b43de8358b66eb0d4'
               'src/picotoopet_core/production/private_terminal_parent_proof.py' = 'cc902feebd6e548e8fb396d5442419d73173c200'
               'src/picotoopet_core/production/private_terminal_socket_bridge.py' = '29080fafaea3f925c7b899b3ff7d5bbb2b480587'
-              'tests' = '09433047f9f3e17314d59938f3a1cfff640495c3'
+              'tests' = '6c4bd660dcb2d796ffa42745e4dae95c506c1d06'
               'windows/desktop/src' = '2c2a6400180b96ffe7e80d7723ff2f8a7e6368f4'
-              'windows/desktop/tests' = '3568cb98030d63c07bea5b5681c0cc3f60c7ee14'
-              'scripts/windows/core' = 'c7590b3e500ba46e1a09347285c3249328fe9ee6'
+              'windows/desktop/tests' = 'edfa93f3788542866f1de6466629637a3ce6aa04'
+              'scripts/windows/core' = 'b4fb0a66418b1efa29482d1aae66a9c516cd47e8'
               'pyproject.toml' = '048ff971e9bb6214a8a02f67b5a4d5f4bb9dfc3d'
-              'tests/integration/windows_core_terminal_proof_child.py' = 'b10d6504a1dfa9a644e3c1a3a98e768114f65758'
+              'tests/integration/windows_core_terminal_proof_child.py' = '640c7d4a978f7439eefd6663c302c50dc19118ec'
               'contracts' = 'b13814015a3367d4c5aa30b7917aeeac275a9dfe'
           }
           foreach ($pin in $pins.GetEnumerator()) {
@@ -1220,26 +1220,17 @@ jobs:
             if ($LASTEXITCODE -ne 0 -or $actual -cne $pin.Value) { throw "TERMINAL_SOURCE_PIN_MISMATCH: $($pin.Key)" }
           }
           $allowed = @(
-            'A:tests/production/test_private_terminal_loop_pair.py',
-            'A:windows/desktop/tests/PicotooPet.WindowsTerminalSupervisorProof.PrivateSmoke/TerminalLoopPairPin.cs',
-            'A:windows/desktop/tests/PicotooPet.WindowsTerminalSupervisorProof.PrivateSmoke/TerminalLoopPairProofFixture.cs',
             'M:.github/workflows/windows-ui-preview-release.yml',
             'M:scripts/windows/core/Get-PinnedCorePython.ps1',
             'M:scripts/windows/core/prepare_terminal_proof_evaluation.py',
-            'M:src/picotoopet_core/production/private_terminal_pair_io.py',
-            'M:src/picotoopet_core/production/private_terminal_parent_proof.py',
             'M:tests/integration/windows_core_terminal_proof_child.py',
             'M:tests/production/test_private_terminal_hosted_child_source.py',
-            'M:tests/production/test_private_terminal_parent_proof.py',
-            'M:windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj',
             'M:windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorTerminalDispositionBinderSmokeTests.cs',
-            'M:windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/WindowsCoreDirectGuiSmokeTests.cs',
+            'M:windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/Program.cs',
             'M:windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/WindowsCoreTerminalProofSmokeTests.cs',
-            'M:windows/desktop/tests/PicotooPet.WindowsTerminalSupervisorProof.PrivateSmoke/Program.cs',
             'M:windows/desktop/tests/PicotooPet.WindowsTerminalSupervisorProof.PrivateSmoke/TerminalPeerTrace.cs',
             'M:windows/desktop/tests/PicotooPet.WindowsTerminalSupervisorProof.PrivateSmoke/TerminalPeerTraceFixture.cs',
-            'M:windows/desktop/tests/PicotooPet.WindowsTerminalSupervisorProof.PrivateSmoke/TerminalSupervisorNativePair.cs',
-            'M:windows/desktop/tests/PicotooPet.WindowsTerminalSupervisorProof.PrivateSmoke/WindowsTerminalSupervisorProof.cs'
+            'M:windows/desktop/tests/PicotooPet.WindowsTerminalSupervisorProof.PrivateSmoke/TerminalSupervisorNativePair.cs'
           )
           $changes = @(git diff --no-renames --name-status $parent HEAD)
           if ($LASTEXITCODE -ne 0 -or $changes.Count -ne $allowed.Count) { throw 'TERMINAL_CHANGED_PATH_COUNT' }
@@ -1380,18 +1371,21 @@ jobs:
           $metadata = 'TERMINAL_PIPE_METADATA_POLICY=PASS; EXACT_REMOTE_REJECT; MAX_CURRENT_ONE; DOCUMENTED_OUTBOUND_OMISSION; CLOSED_UINTS; NO_NATIVE'
           $peerTrace = 'TERMINAL_PEER_TRACE=PASS; FIRST_FAILURE_LATCH; HELD_SNAPSHOT_COUNTS; CLOSED_NATIVE_OR_UNKNOWN; NO_NATIVE'
           $loopPair = 'TERMINAL_LOOP_PAIR_PROOF=PASS; FIXED_PRIVATE_BOOTSTRAP; EXACT_TWO_RECIPROCAL_ROWS; NO_GENERIC_EXEMPTION; CLOSED_SYNTHETIC; NO_NATIVE'
+          $apphostFailurePolicy = 'TERMINAL_APPHOST_FAILURE_POLICY=PASS; CLOSED_CATEGORY_HRESULT; NO_RAW; NO_NATIVE'
           if ($code -ne 0 -or @($lines | Where-Object { $_ -ceq $marker }).Count -ne 1 -or
               @($lines | Where-Object { $_ -ceq $diagnostic }).Count -ne 1 -or
               @($lines | Where-Object { $_ -ceq $acl }).Count -ne 1 -or
               @($lines | Where-Object { $_ -ceq $metadata }).Count -ne 1 -or
               @($lines | Where-Object { $_ -ceq $peerTrace }).Count -ne 1 -or
-              @($lines | Where-Object { $_ -ceq $loopPair }).Count -ne 1) { throw 'TERMINAL_PURE_PROOF_NOT_PROVEN' }
+              @($lines | Where-Object { $_ -ceq $loopPair }).Count -ne 1 -or
+              @($lines | Where-Object { $_ -ceq $apphostFailurePolicy }).Count -ne 1) { throw 'TERMINAL_PURE_PROOF_NOT_PROVEN' }
           Write-Output $marker
           Write-Output $diagnostic
           Write-Output $acl
           Write-Output $metadata
           Write-Output $peerTrace
           Write-Output $loopPair
+          Write-Output $apphostFailurePolicy
       - name: Strict fresh Windows GUI smoke apphost
         id: smoke
         shell: pwsh
@@ -1445,14 +1439,62 @@ jobs:
             if (-not $started) { throw 'TERMINAL_GUI_APPHOST_START' }
             $out = $process.StandardOutput.ReadToEndAsync()
             $err = $process.StandardError.ReadToEndAsync()
-            if (-not $process.WaitForExit(285000)) { throw 'TERMINAL_GUI_APPHOST_TIMEOUT' }
-            if (-not [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($out,$err),10000)) { throw 'TERMINAL_GUI_APPHOST_DRAIN' }
+            # Keep the incumbent exact wait and drain budgets. Report only
+            # actual process status and closed decoded-stream evidence.
+            $exited = $false
+            try { $exited = $process.WaitForExit(285000) }
+            finally {
+              if (-not $exited) {
+                Write-Output 'WINDOWS_CORE_TERMINAL_APPHOST_EXIT=UNKNOWN'
+                Write-Output "WINDOWS_CORE_TERMINAL_APPHOST_STREAMS=UNVERIFIED; STDOUT_COMPLETE=$($out.IsCompletedSuccessfully); STDERR_COMPLETE=$($err.IsCompletedSuccessfully); TEXT_LENGTH_HASH=UNVERIFIED"
+              }
+            }
+            if (-not $exited) { throw 'TERMINAL_GUI_APPHOST_TIMEOUT' }
+            $exitCode = $null
+            try { $exitCode = $process.ExitCode }
+            finally { if ($null -eq $exitCode) { Write-Output 'WINDOWS_CORE_TERMINAL_APPHOST_EXIT=UNKNOWN' } }
+            Write-Output ("WINDOWS_CORE_TERMINAL_APPHOST_EXIT=KNOWN; CODE_HEX=" + $exitCode.ToString('X8',[Globalization.CultureInfo]::InvariantCulture))
+            $drained = $false
+            try { $drained = [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($out,$err),10000) }
+            finally {
+              if (-not $drained) {
+                Write-Output "WINDOWS_CORE_TERMINAL_APPHOST_STREAMS=UNVERIFIED; STDOUT_COMPLETE=$($out.IsCompletedSuccessfully); STDERR_COMPLETE=$($err.IsCompletedSuccessfully); TEXT_LENGTH_HASH=UNVERIFIED"
+              }
+            }
+            if (-not $drained) { throw 'TERMINAL_GUI_APPHOST_DRAIN' }
             $stdout = $out.GetAwaiter().GetResult()
             $stderr = $err.GetAwaiter().GetResult()
-            # 16,363 closed pre-G worst-case bytes + 3*256 bounded parent rows
-            # + 192 child status + <=300 fixed loop markers <= 17,623, within 18KiB.
-            # No runtime caps changed.
-            if ($stdout.Length -gt 18432 -or $stderr.Length -gt 65536) { throw 'TERMINAL_GUI_APPHOST_OUTPUT_LIMIT' }
+            # Prior closed worst-case 17,623 + <=500 flushed stage bytes
+            # stays within the existing 18KiB apphost stdout cap. No cap change.
+            if ($stdout.Length -gt 18432 -or $stderr.Length -gt 65536) {
+              Write-Output "WINDOWS_CORE_TERMINAL_APPHOST_STREAMS=COMPLETE_OVER_CAP; STDOUT_COMPLETE=True; STDERR_COMPLETE=True; STDOUT_CHARS=$($stdout.Length); STDERR_CHARS=$($stderr.Length); TEXT_UTF8_HASH=UNVERIFIED"
+              throw 'TERMINAL_GUI_APPHOST_OUTPUT_LIMIT'
+            }
+            # ReadToEndAsync returns decoded strings, not the raw stream.
+            # Explicitly label the re-encoded UTF8 length/hash; never emit text.
+            [byte[]]$outUtf8 = [Text.Encoding]::UTF8.GetBytes($stdout)
+            [byte[]]$errUtf8 = [Text.Encoding]::UTF8.GetBytes($stderr)
+            try {
+              $outSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($outUtf8)).ToLowerInvariant()
+              $errSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($errUtf8)).ToLowerInvariant()
+              Write-Output "WINDOWS_CORE_TERMINAL_APPHOST_STREAMS=COMPLETE_DECODED_TEXT_UTF8_REENCODE; STDOUT_COMPLETE=True; STDERR_COMPLETE=True; STDOUT_CHARS=$($stdout.Length); STDOUT_TEXT_UTF8_BYTES=$($outUtf8.Length); STDOUT_TEXT_UTF8_SHA256=$outSha; STDERR_CHARS=$($stderr.Length); STDERR_TEXT_UTF8_BYTES=$($errUtf8.Length); STDERR_TEXT_UTF8_SHA256=$errSha"
+            } finally {
+              [Array]::Clear($outUtf8,0,$outUtf8.Length)
+              [Array]::Clear($errUtf8,0,$errUtf8.Length)
+            }
+            # Only one complete exact terminal-selector managed failure line
+            # may be relayed from stderr. No raw exception, path or stack.
+            $managedPrefix = 'WINDOWS_CORE_TERMINAL_APPHOST_MANAGED_FAILURE='
+            $errLines = @($stderr -split '\r?\n')
+            $managed = @($errLines | Where-Object { $_.StartsWith($managedPrefix,[StringComparison]::Ordinal) })
+            if ($managed.Count -eq 0) {
+              Write-Output ($managedPrefix + 'UNOBSERVED')
+            } elseif ($managed.Count -eq 1 -and -not $errLines[-1].StartsWith($managedPrefix,[StringComparison]::Ordinal) -and
+                $managed[0].Length -le 128 -and $managed[0] -cmatch '^WINDOWS_CORE_TERMINAL_APPHOST_MANAGED_FAILURE=(?:SOCKET|WEBSOCKET|WIN32|INVALID_DATA|UNAUTHORIZED|CANCELLED|TIMEOUT|IO|DISPOSED|ARGUMENT|INVALID_STATE|OTHER),[0-9A-F]{8}$') {
+              Write-Output $managed[0]
+            } else {
+              Write-Output ($managedPrefix + 'UNVERIFIED')
+            }
             $markers = @(
               'WINDOWS_CORE_TERMINAL_PROOF_PREPERMIT=PASS; ACTUAL_GUI_JOB; EXACT_DUPLICATED_PAIR; NO_LISTENER',
               'WINDOWS_CORE_TERMINAL_PROOF_LOOP_BOOTSTRAP=PASS; PRIVATE_BOUND; NO_AUTHORITY',
@@ -1463,10 +1505,20 @@ jobs:
               'WINDOWS_CORE_TERMINAL_PROOF_TEARDOWN_VERIFIED',
               'WINDOWS_CORE_TERMINAL_PROOF=PASS; ACTUAL_PYTHONW; STRICT_JOB; SAME_SOCKET; FOUR_BINDER_CHECKS; SYNTHETIC_ONLY; NO_PRODUCTION_AUTHORITY'
             )
+            # Fixed evidence milestones only. They are not new success gates.
+            $progressMarkers = @(
+              'WINDOWS_CORE_TERMINAL_PROOF_STAGE_READY_RETAINED',
+              'WINDOWS_CORE_TERMINAL_PROOF_STAGE_TCP_CONNECT_BEGIN',
+              'WINDOWS_CORE_TERMINAL_PROOF_STAGE_TCP_CONNECT_END',
+              'WINDOWS_CORE_TERMINAL_PROOF_STAGE_INITIAL_SAMPLE_BEGIN',
+              'WINDOWS_CORE_TERMINAL_PROOF_STAGE_INITIAL_TCP_TABLE_BEGIN',
+              'WINDOWS_CORE_TERMINAL_PROOF_STAGE_INITIAL_TCP_TABLE_END',
+              'WINDOWS_CORE_TERMINAL_PROOF_STAGE_INITIAL_SAMPLE_COMPLETE'
+            )
             $lines = @($stdout -split '\r?\n')
             # Emit only exact fixed markers and closed sanitized stage/size/hash.
             foreach ($line in $lines) {
-              if ($line -cin $markers -or
+              if ($line -cin $markers -or $line -cin $progressMarkers -or
                   $line -cmatch '^WINDOWS_CORE_TERMINAL_PROOF_(?:PARENT_ERROR|CHILD_ERROR_STAGE)=[A-Z_]{1,48}$' -or
                   $line -cmatch '^WINDOWS_CORE_TERMINAL_PROOF_STDERR_BYTES=[0-9]{1,5}; COMPLETE=(True|False); SHA256=[0-9a-f]{64}$' -or
                   ($line.Length -le 254 -and $line -cmatch '^WINDOWS_CORE_TERMINAL_PROOF_PEER_DIAG=(?:M|C|W_SECONDARY_MAYBE_DISCONNECT),(?:NONE|BOOTSTRAP|CONNECT|INITIAL|WRONG_PID|WRONG_PORT|WRONG_IMAGE|UPGRADE|CALLBACK|AFTER_WS|WORKER),(?:NONE|TCP_CONNECT|SOCKET_BEFORE|SERVER_BEFORE|TCP_TABLE|UDP_TABLE|SERVER_AFTER|SOCKET_AFTER|STRICT|WRONG_DENIAL|PROOF_SETUP|CALLBACK_GATE|WS_CONNECT|SOCKET_USED|BIND|CLIENT_BEFORE|CLIENT_AFTER|PIPE_SETUP|PIPE_READ_HEADER|PIPE_EOF|PIPE_READ_BODY|PIPE_PEEK|PIPE_PROOF|PIPE_CURRENT|PIPE_REPLY|PIPE_CHECK|PIPE_BOOTSTRAP_RETAINED|PIPE_BOOTSTRAP_READ|PIPE_BOOTSTRAP_PARSE|PIPE_BOOTSTRAP_PEEK),(?:UNOBSERVED|NATIVE|SOCKET|WEBSOCKET|WIN32|INVALID_DATA|UNAUTHORIZED|CANCELLED|TIMEOUT|IO|DISPOSED|ARGUMENT|INVALID_STATE|OTHER),(?:[0-9A-F]{8}|--------),(?:[0-9A-F]{8}|--------),(?:UNSPECIFIED|RETAINED_CHILD|RETAINED_PARENT|MAIN_IMAGE|IMAGE_PATH|IMAGE_MAPPING|STRICT_JOB|PROCESS_TOKEN|PROCESS_SID|TABLE_READER|TABLE_ROW|TABLE_FIELD|TABLE_NATIVE_UNKNOWN|CORE_PEER|TERMINAL_PEER|LOOP_PAIR|UNEXPECTED_UDP|WRONG_PEER_ACCEPTED|NO_ALTERNATE_PEER|OWN_SOCKET_UNUSED)(?:,(?:-1|[0-9]{1,10})){18}(?:,(?:[0-9A-F]{4}|----)){3},(?:-1|0|1)$') -or
@@ -1478,7 +1530,7 @@ jobs:
                 Write-Output $line
               }
             }
-            if ($process.ExitCode -ne 0) { throw 'TERMINAL_GUI_HOSTED_FIXTURE_FAILED' }
+            if ($exitCode -ne 0) { throw 'TERMINAL_GUI_HOSTED_FIXTURE_FAILED' }
             foreach ($marker in $markers) {
               if (@($lines | Where-Object { $_ -ceq $marker }).Count -ne 1) { throw 'TERMINAL_GUI_HOSTED_MARKER_MISSING' }
             }
