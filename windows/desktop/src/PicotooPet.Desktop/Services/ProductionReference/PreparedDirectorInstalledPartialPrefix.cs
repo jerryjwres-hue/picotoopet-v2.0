@@ -16,6 +16,33 @@ internal sealed class PreparedDirectorInstalledPartialPrefix
     private readonly HashSet<string> _directories,_leaves;
     private PreparedDirectorInstalledPartialPrefix(RuntimeFileScope scope,LocalEditorialDirectoryChain root,HashSet<string> directories,HashSet<string> leaves)
     {_scope=scope;_root=root;_directories=directories;_leaves=leaves;}
+    // Terminal only: validate the recorded prefix facts against the held
+    // historical manifest document and retained root identity. No historical
+    // code leaf is read, no current prefix byte/membership claim is made.
+    internal static void RequireRecordedEvidence(RuntimeFileScope scope,string path,
+        PreparedDirectorRuntimeCandidatePins.RuntimeEntry[] entries,JsonElement receipt,CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();path=Local(path);var root=scope.DirectoryFor(path);Require(root.Last.FinalPath==path);
+        PreparedDirectorJson.Exact(receipt,"root_final_path","root_file_id","files_count","dirs_count","bytes","expected_prefix_bytes","full_leaves",
+            "last_leaf_index","last_leaf","last_leaf_actual_bytes","last_leaf_expected_bytes","last_leaf_sha256","next_selected_leaf",
+            "ordered_file_facts_sha256","held_dir_facts_sha256","held_ancestor_count","complete_marker_absent","unexpected_paths_absent","all_no_reparse_ordinary","all_membership_rechecked");
+        Require(Text(receipt,"root_final_path")==path&&Text(receipt,"root_file_id")==Identity(root.Last));
+        var count=(int)Number(receipt,"files_count",1,entries.Length-1);
+        _=Number(receipt,"full_leaves",count,count);_=Number(receipt,"last_leaf_index",count-1,count-1);
+        var relatives=entries.Select(static entry=>(entry.Root switch{"comfy"=>"ComfyUI","python"=>"standalone-env",
+            "site_packages"=>"ComfyUI/.venv/Lib/site-packages",_=>throw new InvalidDataException()})+"/"+entry.RelativePath).ToArray();
+        var dirs=new HashSet<string>(StringComparer.Ordinal){Relative(path,"standalone-env"),Relative(path,"standalone-env/Lib"),
+            Relative(path,"standalone-env/Lib/site-packages"),Relative(path,"ComfyUI")};
+        foreach(var relative in relatives)for(var parent=Path.GetDirectoryName(Relative(path,relative))!;parent!=path;parent=Path.GetDirectoryName(parent)!)dirs.Add(parent);
+        _=Number(receipt,"dirs_count",dirs.Count,dirs.Count);var last=entries[count-1];var bytes=entries.Take(count).Sum(static entry=>entry.Bytes);
+        Require(Text(receipt,"last_leaf")==relatives[count-1]&&Text(receipt,"next_selected_leaf")==relatives[count]&&Text(receipt,"last_leaf_sha256")==last.Sha256);
+        _=Number(receipt,"last_leaf_actual_bytes",last.Bytes,last.Bytes);_=Number(receipt,"last_leaf_expected_bytes",last.Bytes,last.Bytes);
+        _=Number(receipt,"bytes",bytes,bytes);_=Number(receipt,"expected_prefix_bytes",bytes,bytes);_=Number(receipt,"held_ancestor_count",1,128);
+        foreach(var field in new[]{"ordered_file_facts_sha256","held_dir_facts_sha256"})Require(PreparedDirectorRuntimeCandidatePins.IsHash(PreparedDirectorJson.Hash(receipt,field)));
+        foreach(var flag in new[]{"complete_marker_absent","unexpected_paths_absent","all_no_reparse_ordinary","all_membership_rechecked"})Require(receipt.GetProperty(flag).ValueKind==JsonValueKind.True);
+        root.Recheck();
+    }
+
     internal static async Task<PreparedDirectorInstalledPartialPrefix> OpenAsync(RuntimeFileScope scope,string path,
         PreparedDirectorRuntimeCandidatePins.RuntimeEntry[] entries,LocalEditorialIdentity[] originalRoots,JsonElement receipt,CancellationToken ct)
     {

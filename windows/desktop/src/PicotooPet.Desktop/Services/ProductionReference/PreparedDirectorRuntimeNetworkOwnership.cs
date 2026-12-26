@@ -117,6 +117,23 @@ internal static class PreparedDirectorRuntimeNetworkOwnership
         foreach(var row in TcpRows())Require(IsAbortContinuationTcpIdle(parentPid,childPid,row.Owner,row.Port,row.RemotePort,row.State));
         foreach(var row in UdpRows())Require(IsAbortContinuationUdpIdle(parentPid,childPid,row.Owner,row.Port));
     }
+    // Terminal disposition: one combined existing IPv4/v6 TCP/UDP table
+    // census per sample; all historical numeric owners and own disposer are
+    // excluded from activity. No later-incarnation or remote-IP exception.
+    internal static bool IsTerminalTcpIdle(int[] historical,int ownPid,uint owner,int localPort,int remotePort,uint state)
+        =>owner<=int.MaxValue&&localPort is >=0 and <=65535&&remotePort is >=0 and <=65535&&state is >=1 and <=12
+            &&(state is 1 or 11 or 12 || owner!=(uint)ownPid&&!historical.Contains((int)owner)
+                &&localPort is not (Port or LegacyPort)&&remotePort is not (Port or LegacyPort));
+    internal static bool IsTerminalUdpIdle(int[] historical,int ownPid,uint owner,int localPort)
+        =>owner<=int.MaxValue&&localPort is >=0 and <=65535&&owner!=(uint)ownPid&&!historical.Contains((int)owner)
+            &&localPort is not (Port or LegacyPort);
+    internal static void RequireTerminalEndpointsIdle(int[] historical,int ownPid)
+    {
+        Require(ownPid>0&&historical.Length is >0 and <=32&&historical.All(static id=>id>0)
+            &&historical.Distinct().Count()==historical.Length&&!historical.Contains(ownPid));
+        foreach(var row in TcpRows())Require(IsTerminalTcpIdle(historical,ownPid,row.Owner,row.Port,row.RemotePort,row.State));
+        foreach(var row in UdpRows())Require(IsTerminalUdpIdle(historical,ownPid,row.Owner,row.Port));
+    }
     private static IEnumerable<TcpRow> TcpRows()
     {
         var table=ReadTable(true,false);

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Iterator, Sequence
@@ -96,6 +96,62 @@ class Database:
                 raise
             else:
                 connection.commit()
+
+    @contextmanager
+    def terminal_release_transaction(self) -> Iterator[sqlite3.Connection]:
+        """Interrupt-safe write lock for the inactive terminal release only.
+
+        Never unwind a caller's prior transaction. After this call starts an
+        IMMEDIATE transaction, catch interruption and commit failure under the
+        same lock. If the status/cleanup is uncertain, detach the connection
+        before attempting close; subsequent Core operations must reopen it.
+        A successful commit is never refunded, even if its result is lost.
+        """
+        with self._lock:
+            connection = self.connection
+
+            def detach() -> None:
+                self._connection = None
+                # Preserve the initiating failure; no caller may reuse
+                # this unverified connection after a failed close.
+                with suppress(BaseException):
+                    connection.close()
+
+            try:
+                active = connection.in_transaction
+            except BaseException:
+                detach()
+                raise
+            if active:
+                raise RuntimeError("TERMINAL_RELEASE_DB_TRANSACTION_ALREADY_OPEN")
+
+            # No preexisting transaction and no other owner can begin while
+            # this lock is held. Include BEGIN so interruption after SQLite
+            # begins but before Python receives the result is also safe.
+            began = False
+            try:
+                connection.execute("BEGIN IMMEDIATE")
+                began = True
+                yield connection
+                if not connection.in_transaction:
+                    raise RuntimeError("TERMINAL_RELEASE_DB_TRANSACTION_LOST")
+                connection.commit()
+                if connection.in_transaction:
+                    raise RuntimeError("TERMINAL_RELEASE_DB_COMMIT_INCOMPLETE")
+            except BaseException:
+                try:
+                    if connection.in_transaction:
+                        connection.rollback()
+                        if connection.in_transaction:
+                            detach()
+                    elif began:
+                        # State changed to autocommit before we got a clean
+                        # return. Commit may have succeeded. Do not undo it or
+                        # reuse this connection as if the outcome were known.
+                        detach()
+                except BaseException:
+                    detach()
+                raise
 
     def apply_migrations(self) -> None:
         """幂等应用数据库迁移，并兼容部分升级状态。"""

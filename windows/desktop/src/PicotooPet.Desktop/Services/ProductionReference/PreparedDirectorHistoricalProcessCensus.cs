@@ -112,6 +112,71 @@ internal static class PreparedDirectorHistoricalProcessCensus
         }while(Process32NextW(table,ref row));
         Require(Marshal.GetLastWin32Error()==18);return rows.ToArray();
     }
+    // Disposition only. Strict numeric historical PID/PPID, no reuse
+    // exception; no child of the terminal disposer is legitimate. Unknown
+    // relevant image/name is HOLD, not a global claim about unrelated OS rows.
+    internal static bool IsTerminalProcessRowClear(int[] historical,string[] roots,int ownPid,long ownCreation,string ownPath,
+        int pid,int parent,string name,string? reportedPath,long? creation,bool ownVerified)
+    {
+        if(pid<=0||parent<0||string.IsNullOrEmpty(name)||name.Length>255||name.Any(char.IsControl)||name.Contains('\\')||name.Contains('/'))return false;
+        if(historical.Contains(pid)||historical.Contains(parent)||parent==ownPid)return false;
+        if(pid==ownPid)return ownVerified&&creation==ownCreation&&reportedPath==ownPath&&SafeImage(ownPath)
+            &&Path.GetFileName(ownPath).Equals(name,StringComparison.OrdinalIgnoreCase);
+        if(RendererImageName(name))return false;
+        return reportedPath is null||SafeImage(reportedPath)&&!RendererImageName(Path.GetFileName(reportedPath))
+            &&!roots.Any(root=>Inside(reportedPath,root));
+    }
+    // Only the current process gets a retained exact identity; the ordinary
+    // reported paths of other rows are observations used exclusively to deny
+    // a relevant path. Unrelated inaccessible OS processes are not attested.
+    internal sealed class TerminalOwnProcess:IDisposable
+    {
+        private readonly Observation _own;
+        internal int Pid{get;}
+        internal long Creation{get;}
+        internal string Path{get;}
+        internal TerminalOwnProcess(string expectedImage)
+        {
+            Pid=Environment.ProcessId;_own=new Observation(Pid);
+            try
+            {
+                var facts=_own.Facts();Path=Text(facts,"canonical_image_path")!;Creation=Number(facts,"creation_filetime")??0;
+                Require(Path==expectedImage&&Creation>0);
+            }
+            catch{_own.Dispose();throw;}
+        }
+        internal void RequireAbsent(int[] historical,string[] roots)
+        {
+            Require(historical.Length is >0 and <=MaximumHistorical&&historical.All(static id=>id>0)
+                &&historical.Distinct().Count()==historical.Length&&!historical.Contains(Pid)&&roots.Length is >0 and <=128);
+            _own.Recheck();var seen=false;
+            foreach(var row in Snapshot())
+            {
+                if(row.Pid==Pid)
+                {
+                    var facts=_own.Facts();Require(!seen&&IsTerminalProcessRowClear(historical,roots,Pid,Creation,Path,row.Pid,row.Parent,row.Name,
+                        Text(facts,"canonical_image_path"),Number(facts,"creation_filetime"),true));seen=true;continue;
+                }
+                // Reject known related/renderer names before trying any query.
+                Require(IsTerminalProcessRowClear(historical,roots,Pid,Creation,Path,row.Pid,row.Parent,row.Name,null,null,false));
+                var image=ReportedImage(row.Pid);
+                Require(IsTerminalProcessRowClear(historical,roots,Pid,Creation,Path,row.Pid,row.Parent,row.Name,image,null,false));
+            }
+            Require(seen);_own.Recheck();
+        }
+        internal void RequireCurrent()=>_own.Recheck();
+        public void Dispose()=>_own.Dispose();
+    }
+    private static string? ReportedImage(int pid)
+    {
+        using var handle=OpenProcess(0x00100000u|0x1000u,false,(uint)pid);
+        if(handle.IsInvalid||WaitForSingleObject(handle,0)!=258||GetProcessId(handle)!=(uint)pid)return null;
+        var path=new char[32768];var length=(uint)path.Length;
+        if(!QueryFullProcessImageNameW(handle,0,path,ref length)||length is 0 or >=4096)return null;
+        // Even if the unrelated process later exits, a reported relevant path
+        // in this sample remains a denial. Never log unrelated image paths.
+        return new string(path,0,(int)length);
+    }
     private static HeldException Hold(Row row,int expectedPid,long creation,string[] roots,JsonObject? identity=null,int? queryHResult=null)
     {
         var facts=ClassifyHistoricalRow(expectedPid,creation,row.Pid,row.Parent,identity,roots,false);

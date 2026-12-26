@@ -75,6 +75,7 @@ public sealed partial class ProductionSubmissionJournal
                 throw new ProductionWorkerException("MEDIA_FLUX_DRAFT_RECONCILIATION_REQUIRED");
             if (RuntimeMarkerExists())
                 throw new ProductionWorkerException("MEDIA_PREPARED_DIRECTOR_RUNTIME_RECONCILIATION_REQUIRED");
+            RequireTerminalDispositions(null);
             return new(this, file);
         }
         catch { file.Dispose(); throw; }
@@ -143,6 +144,8 @@ public sealed partial class ProductionSubmissionJournal
         if(RuntimeMarkerExists())throw new ProductionWorkerException("MEDIA_PREPARED_DIRECTOR_RUNTIME_RECONCILIATION_REQUIRED");
         if(Directory.EnumerateFiles(_root,"*.submission.json").Any(file=>ReadFile(file).Phase!="Settled"))
             throw new ProductionWorkerException("MEDIA_PENDING_RECONCILIATION");
+        // Terminal candidate lineage is not reusable through a legacy entry.
+        if(revisionDigest is null)RequireTerminalDispositions(manifestSha256);
         var marker=new PreparedDirectorRuntimeMarker(RuntimeMarkerSchema,runId,manifestSha256,revisionDigest,"Prepared");
         gpu.RequireOwnedBy(this);
         using(var file=new FileStream(RuntimeMarkerPath,FileMode.CreateNew,FileAccess.Write,FileShare.None,4096,FileOptions.WriteThrough))

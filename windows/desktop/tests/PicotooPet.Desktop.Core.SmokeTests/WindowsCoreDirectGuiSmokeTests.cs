@@ -18,7 +18,7 @@ namespace PicotooPet.Desktop.Core.SmokeTests;
 
 // Hosted CPU acceptance only. No shipping supervisor, credential reader,
 // renderer permit, owner grant, startup registration, or deployment.
-internal static class WindowsCoreDirectGuiSmokeTests
+internal static partial class WindowsCoreDirectGuiSmokeTests
 {
     private const int Port=8765;
     private const string Ref="refs/heads/validation/windows-core-direct-gui-eval-20261226";

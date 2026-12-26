@@ -15,6 +15,11 @@ internal static class Program
     {
         try
         {
+            if (args is ["--windows-core-terminal-proof-only", var terminalProfile, var terminalSha])
+            {
+                await WindowsCoreDirectGuiSmokeTests.RunTerminalProofAsync(terminalProfile, terminalSha).ConfigureAwait(false);
+                return 0;
+            }
             if (args is ["--windows-core-direct-gui-only", var profile, var sha])
             {
                 await WindowsCoreDirectGuiSmokeTests.RunAsync(profile, sha).ConfigureAwait(false);
@@ -61,6 +66,24 @@ internal static class Program
             {
                 PreparedDirectorRuntimeRecoverySmokeTests.RunReuseRecovery();
                 Console.WriteLine("PREPARED_DIRECTOR_REUSE_RECOVERY=PASS; SYNTHETIC_EXACT_PROOF_AND_TEMP_ARCHIVE_CAS; NO_REAL_MARKER");
+                return 0;
+            }
+            if (args is ["--prepared-director-terminal-current-evidence-only"])
+            {
+                await PreparedDirectorTerminalCurrentEvidenceSmokeTests.RunAsync().ConfigureAwait(false);
+                Console.WriteLine("PREPARED_DIRECTOR_TERMINAL_CURRENT_EVIDENCE=PASS; SYNTHETIC_TEMP_HELD_PROTECTION_AND_TABLE_FACTS; NO_ACTUAL_CENSUS_OR_AUTHORITY");
+                return 0;
+            }
+            if (args is ["--prepared-director-terminal-disposition-binder-only"])
+            {
+                await PreparedDirectorTerminalDispositionBinderSmokeTests.RunAsync().ConfigureAwait(false);
+                Console.WriteLine("PREPARED_DIRECTOR_TERMINAL_DISPOSITION_BINDER=PASS; SYNTHETIC_HELD_TEMP_EVIDENCE; NO_RUNTIME_OR_AUTHORITY");
+                return 0;
+            }
+            if (args is ["--prepared-director-terminal-diagnostic-disposition-only"])
+            {
+                PreparedDirectorTerminalDiagnosticDispositionSmokeTests.Run();
+                Console.WriteLine("PREPARED_DIRECTOR_TERMINAL_DIAGNOSTIC_DISPOSITION=PASS; SYNTHETIC_TEMP_CAS; NO_RUNTIME_OR_AUTHORITY");
                 return 0;
             }
             if (args.Contains("--prepared-director-installed-abort-continuation", StringComparer.Ordinal))

@@ -83,7 +83,7 @@ class OwnerCredentialConfig(BaseModel):
     subject_keys: tuple[str, ...] = Field(min_length=1, max_length=32)
     permissions: tuple[Literal[
         "owner_facts.review", "production.keyframe.full_round", "production.reference.batch",
-        "production.prepared_project",
+        "production.prepared_project", "diagnostic.terminal_disposition",
     ], ...] = ()
     reference_source_grants: tuple[ReferenceSourceGrant, ...] = Field(default=(), max_length=128)
     registry_revision: int = Field(ge=1)
@@ -131,7 +131,7 @@ class OwnerPrincipal(BaseModel):
     subject_keys: tuple[str, ...]
     permissions: tuple[Literal[
         "owner_facts.review", "production.keyframe.full_round", "production.reference.batch",
-        "production.prepared_project",
+        "production.prepared_project", "diagnostic.terminal_disposition",
     ], ...]
     registry_revision: int
 
@@ -162,6 +162,12 @@ def resolve_owner_principal(
         raise OwnerAuthFailure(401, "OWNER_REVIEW_AUTHENTICATION_REQUIRED")
     if hmac.compare_digest(supplied_token.encode("utf-8"), device_token.encode("utf-8")):
         raise OwnerAuthFailure(403, "OWNER_REVIEW_DEVICE_TOKEN_FORBIDDEN")
+    fingerprint = _strict_owner_fingerprint(supplied_token)
+    return _owner_from_fingerprint(fingerprint, registry, now)
+
+
+def _strict_owner_fingerprint(supplied_token: str) -> str:
+    """Common strict bearer grammar; terminal callers need no raw device token."""
     if len(supplied_token) < 43 or len(supplied_token) > 256:
         raise OwnerAuthFailure(401, "OWNER_REVIEW_AUTHENTICATION_REQUIRED")
     if not supplied_token.isascii() or not all(
@@ -169,7 +175,13 @@ def resolve_owner_principal(
     ):
         raise OwnerAuthFailure(401, "OWNER_REVIEW_AUTHENTICATION_REQUIRED")
 
-    fingerprint = owner_token_fingerprint(supplied_token)
+    return owner_token_fingerprint(supplied_token)
+
+
+def _owner_from_fingerprint(
+    fingerprint: str, registry: OwnerReviewRegistry, now: datetime | None,
+) -> OwnerPrincipal:
+    """Resolve only after a trusted caller checked distinct credential domains."""
     matches = [
         entry for entry in registry.credentials
         if hmac.compare_digest(fingerprint, entry.token_sha256)

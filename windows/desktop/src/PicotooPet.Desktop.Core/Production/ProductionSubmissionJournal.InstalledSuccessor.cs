@@ -85,6 +85,7 @@ public sealed partial class ProductionSubmissionJournal
     private void RequireInstalledArchiveLineage(string profileSha,string? predecessor)
     {
         if(!SuccessorSha(profileSha)||predecessor is not null&&!PreparedDirectorJournalPolicy.IsId(predecessor))throw InstalledSuccessorHeld();
+        RequireTerminalDispositions(profileSha);
         var pairs=new Dictionary<string,(byte[]? Marker,byte[]? Intent)>(StringComparer.Ordinal);
         var count=0;
         foreach(var path in Directory.EnumerateFileSystemEntries(_root,CandidateArchivePrefix+"*").Take(MaximumArchiveEntries+1))

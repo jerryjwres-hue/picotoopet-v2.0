@@ -14,6 +14,8 @@
   </ItemGroup>
   <ItemGroup Condition="'$(LocalEditorialEvaluationOnly)' != 'true'">
     <Compile Remove="LocalEditorialEvaluationEntry.cs" />
+    <Compile Include="../PicotooPet.WindowsTerminalSupervisorProof.PrivateSmoke/WindowsTerminalSupervisorProof.cs" Link="WindowsTerminalSupervisorProof.cs" />
+    <Compile Include="../PicotooPet.WindowsTerminalSupervisorProof.PrivateSmoke/TerminalSupervisorNativePair.cs" Link="TerminalSupervisorNativePair.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\PicotooPet.Desktop.Core\PicotooPet.Desktop.Core.csproj" />

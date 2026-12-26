@@ -97,6 +97,36 @@ internal sealed class PreparedDirectorRuntimeCandidatePins : IDisposable
         try{await result.LoadAsync(manifestPath,ct).ConfigureAwait(false);return result;}
         catch{result.Dispose();throw;}
     }
+    internal sealed record DocumentSummary(int MirrorFileCount,long MirrorBytes,string[] OriginalRootPaths,RuntimeEntry[] CopyEntries);
+    // Terminal evidence only. Validate the exact manifest document and declared
+    // closure with the existing metadata validators; never open any named file.
+    internal static async Task<DocumentSummary> ReadDocumentSummaryAsync(RuntimeFileScope scope,string path,string expectedSha,CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();Require(IsHash(expectedSha));path=Local(path);
+        var manifest=scope.Pin(path,null,1,ManifestLimit);Require(manifest.Identity.FinalPath==path);
+        var raw=await manifest.ReadBytesAsync(ManifestLimit,ct).ConfigureAwait(false);Require(PreparedDirectorJson.Digest(raw)==expectedSha);
+        using var doc=PreparedDirectorJson.Parse(raw,ManifestLimit);FinalVideoQaMediaProbe.RejectDuplicates(doc.RootElement);
+        var root=doc.RootElement;PreparedDirectorJson.Exact(root,TopFields);
+        Require(PreparedDirectorJson.Text(root,"schema")==CandidateSchema
+            &&PreparedDirectorJson.Text(root,"producer_profile")==PreparedDirectorProjectRevision.ProducerProfileId
+            &&PreparedDirectorJson.Text(root,"state")=="INSTALLED_BYTE_IDENTITY_CANDIDATE_ONLY_UNRESOLVED");
+        RequireFlag(root,"candidate_only",true);RequireFlag(root,"runtime_readiness_verified",false);
+        RequireFlag(root,"enrollment_allowed",false);RequireFlag(root,"render_or_post_allowed",false);
+        using var data=new PreparedDirectorRuntimeCandidatePins(expectedSha);
+        var roots=root.GetProperty("roots");PreparedDirectorJson.Exact(roots,RootNames);
+        foreach(var name in RootNames)
+        {
+            var directory=Local(PreparedDirectorJson.Text(roots,name));Require(directory==PreparedDirectorJson.Text(roots,name));
+            data._roots.Add(name,directory);
+        }
+        Require(StringComparer.OrdinalIgnoreCase.Equals(data._roots["site_packages"],Path.Combine(data._roots["comfy"],".venv","Lib","site-packages")));
+        foreach(var a in RootNames)foreach(var b in RootNames)
+            if(a!=b&&!(a=="comfy"&&b=="site_packages"))Require(!StringComparer.OrdinalIgnoreCase.Equals(data._roots[a],data._roots[b])
+                &&!data._roots[b].StartsWith(data._roots[a]+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase));
+        ValidateCandidatePolicies(root);data.RequireCounts(root);data.RequireInstalledLayoutOrder();scope.Recheck(ct);
+        return new(data.MirrorFileCount,data.MirrorBytes,data._roots.Values.ToArray(),data._entries.Where(static entry=>entry.Copy).ToArray());
+    }
+
     private async Task LoadAsync(string path,CancellationToken ct)
     {
         path=Local(path);

@@ -37,7 +37,7 @@ permissions:
 jobs:
   windows-ui-preview:
     # Only isolated P0 GUI-fix and localized-executor recovery PRs may build via pull_request.
-    if: github.ref != 'refs/heads/validation/windows-core-offline-eval-20261226' && github.ref != 'refs/heads/validation/windows-core-offline-eval-20261226-r2' && github.ref != 'refs/heads/validation/windows-core-direct-gui-eval-20261226' && (github.event_name != 'pull_request' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle' || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028') || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369'))
+    if: github.ref != 'refs/heads/validation/windows-core-offline-eval-20261226' && github.ref != 'refs/heads/validation/windows-core-offline-eval-20261226-r2' && github.ref != 'refs/heads/validation/windows-core-direct-gui-eval-20261226' && github.ref != 'refs/heads/validation/windows-core-terminal-proof-eval-20261226' && (github.event_name != 'pull_request' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle' || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028') || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369'))
     name: Build and lifecycle-test Windows UI Preview
     runs-on: windows-2025
     timeout-minutes: 60
@@ -1158,3 +1158,402 @@ jobs:
             if ($started -and -not $process.HasExited) { $process.Kill($false); [void]$process.WaitForExit(5000) }
             $process.Dispose()
           }
+
+  terminal-core-proof-evaluation:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/windows-core-terminal-proof-eval-20261226'
+    permissions:
+      contents: read
+      actions: read
+    name: Windows terminal-only CPU evaluation and exact hosted proof
+    runs-on: windows-2025
+    timeout-minutes: 50
+    env:
+      CI: 'true'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Exact isolated terminal-only source and old scope
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $parent = '7b5230b91f62de4e309154acb11b668d52bc4ee4'
+          $head = (git rev-parse HEAD).Trim()
+          $parents = @((git rev-list --parents -n 1 HEAD).Trim().Split(' '))
+          if ($LASTEXITCODE -ne 0 -or $head -cnotmatch '^[0-9a-f]{40}$' -or
+              $parents.Count -ne 2 -or $parents[0] -cne $head -or $parents[1] -cne $parent -or
+              $env:GITHUB_SHA -cne $head -or $env:GITHUB_WORKFLOW_SHA -cne $head -or
+              $env:GITHUB_WORKFLOW_REF -cne 'jerryjwres-hue/picotoopet-v2.0/.github/workflows/windows-ui-preview-release.yml@refs/heads/validation/windows-core-terminal-proof-eval-20261226' -or
+              $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
+              $env:GITHUB_REPOSITORY -cne 'jerryjwres-hue/picotoopet-v2.0' -or
+              $env:GITHUB_REF -cne 'refs/heads/validation/windows-core-terminal-proof-eval-20261226' -or
+              $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {
+            throw 'TERMINAL_EVALUATION_SOURCE_OR_EVENT_MISMATCH'
+          }
+          $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          if ($event.repository.full_name -cne $env:GITHUB_REPOSITORY -or
+              $event.ref -cnotin @('validation/windows-core-terminal-proof-eval-20261226','refs/heads/validation/windows-core-terminal-proof-eval-20261226') -or
+              $event.PSObject.Properties.Name -contains 'pull_request') { throw 'TERMINAL_MANUAL_PAYLOAD' }
+          $pins = [ordered]@{
+              'src' = 'f90afcd6fba0437a47b7dae349249c8f56884779'
+              'src/picotoopet_core' = 'b298d8fbd0976a8d129632cf40214924d0dc89a6'
+              'tests' = 'e5d8a63e9695d16efe926c289d0462a372500501'
+              'windows/desktop/src' = '2c2a6400180b96ffe7e80d7723ff2f8a7e6368f4'
+              'windows/desktop/tests' = 'a1af732a889d80885d35318f69a246dd787648bf'
+              'scripts/windows/core' = '8dce9f790c7d7d2d8b4db8b0f978ba686e56940d'
+              'pyproject.toml' = '048ff971e9bb6214a8a02f67b5a4d5f4bb9dfc3d'
+              'tests/integration/windows_core_terminal_proof_child.py' = '9e95503da99ce491b4399effaebc8e65bd021c84'
+              'contracts' = 'b13814015a3367d4c5aa30b7917aeeac275a9dfe'
+          }
+          foreach ($pin in $pins.GetEnumerator()) {
+            $actual = (git rev-parse "HEAD:$($pin.Key)").Trim()
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $pin.Value) { throw "TERMINAL_SOURCE_PIN_MISMATCH: $($pin.Key)" }
+          }
+          $allowed = @(
+            'A:scripts/windows/core/prepare_terminal_proof_evaluation.py',
+            'A:src/picotoopet_core/config/windows_owner_creation.py',
+            'A:src/picotoopet_core/config/windows_owner_provisioning.py',
+            'A:src/picotoopet_core/config/windows_owner_registry.py',
+            'A:src/picotoopet_core/production/private_terminal_app.py',
+            'A:src/picotoopet_core/production/private_terminal_pair_io.py',
+            'A:src/picotoopet_core/production/private_terminal_pair_win32.py',
+            'A:src/picotoopet_core/production/private_terminal_parent_proof.py',
+            'A:src/picotoopet_core/production/private_terminal_socket_bridge.py',
+            'A:src/picotoopet_core/production/terminal_disposition_release.py',
+            'A:src/picotoopet_core/security/windows_console_diagnostic_lease.py',
+            'A:src/picotoopet_core/security/windows_console_session_capture.py',
+            'A:src/picotoopet_core/security/windows_held_path_capture.py',
+            'A:src/picotoopet_core/security/windows_local_console.py',
+            'A:src/picotoopet_core/security/windows_owner_dpapi.py',
+            'A:tests/integration/windows_core_terminal_proof_child.py',
+            'A:tests/production/test_private_terminal_app.py',
+            'A:tests/production/test_private_terminal_hosted_child_source.py',
+            'A:tests/production/test_private_terminal_pair_io.py',
+            'A:tests/production/test_private_terminal_pair_win32_source.py',
+            'A:tests/production/test_private_terminal_parent_proof.py',
+            'A:tests/production/test_private_terminal_socket_bridge_source.py',
+            'A:tests/production/test_terminal_disposition_release.py',
+            'A:tests/security/test_windows_console_diagnostic_lease.py',
+            'A:tests/security/test_windows_console_session_capture.py',
+            'A:tests/security/test_windows_held_path_capture.py',
+            'A:tests/security/test_windows_local_console_evidence.py',
+            'A:tests/security/test_windows_owner_ancestor_policy.py',
+            'A:tests/security/test_windows_owner_creation.py',
+            'A:tests/security/test_windows_owner_creation_parent.py',
+            'A:tests/security/test_windows_owner_creation_rename.py',
+            'A:tests/security/test_windows_owner_dpapi.py',
+            'A:tests/security/test_windows_owner_dpapi_protect.py',
+            'A:tests/security/test_windows_owner_provisioning.py',
+            'A:tests/security/test_windows_owner_registry.py',
+            'A:windows/desktop/src/PicotooPet.Desktop.Core/Production/PreparedDirectorTerminalDiagnosticDisposition.cs',
+            'A:windows/desktop/src/PicotooPet.Desktop.Core/Production/ProductionSubmissionJournal.TerminalDisposition.cs',
+            'A:windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorTerminalCurrentEvidence.cs',
+            'A:windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorTerminalDispositionBinder.cs',
+            'A:windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorTerminalCurrentEvidenceSmokeTests.cs',
+            'A:windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorTerminalDiagnosticDispositionSmokeTests.cs',
+            'A:windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorTerminalDispositionBinderSmokeTests.cs',
+            'A:windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/WindowsCoreTerminalProofSmokeTests.cs',
+            'A:windows/desktop/tests/PicotooPet.WindowsTerminalSupervisorProof.PrivateSmoke/PicotooPet.WindowsTerminalSupervisorProof.PrivateSmoke.csproj',
+            'A:windows/desktop/tests/PicotooPet.WindowsTerminalSupervisorProof.PrivateSmoke/Program.cs',
+            'A:windows/desktop/tests/PicotooPet.WindowsTerminalSupervisorProof.PrivateSmoke/TerminalSupervisorNativePair.cs',
+            'A:windows/desktop/tests/PicotooPet.WindowsTerminalSupervisorProof.PrivateSmoke/WindowsTerminalSupervisorProof.cs',
+            'M:.github/workflows/windows-ui-preview-release.yml',
+            'M:scripts/windows/core/Get-PinnedCorePython.ps1',
+            'M:src/picotoopet_core/db/database.py',
+            'M:src/picotoopet_core/security/owner_principal.py',
+            'M:windows/desktop/src/PicotooPet.Desktop.Core/Production/ProductionSubmissionJournal.InstalledSuccessor.cs',
+            'M:windows/desktop/src/PicotooPet.Desktop.Core/Production/ProductionSubmissionJournal.cs',
+            'M:windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorHistoricalProcessCensus.cs',
+            'M:windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorInstalledAbortContinuationProof.cs',
+            'M:windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorInstalledLaunchProfile.cs',
+            'M:windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorInstalledPartialPrefix.cs',
+            'M:windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCandidateCommand.cs',
+            'M:windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCandidatePins.cs',
+            'M:windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeNetworkOwnership.cs',
+            'M:windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj',
+            'M:windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorInstalledAbortContinuationSmokeTests.cs',
+            'M:windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/Program.cs',
+            'M:windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/WindowsCoreDirectGuiSmokeTests.cs'
+          )
+          $changes = @(git diff --no-renames --name-status $parent HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changes.Count -ne $allowed.Count) { throw 'TERMINAL_CHANGED_PATH_COUNT' }
+          $actual = @($changes | ForEach-Object { $_.Replace([char]9,[char]58) })
+          if (@(Compare-Object ($allowed | Sort-Object) ($actual | Sort-Object) -CaseSensitive).Count -ne 0 -or
+              @(git status --porcelain).Count -ne 0) { throw 'TERMINAL_CHANGED_PATHS' }
+          Write-Output "WINDOWS_CORE_TERMINAL_EXACT_SOURCE=PASS; SOURCE=$head; CLOSED_REVIEWED_UNION"
+      - name: Exact immutable Astral Python 3.12.13 x64 isolated standalone only
+        id: python
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          & ./scripts/windows/core/Get-PinnedCorePython.ps1
+      - name: Exact prior official CPU artifact only (no resolver)
+        id: artifact
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $repo = 'jerryjwres-hue/picotoopet-v2.0'
+          $id = 17930724734
+          $meta = gh api "repos/$repo/actions/artifacts/$id" | ConvertFrom-Json
+          $digest = '84c88bd61d521f999baf45a1f651a25d9b95ed7a054abbd131103baacd3e5766'
+          if ($LASTEXITCODE -ne 0 -or $meta.id -ne $id -or $meta.expired -or
+              $meta.size_in_bytes -ne 28394944 -or $meta.digest -cne "sha256:$digest" -or
+              $meta.workflow_run.id -ne 51998149480 -or
+              $meta.workflow_run.head_sha -cne 'b275ef2d019f29ea397774b62525fbb43cfa5218') {
+            throw 'TERMINAL_OFFICIAL_786_ARTIFACT_METADATA'
+          }
+          $root = Join-Path $env:RUNNER_TEMP ('terminal-evaluation-artifact-' + [Guid]::NewGuid().ToString('N'))
+          if (Test-Path -LiteralPath $root) { throw 'TERMINAL_ARTIFACT_ROOT_EXISTS' }
+          [void][IO.Directory]::CreateDirectory($root)
+          $zip = Join-Path $root 'official-786.zip'
+          gh api "repos/$repo/actions/artifacts/$id/zip" > $zip
+          if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath $zip).Length -ne 28394944 -or
+              (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne $digest) {
+            throw 'TERMINAL_OFFICIAL_786_ARTIFACT_HASH'
+          }
+          Remove-Item Env:GH_TOKEN
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "archive=$zip" -Encoding utf8
+          Write-Output 'WINDOWS_CORE_TERMINAL_786_ARTIFACT=PASS; EXACT_PRIOR_HASH; NO_RESOLVER'
+      - name: One offline first-party replacement, exact test and runtime closure
+        id: stage
+        shell: pwsh
+        timeout-minutes: 18
+        env:
+          PYTHON_EXACT: ${{ steps.python.outputs.python_path }}
+          PYTHON_ROOT: ${{ steps.python.outputs.python_root }}
+          OFFICIAL_ZIP: ${{ steps.artifact.outputs.archive }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not [IO.Path]::IsPathFullyQualified($env:PYTHON_EXACT) -or
+              -not (Test-Path -LiteralPath $env:PYTHON_EXACT -PathType Leaf)) { throw 'TERMINAL_PINNED_PYTHON_MISSING' }
+          $PSNativeCommandUseErrorActionPreference = $false
+          $lines = @(& $env:PYTHON_EXACT -I -B scripts/windows/core/prepare_terminal_proof_evaluation.py --repo $env:GITHUB_WORKSPACE --artifact $env:OFFICIAL_ZIP --python-root $env:PYTHON_ROOT 2>&1 | ForEach-Object { $_.ToString() })
+          $code = $LASTEXITCODE
+          $lines | Write-Output
+          if ($code -ne 0) { throw 'TERMINAL_OFFLINE_NEW_WHEEL_FAILED' }
+          foreach ($marker in @(
+            'WINDOWS_CORE_BUILDER_UV_EXECUTABLE=PASS; OWN_VENV_WHEEL_HASH; EXACT_LOOKUP',
+            'WINDOWS_CORE_TERMINAL_FIRST_PARTY=PASS; ONE_OFFLINE_WHEEL; EXACT_16_MEMBER_DELTA; DEPENDENCIES_UNCHANGED',
+            'WINDOWS_CORE_TERMINAL_PYTHON_TESTS=PASS; EXACT_OFFLINE_NEW_WHEEL; TWO_POSIX_ONLY_EXCLUSIONS',
+            'WINDOWS_CORE_TERMINAL_OFFLINE_SLOT=PASS; EXACT_62_RUNTIME_WHEELS; PRIVATE_STANDALONE; NO_RESOLVER'
+          )) {
+            if (@($lines | Where-Object { $_ -ceq $marker }).Count -ne 1) { throw 'TERMINAL_OFFLINE_LITERAL_MARKER_MISSING' }
+          }
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: windows/desktop/global.json
+      - name: Strict ordinary build and exact 27 old plus 3 new synthetic regression targets
+        shell: pwsh
+        timeout-minutes: 18
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $project = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj'
+          dotnet build $project --configuration Release --nologo --no-incremental -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'TERMINAL_ORDINARY_STRICT_BUILD_FAILED' }
+          foreach ($case in @(
+            @('--prepared-director-native-only','PREPARED_DIRECTOR_NATIVE_CONTRACT=PASS; SYNTHETIC_ONLY; NO_RENDERER'),
+            @('--prepared-director-journal-only','PREPARED_DIRECTOR_JOURNAL=PASS; SYNTHETIC_ONLY; NO_RENDERER'),
+            @('--prepared-director-availability-only','PREPARED_DIRECTOR_AVAILABILITY_CODEC=PASS; SYNTHETIC_ED25519; NO_LIVE_AUTHORITY'),
+            @('--prepared-director-claim-only','PREPARED_DIRECTOR_CLAIM_CODEC=PASS; SYNTHETIC_ED25519; NO_LIVE_AUTHORITY'),
+            @('--prepared-director-reservation-only','PREPARED_DIRECTOR_RESERVATION_CODEC=PASS; SYNTHETIC_ED25519; NO_LIVE_AUTHORITY'),
+            @('--prepared-director-terminal-only','PREPARED_DIRECTOR_TERMINAL_CODEC=PASS; SYNTHETIC_ED25519; NO_LIVE_AUTHORITY'),
+            @('--prepared-director-renderer-wire-only','PREPARED_DIRECTOR_RENDERER_WIRE=PASS; SYNTHETIC_MOCK_TRANSPORT; NO_RENDERER'),
+            @('--prepared-director-completion-only','PREPARED_DIRECTOR_COMPLETION=PASS; SYNTHETIC_MOCK_CORE; NO_RENDERER'),
+            @('--prepared-director-continuation-only','PREPARED_DIRECTOR_CONTINUATION_CODEC=PASS; SYNTHETIC_ED25519; NO_LIVE_AUTHORITY'),
+            @('--prepared-director-retry-codec-only','PREPARED_DIRECTOR_RETRY_CODEC=PASS; SYNTHETIC_ED25519; NO_LIVE_AUTHORITY'),
+            @('--prepared-director-retry-completion-only','PREPARED_DIRECTOR_RETRY_COMPLETION=PASS; SYNTHETIC_MOCK_CORE; NO_RENDERER'),
+            @('--prepared-director-core-transport-only','PREPARED_DIRECTOR_CORE_TRANSPORT=PASS; FAKE_HTTP_HANDLER_ONLY; NO_LIVE_AUTHORITY'),
+            @('--prepared-director-host-bridge-only','PREPARED_DIRECTOR_HOST_BRIDGE=PASS; FAKE_CORE_AND_RENDERER; TEMP_ONLY; NO_LIVE_AUTHORITY'),
+            @('--prepared-director-local-selection-only','PREPARED_DIRECTOR_LOCAL_SELECTION=PASS; PINNED_TEMP_ONLY; NO_RUNTIME_OR_AUTHORITY'),
+            @('--prepared-director-runtime-candidate-only','PREPARED_DIRECTOR_RUNTIME_CANDIDATE=PASS; PINNED_TEMP_SNAPSHOT_AND_MARKER; NO_RUNTIME_EXECUTED'),
+            @('--prepared-director-runtime-recovery-only','PREPARED_DIRECTOR_RUNTIME_RECOVERY=PASS; SYNTHETIC_FIRST_FAILURE_AND_TEMP_ARCHIVE_CAS; NO_RUNTIME_OR_REAL_MARKER'),
+            @('--prepared-director-reviewed-host-security-only','PREPARED_DIRECTOR_REVIEWED_HOST_SECURITY=PASS; SYNTHETIC_PIN_AND_TEMP_FILE_CUSTODY; NO_PROVIDER_LOADED'),
+            @('--prepared-director-reuse-recovery-only','PREPARED_DIRECTOR_REUSE_RECOVERY=PASS; SYNTHETIC_EXACT_PROOF_AND_TEMP_ARCHIVE_CAS; NO_REAL_MARKER'),
+            @('--prepared-director-startup-progress-only','PREPARED_DIRECTOR_STARTUP_PROGRESS=PASS; SYNTHETIC_MONOTONIC_AND_TEMP_SIDECAR; NO_RUNTIME'),
+            @('--prepared-director-clean-stop-successor-only','PREPARED_DIRECTOR_CLEAN_STOP_SUCCESSOR=PASS; SYNTHETIC_CROSS_BUILD_AND_TEMP_CUSTODY; NO_RUNTIME_OR_AUTHORITY'),
+            @('--prepared-director-diagnostic-history-only','PREPARED_DIRECTOR_DIAGNOSTIC_HISTORY=PASS; SYNTHETIC_BOUNDED_CHAIN_AND_TEMP_CUSTODY; NO_RUNTIME_OR_AUTHORITY'),
+            @('--prepared-director-bootstrap-milestones-only','PREPARED_DIRECTOR_BOOTSTRAP_MILESTONES=PASS; SYNTHETIC_CLOSED_BOUNDED_MARKERS; NO_RUNTIME'),
+            @('--prepared-director-installed-launch-profile-only','PREPARED_DIRECTOR_INSTALLED_LAUNCH_PROFILE=PASS; SYNTHETIC_PINNED_LAYOUT; NO_RUNTIME_OR_AUTHORITY'),
+            @('--prepared-director-installed-mapped-module-only','PREPARED_DIRECTOR_INSTALLED_MAPPED_MODULE=PASS; HOSTED_READ_ONLY_IMAGE_AND_EXACT_PIN; NO_RUNTIME'),
+            @('--prepared-director-installed-profile-recovery-only','PREPARED_DIRECTOR_INSTALLED_PROFILE_RECOVERY=PASS; SYNTHETIC_BEFORE_PERMIT_AND_TEMP_ARCHIVE_CAS; NO_RUNTIME_OR_AUTHORITY'),
+            @('--prepared-director-installed-recovered-successor','PREPARED_DIRECTOR_INSTALLED_RECOVERED_SUCCESSOR=PASS; SYNTHETIC_ARCHIVE_CHAIN_AND_ONE_USE; NO_RUNTIME_OR_AUTHORITY'),
+            @('--prepared-director-installed-abort-continuation','PREPARED_DIRECTOR_INSTALLED_ABORT_CONTINUATION=PASS; EXACT_TEMP_PREFIX_AND_ONE_USE; ACTUAL_HOSTED_PROCESS_IDENTITY; NO_RUNTIME_OR_AUTHORITY'),
+            @('--prepared-director-terminal-current-evidence-only','PREPARED_DIRECTOR_TERMINAL_CURRENT_EVIDENCE=PASS; SYNTHETIC_TEMP_HELD_PROTECTION_AND_TABLE_FACTS; NO_ACTUAL_CENSUS_OR_AUTHORITY'),
+            @('--prepared-director-terminal-disposition-binder-only','PREPARED_DIRECTOR_TERMINAL_DISPOSITION_BINDER=PASS; SYNTHETIC_HELD_TEMP_EVIDENCE; NO_RUNTIME_OR_AUTHORITY'),
+            @('--prepared-director-terminal-diagnostic-disposition-only','PREPARED_DIRECTOR_TERMINAL_DIAGNOSTIC_DISPOSITION=PASS; SYNTHETIC_TEMP_CAS; NO_RUNTIME_OR_AUTHORITY')
+          )) {
+            $lines = @(dotnet run --project $project --configuration Release --no-build -- $case[0] 2>&1 | ForEach-Object { $_.ToString() })
+            $code = $LASTEXITCODE
+            if ($code -ne 0 -or @($lines | Where-Object { $_ -ceq $case[1] }).Count -ne 1) { throw "TERMINAL_NATIVE_TARGET_NOT_PROVEN: $($case[0]); EXIT=$code" }
+            if ($case[0] -ceq '--prepared-director-installed-mapped-module-only') {
+              $mapped = 'PREPARED_DIRECTOR_MAPPED_MODULE_FIXTURE=MEM_IMAGE; CANONICAL_NT_PATH; NO_EXECUTE'
+              if (@($lines | Where-Object { $_ -ceq $mapped }).Count -ne 1) { throw 'TERMINAL_ACTUAL_NOEXECUTE_MAP_MISSING' }
+              Write-Output $mapped
+            }
+            Write-Output $case[1]
+          }
+          $global:LASTEXITCODE = 0
+          Write-Output 'WINDOWS_CORE_TERMINAL_30_NATIVE_SYNTHETIC_TARGETS=PASS; NO_REAL_RENDERER; NO_LIVE_AUTHORITY'
+      - name: Strict pure cross-language supervisor fixture and malformed peer regression
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $project = 'windows/desktop/tests/PicotooPet.WindowsTerminalSupervisorProof.PrivateSmoke/PicotooPet.WindowsTerminalSupervisorProof.PrivateSmoke.csproj'
+          dotnet build $project --configuration Release --nologo -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'TERMINAL_PURE_STRICT_BUILD_FAILED' }
+          $lines = @(dotnet run --project $project --configuration Release --no-build 2>&1 | ForEach-Object { $_.ToString() })
+          $code = $LASTEXITCODE
+          $marker = 'TERMINAL_SUPERVISOR_PROOF=PASS; SYNTHETIC_CASES=209; REAL_TRANSPORT=ABSENT; NO_AUTHORITY'
+          if ($code -ne 0 -or @($lines | Where-Object { $_ -ceq $marker }).Count -ne 1) { throw 'TERMINAL_PURE_PROOF_NOT_PROVEN' }
+          Write-Output $marker
+      - name: Strict fresh Windows GUI smoke apphost
+        id: smoke
+        shell: pwsh
+        timeout-minutes: 7
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $gui = Join-Path $env:RUNNER_TEMP ('terminal-proof-gui-fixture-' + [Guid]::NewGuid().ToString('N'))
+          if (Test-Path -LiteralPath $gui) { throw 'TERMINAL_APPHOST_ROOT_EXISTS' }
+          dotnet build windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --nologo --no-incremental -warnaserror -p:PreparedDirectorOwnedRuntimeHostedGuiFixture=true -o $gui
+          if ($LASTEXITCODE -ne 0) { throw 'TERMINAL_GUI_STRICT_BUILD_FAILED' }
+          $apphost = Join-Path $gui 'PicotooPet.Desktop.Core.SmokeTests.exe'
+          if (-not (Test-Path -LiteralPath $apphost -PathType Leaf)) { throw 'TERMINAL_APPHOST_MISSING' }
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "apphost=$apphost" -Encoding utf8
+      - name: Actual single GUI terminal-only Core and same-socket TEMP binder proof
+        shell: pwsh
+        timeout-minutes: 6
+        env:
+          APPHOST: ${{ steps.smoke.outputs.apphost }}
+          PROFILE: ${{ steps.stage.outputs.profile }}
+          PROFILE_SHA: ${{ steps.stage.outputs.profile_sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $file = Get-Item -LiteralPath $env:APPHOST
+          if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+              $file.Name -cne 'PicotooPet.Desktop.Core.SmokeTests.exe' -or $file.Length -lt 512 -or
+              $file.Length -gt 67108864 -or $env:PROFILE_SHA -cnotmatch '^[0-9a-f]{64}$') { throw 'TERMINAL_APPHOST_OR_PROFILE' }
+          $image = [IO.File]::ReadAllBytes($file.FullName)
+          if ([BitConverter]::ToUInt16($image,0) -ne 0x5a4d) { throw 'TERMINAL_APPHOST_MZ' }
+          $pe = [BitConverter]::ToInt32($image,0x3c)
+          if ($pe -lt 64 -or $pe -gt $image.Length-96 -or [BitConverter]::ToUInt32($image,$pe) -ne 0x4550 -or
+              [BitConverter]::ToUInt16($image,$pe+4) -ne 0x8664 -or
+              ([BitConverter]::ToUInt16($image,$pe+22) -band 0x2000) -ne 0 -or
+              [BitConverter]::ToUInt16($image,$pe+24) -ne 0x20b -or
+              [BitConverter]::ToUInt32($image,$pe+40) -eq 0 -or
+              [BitConverter]::ToUInt16($image,$pe+92) -ne 2) { throw 'TERMINAL_ACTUAL_GUI_PE_REQUIRED' }
+          Write-Output 'WINDOWS_CORE_TERMINAL_GUI_PE=PASS; AMD64_WINEXE'
+          $start = [Diagnostics.ProcessStartInfo]::new($file.FullName)
+          $start.WorkingDirectory = $file.DirectoryName
+          $start.UseShellExecute = $false
+          $start.CreateNoWindow = $true
+          $start.RedirectStandardOutput = $true
+          $start.RedirectStandardError = $true
+          $start.ArgumentList.Add('--windows-core-terminal-proof-only')
+          $start.ArgumentList.Add($env:PROFILE)
+          $start.ArgumentList.Add($env:PROFILE_SHA)
+          $process = [Diagnostics.Process]::new()
+          $process.StartInfo = $start
+          $started = $false
+          try {
+            $started = $process.Start()
+            if (-not $started) { throw 'TERMINAL_GUI_APPHOST_START' }
+            $out = $process.StandardOutput.ReadToEndAsync()
+            $err = $process.StandardError.ReadToEndAsync()
+            if (-not $process.WaitForExit(285000)) { throw 'TERMINAL_GUI_APPHOST_TIMEOUT' }
+            if (-not [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($out,$err),10000)) { throw 'TERMINAL_GUI_APPHOST_DRAIN' }
+            $stdout = $out.GetAwaiter().GetResult()
+            $stderr = $err.GetAwaiter().GetResult()
+            if ($stdout.Length -gt 16384 -or $stderr.Length -gt 65536) { throw 'TERMINAL_GUI_APPHOST_OUTPUT_LIMIT' }
+            $markers = @(
+              'WINDOWS_CORE_TERMINAL_PROOF_PREPERMIT=PASS; ACTUAL_GUI_JOB; EXACT_DUPLICATED_PAIR; NO_LISTENER',
+              'WINDOWS_CORE_TERMINAL_PROOF_TRANSACTION=PASS; ONE_SOCKET; FOUR_ACTUAL_TEMP_BINDER_CALLBACKS; ONE_SYNTHETIC_GESTURE; PAIR_EOF',
+              'WINDOWS_CORE_TERMINAL_PROOF=PASS; ACTUAL_PYTHONW; STRICT_JOB; SAME_SOCKET; FOUR_BINDER_CHECKS; SYNTHETIC_ONLY; NO_PRODUCTION_AUTHORITY'
+            )
+            $lines = @($stdout -split '\r?\n')
+            # Emit only exact fixed markers and closed sanitized stage/size/hash.
+            foreach ($line in $lines) {
+              if ($line -cin $markers -or
+                  $line -cmatch '^WINDOWS_CORE_TERMINAL_PROOF_(?:PARENT_ERROR|CHILD_ERROR_STAGE)=[A-Z_]{1,48}$' -or
+                  $line -cmatch '^WINDOWS_CORE_TERMINAL_PROOF_STDERR_BYTES=[0-9]{1,5}; COMPLETE=(True|False); SHA256=[0-9a-f]{64}$' -or
+                  $line -cin @('WINDOWS_CORE_TERMINAL_PROOF_PAIR_CLOSURE_UNVERIFIED','WINDOWS_CORE_TERMINAL_PROOF_TEARDOWN_UNVERIFIED')) {
+                Write-Output $line
+              }
+            }
+            if ($process.ExitCode -ne 0) { throw 'TERMINAL_GUI_HOSTED_FIXTURE_FAILED' }
+            foreach ($marker in $markers) {
+              if (@($lines | Where-Object { $_ -ceq $marker }).Count -ne 1) { throw 'TERMINAL_GUI_HOSTED_MARKER_MISSING' }
+            }
+            if (@($lines | Where-Object { $_ -cmatch '^WINDOWS_CORE_TERMINAL_PROOF_STDERR_BYTES=[0-9]{1,5}; COMPLETE=True; SHA256=[0-9a-f]{64}$' }).Count -ne 1) {
+              throw 'TERMINAL_GUI_COMPLETE_DIAGNOSTIC_MISSING'
+            }
+          } finally {
+            if ($started -and -not $process.HasExited) { $process.Kill($false); [void]$process.WaitForExit(5000) }
+            $process.Dispose()
+          }
+      - name: Reverify closed evaluation evidence after actual hosted proof
+        shell: pwsh
+        env:
+          EVIDENCE: ${{ steps.stage.outputs.evidence_root }}
+          EVIDENCE_MANIFEST_SHA: ${{ steps.stage.outputs.evidence_manifest_sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Get-Item -LiteralPath $env:EVIDENCE
+          if (-not $root.PSIsContainer -or ($root.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+              -not $root.FullName.StartsWith($env:RUNNER_TEMP + [IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)) { throw 'TERMINAL_EVIDENCE_ROOT' }
+          $manifestFile = Get-Item -LiteralPath (Join-Path $root.FullName 'manifest.json')
+          if ($manifestFile.PSIsContainer -or ($manifestFile.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+              $env:EVIDENCE_MANIFEST_SHA -cnotmatch '^[a-f0-9]{64}$' -or
+              (Get-FileHash -LiteralPath $manifestFile.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:EVIDENCE_MANIFEST_SHA) { throw 'TERMINAL_EVIDENCE_MANIFEST_SHA' }
+          $manifest = Get-Content -LiteralPath $manifestFile.FullName -Raw | ConvertFrom-Json
+          if ($manifest.schema -cne 'windows_core_terminal_evaluation_manifest.v1' -or
+              $manifest.source_head -cne $env:GITHUB_SHA -or $manifest.source_ref -cne $env:GITHUB_REF -or
+              $manifest.github_run_id -cne $env:GITHUB_RUN_ID -or $manifest.github_run_attempt -ne 1 -or
+              $manifest.prior_artifact_id -ne 17930724734 -or $manifest.user_install_allowed -ne $false -or
+              $manifest.production_authority -ne $false -or $manifest.actual_owner_provisioning -ne $false -or
+              $manifest.runtime_readiness_verified -ne $false -or @($manifest.member_delta).Count -ne 16 -or
+              @($manifest.wheel_records.runtime).Count -ne 62 -or @($manifest.wheel_records.build).Count -ne 1 -or
+              @($manifest.wheel_records.acceptance).Count -ne 6 -or @($manifest.wheel_records.acceptance_union).Count -ne 66 -or
+              @($manifest.files).Count -ne 6) { throw 'TERMINAL_EVIDENCE_SCOPE' }
+          $expected = @('manifest.json','runtime.lock','build.lock','acceptance.lock','acceptance-union.lock','SCOPE.txt',$manifest.new_core.file)
+          $actual = @(Get-ChildItem -LiteralPath $root.FullName -Force)
+          if ($actual.Count -ne $expected.Count -or @(
+              Compare-Object ($expected | Sort-Object) ($actual.Name | Sort-Object) -CaseSensitive).Count -ne 0) {
+            throw 'TERMINAL_EVIDENCE_EXTRA_LEAF'
+          }
+          $fileRows = @($manifest.files | ForEach-Object { $_.path })
+          if ($fileRows.Count -ne 6 -or @($fileRows | Sort-Object -Unique -CaseSensitive).Count -ne 6 -or
+              @(Compare-Object ($fileRows | Sort-Object) (@($expected | Where-Object { $_ -cne 'manifest.json' }) | Sort-Object) -CaseSensitive).Count -ne 0) {
+            throw 'TERMINAL_EVIDENCE_ROW_SET'
+          }
+          foreach ($row in $manifest.files) {
+            if ($row.path -cnotin $expected -or $row.path -ceq 'manifest.json') { throw 'TERMINAL_EVIDENCE_ROW' }
+            $item = Get-Item -LiteralPath (Join-Path $root.FullName $row.path)
+            if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+                $item.Length -ne $row.bytes -or (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $row.sha256) {
+              throw 'TERMINAL_EVIDENCE_HASH'
+            }
+          }
+          $project = Get-Item -LiteralPath (Join-Path $root.FullName $manifest.new_core.file)
+          if ($project.Length -ne $manifest.new_core.bytes -or
+              (Get-FileHash -LiteralPath $project.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $manifest.new_core.sha256) {
+            throw 'TERMINAL_EVIDENCE_PROJECT_BIND'
+          }
+          Write-Output 'WINDOWS_CORE_TERMINAL_EVIDENCE=PASS; ONE_FIRST_PARTY_WHEEL; EXACT_LOCKS; NO_USER_INSTALL'
+      - name: Upload evaluation-only wheel and closure evidence
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-core-terminal-evaluation-${{ github.sha }}
+          path: ${{ steps.stage.outputs.evidence_root }}
+          if-no-files-found: error
+          retention-days: 7

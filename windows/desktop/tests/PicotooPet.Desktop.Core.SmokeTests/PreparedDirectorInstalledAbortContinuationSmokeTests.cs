@@ -50,7 +50,14 @@ internal static class PreparedDirectorInstalledAbortContinuationSmokeTests
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CreateHardLink(string newName,string existingName,IntPtr reserved);
 #pragma warning restore SYSLIB1054
-    internal static bool Active=>_open is not null;
+    private static Func<string,string,ProductionSubmissionJournal,string,string,string,string,Task>? _terminalFixture;
+    internal static bool Active=>_open is not null||_terminalFixture is not null;
+    internal static void RunTerminalFixture(Func<string,string,ProductionSubmissionJournal,string,string,string,string,Task> run)
+    {
+        _terminalFixture=run;
+        try{PreparedDirectorInstalledRecoveredSuccessorSmokeTests.Run();}
+        finally{_terminalFixture=null;_original=null;}
+    }
     internal static string OriginalManifestPath=>_original??throw new InvalidOperationException("synthetic manifest absent");
     internal static string OriginalManifestDigest=>HashFile(OriginalManifestPath);
     internal static void InitializeManifest(string root)=>_original=PreparedDirectorRuntimeCandidateSmokeTests.CreateAbortContinuationManifest(root);
@@ -290,6 +297,12 @@ internal static class PreparedDirectorInstalledAbortContinuationSmokeTests
             ["aborted_precheck_sha256"]=HashFile(precheckPath),["aborted_progress_verification_sha256"]=HashFile(verifierPath),
             ["partial_observation_path"]=prefixPath,["partial_observation_sha256"]=HashFile(prefixPath),["post_observation_path"]=postPath,
             ["post_observation_sha256"]=HashFile(postPath)};
+        if(_terminalFixture is not null)
+        {
+            Write(pinPath,NewPin());
+            await _terminalFixture(root,journalRoot,journal,profilePath,pinPath,usePath,fresh).ConfigureAwait(false);
+            return;
+        }
         var desktop=typeof(P0MediaWorkerHost).Assembly;var profileType=desktop.GetType("PicotooPet.Desktop.Services.ProductionReference.PreparedDirectorInstalledLaunchProfile")!;
         var profileOpen=profileType.GetMethod("OpenAsync",BindingFlags.NonPublic|BindingFlags.Static)!;
         var profileTask=(Task)profileOpen.Invoke(null,[profilePath,profileSha,CancellationToken.None])!;await profileTask.ConfigureAwait(false);

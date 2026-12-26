@@ -32,6 +32,16 @@ internal static class PreparedDirectorRuntimeCandidateCommand
         string historyPin,string historyPinSha,CancellationToken ct)
         =>RunCoreAsync(manifest,expectedSha,snapshotRoot,root,historyPin,historyPinSha,ct,diagnosticHistory:true);
 
+    // Candidate-only terminal gate before descriptor-selected model/runtime pins.
+    internal static async Task RequireInstalledCandidateAdmissionAsync(ProductionSubmissionJournal journal,ProductionSubmissionJournal.GpuLease gpu,
+        RuntimeFileScope descriptorScope,string manifest,string expectedSha,CancellationToken ct)
+    {
+        journal.RequireCandidateRuntimeAdmission(gpu,expectedSha);
+        var descriptor=await PreparedDirectorInstalledLaunchProfile.ReadDescriptorAsync(descriptorScope,manifest,expectedSha,ct).ConfigureAwait(false);
+        journal.RequireCandidateRuntimeAdmission(gpu,descriptor.OriginalSha256);
+        descriptorScope.Recheck(ct);
+    }
+
     internal static async Task<int> RunInstalledProfileAsync(string manifest,string expectedSha,string root,
         string approvalPin,string approvalSha,CancellationToken ct,bool recoveredSuccessor=false,bool abortContinuation=false)
     {
@@ -44,7 +54,10 @@ internal static class PreparedDirectorRuntimeCandidateCommand
             using var hold=P0ThreeShotAcceptanceGate.RequireRecoveryHoldAtPath(P0ThreeShotAcceptanceGate.DefaultPath);
             var journal=new ProductionSubmissionJournal(ProductionSubmissionJournal.DefaultRoot);
             using var gpu=journal.AcquireGpu();
+            using var descriptorScope=new RuntimeFileScope();
+            await RequireInstalledCandidateAdmissionAsync(journal,gpu,descriptorScope,manifest,expectedSha,ct).ConfigureAwait(false);
             using var profile=await PreparedDirectorInstalledLaunchProfile.OpenAsync(manifest,expectedSha,ct).ConfigureAwait(false);
+            descriptorScope.Recheck(ct);
             root=Local(root);
             Require(!(recoveredSuccessor&&abortContinuation));
             using var security=abortContinuation
@@ -96,6 +109,7 @@ internal static class PreparedDirectorRuntimeCandidateCommand
             using var hold=P0ThreeShotAcceptanceGate.RequireRecoveryHoldAtPath(P0ThreeShotAcceptanceGate.DefaultPath);
             var journal=new ProductionSubmissionJournal(ProductionSubmissionJournal.DefaultRoot);
             using var gpu=journal.AcquireGpu();
+            journal.RequireCandidateRuntimeAdmission(gpu,expectedSha);
             using var security=diagnosticHistory
                 ? await PreparedDirectorReviewedHostSecurityLease.OpenDiagnosticHistoryAsync(reviewedPin!,reviewedPinSha!,expectedSha,executable.Sha256,
                     snapshotRoot!,root,journal,gpu,ct).ConfigureAwait(false)

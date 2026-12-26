@@ -45,30 +45,52 @@ internal static class PreparedDirectorInstalledAbortContinuationProof
         LocalEditorialDirectoryChain ProofRoot,LocalEditorialDirectoryChain FutureParent,LocalEditorialDirectoryChain AbortedWitness,
         string FreshRoot,string ProfileSha,string PinSha,string BuildSha,string UseSha,string OuterSha,
         (int Pid,long Creation)[] Identities,(int Parent,int Child)[] Pairs,string[] ProtectedRoots,string[] RetainedCacheMembers);
+    internal sealed record Documents(PreparedDirectorInstalledRecoveredSuccessorProof.Context Prior,LocalEditorialDirectoryChain ProofRoot,
+        LocalEditorialDirectoryChain FutureParent,LocalEditorialDirectoryChain AbortedWitness,string FreshRoot,string ProfileSha,string PinSha,string BuildSha,
+        string UseSha,string OuterSha,(int Pid,long Creation)[] Identities,(int Parent,int Child)[] Pairs,string[] ProtectedRoots,string[] RetainedCacheMembers,
+        JsonElement Partial,string AbortedRoot);
     internal static async Task<Context> ReadAsync(RuntimeFileScope scope,RuntimeFileScope prefixScope,string pinPath,string pinSha,PreparedDirectorInstalledLaunchProfile profile,
         string build,string fresh,string journal,CancellationToken ct)
     {
+        var docs=await ReadDocumentsAsync(scope,pinPath,pinSha,profile.ManifestPath,profile.ManifestSha256,profile.OriginalManifestSha256,
+            build,fresh,journal,profile.RuntimePins.MirrorFileCount,profile.RuntimePins.MirrorBytes,profile.RuntimePins.OriginalRootPaths,false,ct).ConfigureAwait(false);
+        var measured=await profile.RuntimePins.OpenRetainedInstalledPrefixAsync(prefixScope,docs.AbortedRoot,docs.Partial,ct).ConfigureAwait(false);
+        var context=new Context(docs.Prior,measured,docs.ProofRoot,docs.FutureParent,docs.AbortedWitness,docs.FreshRoot,docs.ProfileSha,docs.PinSha,docs.BuildSha,
+            docs.UseSha,docs.OuterSha,docs.Identities,docs.Pairs,docs.ProtectedRoots,docs.RetainedCacheMembers);
+        RequireCurrent(scope,context,ct);return context;
+    }
+    // Distinct terminal data-only route: never returns launch context or a
+    // physical prefix lease. The normal admission above still requires absent
+    // target and freshly verified full runtime and physical retained prefix.
+    internal static Task<Documents> ReadForTerminalAsync(RuntimeFileScope scope,string pinPath,string pinSha,PreparedDirectorInstalledLaunchProfile.Descriptor profile,
+        PreparedDirectorRuntimeCandidatePins.DocumentSummary summary,string build,string retainedRoot,string journal,CancellationToken ct)
+        =>ReadDocumentsAsync(scope,pinPath,pinSha,profile.ManifestPath,profile.ManifestSha256,profile.OriginalSha256,build,retainedRoot,journal,
+            summary.MirrorFileCount,summary.MirrorBytes,summary.OriginalRootPaths,true,ct);
+    private static async Task<Documents> ReadDocumentsAsync(RuntimeFileScope scope,string pinPath,string pinSha,string profilePath,string profileSha,
+        string originalSha,string build,string fresh,string journal,int mirrorCount,long mirrorBytes,string[] originalRoots,bool terminalRetained,CancellationToken ct)
+    {
         ct.ThrowIfCancellationRequested();pinPath=Local(pinPath);fresh=Local(fresh);journal=Local(journal);
         Require(PreparedDirectorRuntimeCandidatePins.IsHash(pinSha)&&PreparedDirectorRuntimeCandidatePins.IsHash(build)
-            &&Path.GetFileName(pinPath)==PinLeaf&&!PreparedDirectorRuntimeCandidatePins.PathExists(fresh));
+            &&Path.GetFileName(pinPath)==PinLeaf&&PreparedDirectorRuntimeCandidatePins.PathExists(fresh)==terminalRetained);
         var proof=scope.DirectoryFor(Path.GetDirectoryName(pinPath)!);var future=scope.DirectoryFor(Path.GetDirectoryName(fresh)!);
         Require(proof.Last.FinalPath==Path.GetDirectoryName(pinPath)&&Path.Combine(future.Last.FinalPath,Path.GetFileName(fresh))==fresh
             &&Path.GetFileName(fresh)=="candidate-run"&&!future.HasAncestor(proof.Last)&&!proof.HasAncestor(future.Last));
+        if(terminalRetained)Require(scope.DirectoryFor(fresh).Last.FinalPath==fresh);
         RequireProofMembership(proof,ct);
         using var pinDoc=await ReadJsonAsync(scope,pinPath,pinSha,ct).ConfigureAwait(false);var pin=pinDoc.RootElement;
         PreparedDirectorJson.Exact(pin,PinFields);Flags(pin,"picotoopet.prepared-director-installed-profile-abort-continuation/1");
-        Require(Text(pin,"profile_manifest_path")==profile.ManifestPath&&Hash(pin,"profile_manifest_sha256")==profile.ManifestSha256
-            &&Hash(pin,"original_manifest_sha256")==profile.OriginalManifestSha256&&Hash(pin,"build_sha256")==build&&Text(pin,"fresh_run_root")==fresh);
+        Require(Text(pin,"profile_manifest_path")==profilePath&&Hash(pin,"profile_manifest_sha256")==profileSha
+            &&Hash(pin,"original_manifest_sha256")==originalSha&&Hash(pin,"build_sha256")==build&&Text(pin,"fresh_run_root")==fresh);
         foreach(var hash in PinHashes)_=Hash(pin,hash);Source(pin);
         var priorPath=ExactPath(pin,"consumed_successor_pin_path");var outerPath=ExactPath(pin,"aborted_outer_receipt_path");
         var prefixPath=ExactPath(pin,"partial_observation_path");var postPath=ExactPath(pin,"post_observation_path");
-        Require(Path.GetFileName(outerPath)=="outer-acceptance-private.json"&&new[]{pinPath,priorPath,outerPath,prefixPath,postPath,profile.ManifestPath}
+        Require(Path.GetFileName(outerPath)=="outer-acceptance-private.json"&&new[]{pinPath,priorPath,outerPath,prefixPath,postPath,profilePath}
             .Distinct(StringComparer.OrdinalIgnoreCase).Count()==6);
         using var priorDoc=await ReadJsonAsync(scope,priorPath,Hash(pin,"consumed_successor_pin_sha256"),ct).ConfigureAwait(false);var priorPin=priorDoc.RootElement;
         var abortedRoot=ExactPath(priorPin,"fresh_run_root");var abortedWitness=scope.DirectoryFor(Path.GetDirectoryName(outerPath)!);
         Require(abortedWitness.Last.FinalPath==Path.GetDirectoryName(outerPath)&&Path.Combine(abortedWitness.Last.FinalPath,"candidate-run")==abortedRoot);
         var old=await PreparedDirectorInstalledRecoveredSuccessorProof.ReadForConsumedAbortAsync(scope,priorPath,Hash(pin,"consumed_successor_pin_sha256"),
-            profile.ManifestPath,profile.ManifestSha256,profile.OriginalManifestSha256,Hash(priorPin,"build_sha256"),abortedRoot,journal,ct).ConfigureAwait(false);
+            profilePath,profileSha,originalSha,Hash(priorPin,"build_sha256"),abortedRoot,journal,ct).ConfigureAwait(false);
         var failed=old.Failed.Recovery;var transition=old.Failed.Transition;var useSha=Hash(pin,"consumed_use_sha256");var outerSha=Hash(pin,"aborted_outer_receipt_sha256");
         Require(fresh==Path.Combine(Path.GetDirectoryName(abortedWitness.Last.FinalPath)!,"installed-abort-continuation-"+useSha,"candidate-run"));
         var priorRoot=scope.DirectoryFor(abortedRoot);
@@ -78,21 +100,21 @@ internal static class PreparedDirectorInstalledAbortContinuationProof
             Require(!Inside(prefixPath,dir.Last.FinalPath)&&!Inside(postPath,dir.Last.FinalPath));
         }
         Require(!Inside(prefixPath,fresh)&&!Inside(postPath,fresh)&&!Inside(prefixPath,proof.Last.FinalPath)&&!Inside(postPath,proof.Last.FinalPath)
-            &&!Inside(profile.ManifestPath,fresh)&&!Inside(profile.ManifestPath,proof.Last.FinalPath)&&priorRoot.HasAncestor(abortedWitness.Last));
+            &&!Inside(profilePath,fresh)&&!Inside(profilePath,proof.Last.FinalPath)&&priorRoot.HasAncestor(abortedWitness.Last));
         Require(build!=old.BuildSha&&build!=old.RecoveryBuild&&build!=failed.PriorBuildSha256&&!transition.HistoricalBuilds.Contains(build,StringComparer.Ordinal)
             &&Text(pin,"source")!=old.Source&&Text(pin,"source")!=old.RecoverySource&&Text(pin,"source")!=old.Failed.Source&&!transition.HistoricalSources.Contains(Text(pin,"source"),StringComparer.Ordinal)
             &&Text(pin,"github_run_id")!=old.WorkflowRun&&Text(pin,"github_run_id")!=old.RecoveryWorkflow&&Text(pin,"github_run_id")!=old.Failed.WorkflowRun
             &&!transition.HistoricalWorkflows.Contains(Text(pin,"github_run_id"),StringComparer.Ordinal));
         var usePath=Path.Combine(journal,"prepared-director-installed-successor-"+failed.RunId+".intent.json");
         var use=await ReadRawAsync(scope,usePath,useSha,ct).ConfigureAwait(false);
-        Require(use.AsSpan().SequenceEqual(ProductionSubmissionJournal.ExpectedInstalledSuccessorUse(failed.RunId,old.PinSha,profile.ManifestSha256,old.BuildSha,
+        Require(use.AsSpan().SequenceEqual(ProductionSubmissionJournal.ExpectedInstalledSuccessorUse(failed.RunId,old.PinSha,profileSha,old.BuildSha,
             abortedRoot,failed.MarkerSha256,old.ArchiveIntentSha,old.RecoveryOuterSha)));
         using var outerDoc=await ReadJsonAsync(scope,outerPath,outerSha,ct).ConfigureAwait(false);var outer=outerDoc.RootElement;PreparedDirectorJson.Exact(outer,OuterFields);
         Require(Text(outer,"scope")=="R9_OFFICIAL_ISOLATED_CONTROLLED_GUI_INSTALLED_RECOVERED_SUCCESSOR"&&Text(outer,"state")=="HELD"
             &&Text(outer,"predecessor_use_state")=="VERIFIED_CONSUMED_NO_AUTHORITY"&&Text(outer,"runtime_run_id")==""&&Text(outer,"marker_phase_last")==""
             &&Text(outer,"launch_profile")=="standalone-gui-closed-selected-layout-v1"&&Text(outer,"site_policy")=="NO_SITE_USER_OR_PTH"&&Text(outer,"base_site_policy")=="EMPTY_NO_FALLBACK"
             &&Text(outer,"source")==old.Source&&Text(outer,"github_run_id")==old.WorkflowRun&&Hash(outer,"build_sha256")==old.BuildSha
-            &&Hash(outer,"manifest_sha256")==profile.ManifestSha256&&Hash(outer,"original_runtime_manifest_sha256")==profile.OriginalManifestSha256
+            &&Hash(outer,"manifest_sha256")==profileSha&&Hash(outer,"original_runtime_manifest_sha256")==originalSha
             &&Hash(outer,"reviewed_host_security_pin_sha256")==old.PinSha&&Hash(outer,"predecessor_use_sha256")==useSha
             &&Hash(outer,"failed_transition_pin_sha256")==old.Failed.TransitionSha&&Text(outer,"failed_prior_run_id")==failed.RunId
             &&Hash(outer,"failed_prior_outer_receipt_sha256")==failed.OuterReceiptSha256&&Hash(outer,"failed_prior_archive_marker_sha256")==failed.MarkerSha256
@@ -120,7 +142,7 @@ internal static class PreparedDirectorInstalledAbortContinuationProof
         using var preDoc=await ReadJsonAsync(scope,Path.Combine(abortedWitness.Last.FinalPath,"precheck.json"),Hash(pin,"aborted_precheck_sha256"),ct).ConfigureAwait(false);
         var pre=preDoc.RootElement;PreparedDirectorJson.Exact(pre,PrecheckFields);
         Require(Text(pre,"scope")=="R9_OFFICIAL_EXACT_GUI_INSTALLED_RECOVERED_SUCCESSOR"&&Text(pre,"source")==old.Source&&Text(pre,"run")==old.WorkflowRun
-            &&Hash(pre,"exe_sha256")==old.BuildSha&&Hash(pre,"runtime_candidate_manifest_sha256")==profile.OriginalManifestSha256&&Hash(pre,"installed_launch_profile_sha256")==profile.ManifestSha256
+            &&Hash(pre,"exe_sha256")==old.BuildSha&&Hash(pre,"runtime_candidate_manifest_sha256")==originalSha&&Hash(pre,"installed_launch_profile_sha256")==profileSha
             &&Hash(pre,"completed_history_pin_sha256")==Hash(transitionPin,"historical_pin_sha256")&&Hash(pre,"completed_history_outer_sha256")==Hash(transitionPin,"terminal_outer_receipt_sha256")
             &&Hash(pre,"completed_history_progress_sha256")==Hash(transitionPin,"terminal_progress_sha256")&&Hash(pre,"prior_runtime_marker_sha256")==Hash(anchor,"archived_marker_sha256")
             &&Hash(pre,"prior_clean_stop_outer_receipt_sha256")==Hash(links[0],"outer_receipt_sha256")&&Hash(pre,"prior_clean_stop_parent_receipt_sha256")==Hash(links[0],"parent_receipt_sha256")
@@ -140,7 +162,7 @@ internal static class PreparedDirectorInstalledAbortContinuationProof
             "enrollment_allowed","render_or_post_allowed","measurement_note","facts");
         Flags(verifier,"picotoopet.prepared-director-outer-startup-progress-verification/1");Flag(verifier,"diagnostic_only",true);
         Require(Text(verifier,"state")=="ABSENT"&&Text(verifier,"source")==old.Source&&Text(verifier,"github_run_id")==old.WorkflowRun
-            &&Hash(verifier,"build_sha256")==old.BuildSha&&Hash(verifier,"manifest_sha256")==profile.ManifestSha256
+            &&Hash(verifier,"build_sha256")==old.BuildSha&&Hash(verifier,"manifest_sha256")==profileSha
             &&Hash(verifier,"reviewed_host_security_pin_sha256")==old.PinSha&&Hash(verifier,"outer_receipt_sha256")==outerSha
             &&Text(verifier,"measurement_note")=="CUMULATIVE_SAMPLES_CAN_OVERLAP_NOT_WALL_TIME_DECOMPOSITION");
         Null(verifier,"progress_sha256");Null(verifier,"progress_bytes");Null(verifier,"facts");
@@ -150,9 +172,9 @@ internal static class PreparedDirectorInstalledAbortContinuationProof
             "copy_sequence_selected_count","copy_sequence_selected_bytes","partial","candidate_only","no_post","runtime_readiness_verified","enrollment_allowed","render_or_post_allowed","partial_reuse_allowed");
         Flags(prefix,"picotoopet.private-installed-mirror-prefix-observation/1");Flag(prefix,"no_post",true);Flag(prefix,"partial_reuse_allowed",false);
         Require(Text(prefix,"state")=="READ_ONLY_PARTIAL_PREFIX_VERIFIED_NO_AUTHORITY"&&Text(prefix,"source")==old.Source
-            &&Hash(prefix,"manifest_sha256")==profile.OriginalManifestSha256&&Hash(prefix,"outer_acceptance_sha256")==outerSha&&Hash(prefix,"consumed_use_sha256")==useSha);
-        _=Number(prefix,"copy_sequence_selected_count",profile.RuntimePins.MirrorFileCount,profile.RuntimePins.MirrorFileCount);
-        _=Number(prefix,"copy_sequence_selected_bytes",profile.RuntimePins.MirrorBytes,profile.RuntimePins.MirrorBytes);
+            &&Hash(prefix,"manifest_sha256")==originalSha&&Hash(prefix,"outer_acceptance_sha256")==outerSha&&Hash(prefix,"consumed_use_sha256")==useSha);
+        _=Number(prefix,"copy_sequence_selected_count",mirrorCount,mirrorCount);
+        _=Number(prefix,"copy_sequence_selected_bytes",mirrorBytes,mirrorBytes);
         var start=Utc(prefix,"observed_utc_start");var end=Utc(prefix,"observed_utc_end");Require(end>=start&&start.UtcDateTime.ToFileTimeUtc()>=creation);
         using var postDoc=await ReadJsonAsync(scope,postPath,Hash(pin,"post_observation_sha256"),ct).ConfigureAwait(false);var post=postDoc.RootElement;
         PreparedDirectorJson.Exact(post,[..Authority,..PostTrue,"schema","state","outer_acceptance_sha256","consumed_use_sha256","partial_observation_sha256","protected_count","journal_count"]);
@@ -165,14 +187,20 @@ internal static class PreparedDirectorInstalledAbortContinuationProof
         // the abort. Current bounded ordinary membership is held/rechecked only; no prior
         // cache bytes are asserted, admitted, or reused as import/runtime/authority evidence.
         var retainedCache=ReadCacheMembers(scope,abortedWitness,ct);
-        var measured=await profile.RuntimePins.OpenRetainedInstalledPrefixAsync(prefixScope,abortedRoot,prefix.GetProperty("partial"),ct).ConfigureAwait(false);
-        var roots=old.HeldDirectories.Select(static item=>item.Last.FinalPath).Concat(profile.RuntimePins.OriginalRootPaths)
+        var roots=old.HeldDirectories.Select(static item=>item.Last.FinalPath).Concat(originalRoots)
             .Concat([Path.GetDirectoryName(abortedWitness.Last.FinalPath)!,abortedWitness.Last.FinalPath,abortedRoot,fresh,proof.Last.FinalPath,journal,
                 Path.GetDirectoryName(Path.GetDirectoryName(ProductionSubmissionJournal.DefaultRoot)!)!,AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)])
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        var context=new Context(old,measured,proof,future,abortedWitness,fresh,profile.ManifestSha256,pinSha,build,useSha,outerSha,
-            [..old.Identities,(pid,creation)],[..old.Pairs,(pid,failed.ChildPid)],roots,retainedCache);
-        RequireCurrent(scope,context,ct);return context;
+        var context=new Documents(old,proof,future,abortedWitness,fresh,profileSha,pinSha,build,useSha,outerSha,
+            [..old.Identities,(pid,creation)],[..old.Pairs,(pid,failed.ChildPid)],roots,retainedCache,prefix.GetProperty("partial").Clone(),abortedRoot);
+        RequireDocumentsCurrent(scope,context,ct);return context;
+    }
+    internal static void RequireDocumentsCurrent(RuntimeFileScope scope,Documents context,CancellationToken ct)
+    {
+        PreparedDirectorInstalledRecoveredSuccessorProof.RequireCurrent(scope,context.Prior,ct);
+        RequireProofMembership(context.ProofRoot,ct);RequireWitnessMembership(context.AbortedWitness,ct);
+        Require(ReadCacheMembers(scope,context.AbortedWitness,ct).SequenceEqual(context.RetainedCacheMembers,StringComparer.Ordinal));
+        context.FutureParent.Recheck();ct.ThrowIfCancellationRequested();
     }
     internal static void RequireCurrent(RuntimeFileScope scope,Context context,CancellationToken ct)
     {
@@ -188,7 +216,7 @@ internal static class PreparedDirectorInstalledAbortContinuationProof
         Require(paths.Length==1&&Path.GetFileName(paths[0])==PinLeaf&&(File.GetAttributes(paths[0])&(FileAttributes.Directory|FileAttributes.ReparsePoint))==0);
         proof.Recheck();
     }
-    private static void RequireWitnessMembership(LocalEditorialDirectoryChain witness,CancellationToken ct)
+    internal static void RequireWitnessMembership(LocalEditorialDirectoryChain witness,CancellationToken ct)
     {
         witness.Recheck();var expected=WitnessLeaves.ToHashSet(StringComparer.Ordinal);
         foreach(var path in Directory.EnumerateFileSystemEntries(witness.Last.FinalPath).Take(WitnessLeaves.Length+1))
@@ -198,7 +226,7 @@ internal static class PreparedDirectorInstalledAbortContinuationProof
         }
         Require(expected.Count==0);witness.Recheck();
     }
-    private static string[] ReadCacheMembers(RuntimeFileScope scope,LocalEditorialDirectoryChain witness,CancellationToken ct)
+    internal static string[] ReadCacheMembers(RuntimeFileScope scope,LocalEditorialDirectoryChain witness,CancellationToken ct)
     {
         var temp=scope.DirectoryFor(Path.Combine(witness.Last.FinalPath,"outer-exe-temp"));Require(temp.HasAncestor(witness.Last)&&!Directory.EnumerateFileSystemEntries(temp.Last.FinalPath).Any());
         var cache=scope.DirectoryFor(Path.Combine(witness.Last.FinalPath,"outer-exe-cache"));Require(cache.HasAncestor(witness.Last));
