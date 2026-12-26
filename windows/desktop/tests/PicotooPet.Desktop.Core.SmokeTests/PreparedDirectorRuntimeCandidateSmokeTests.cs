@@ -75,8 +75,9 @@ internal static class PreparedDirectorRuntimeCandidateSmokeTests
     }
 
 
-    internal static async Task RunInstalledProfileAsync()
+    internal static async Task RunInstalledProfileAsync(bool verifyNativeMapping=false)
     {
+        if(verifyNativeMapping)PreparedDirectorInstalledMappedModuleSmokeTests.RequireHosted();
         const string mode="--p0-prepared-runtime-installed-profile-candidate";
         var assembly=typeof(P0MediaWorkerHost).Assembly;
         var type=assembly.GetType("PicotooPet.Desktop.Services.ProductionReference.PreparedDirectorInstalledLaunchProfile");
@@ -180,7 +181,17 @@ internal static class PreparedDirectorRuntimeCandidateSmokeTests
                 Rewrite(f);definition["runtime_manifest_sha256"]=Hash(Raw(f.Definition));
             }
             SetMeasuredPythonw(Subsystem.WindowsCui);await RejectMeasuredImage("cui-pe-mirror").ConfigureAwait(false);
-            SetMeasuredPythonw(Subsystem.WindowsGui);raw=Raw(definition);digest=Hash(raw);
+            SetMeasuredPythonw(Subsystem.WindowsGui);
+            if(verifyNativeMapping)
+            {
+                // A real copy of the hosted harness PE is measurement-only; the
+                // map fixture uses SEC_IMAGE_NO_EXECUTE and never launches it.
+                File.WriteAllBytes(Path.Combine(f.Python,"vcruntime140.dll"),ownBytes);
+                var row=Row(f.Definition["files"]!.AsArray(),"python","vcruntime140.dll");
+                row["bytes"]=(long)ownBytes.Length;row["sha256"]=Hash(ownBytes);
+                Rewrite(f);definition["runtime_manifest_sha256"]=Hash(Raw(f.Definition));
+            }
+            raw=Raw(definition);digest=Hash(raw);
             using var profile=await OpenProfile(raw).ConfigureAwait(false);
             var fresh=Path.Combine(root,"mirror");
             var task=(Task)prepare!.Invoke(profile,[fresh,CancellationToken.None])!;
@@ -192,6 +203,9 @@ internal static class PreparedDirectorRuntimeCandidateSmokeTests
             var bind=layout.GetMethod("RequireRunBinding",BindingFlags.NonPublic|BindingFlags.Instance)!;
             var image=layout.GetMethod("RequireExpectedInterpreterImage",BindingFlags.NonPublic|BindingFlags.Instance)!;
             image.Invoke(mirror,null); // Actual GUI PE validation, never execute this fixture.
+            if(verifyNativeMapping)
+                PreparedDirectorInstalledMappedModuleSmokeTests.Check(mirror,Path.Combine(fresh,"standalone-env","vcruntime140.dll"),
+                    Path.Combine(f.Python,"vcruntime140.dll"),Hash(ownBytes));
             var start=(ProcessStartInfo)startMethod.Invoke(mirror,null)!;
             var source=Path.Combine(fresh,"ComfyUI");var python=Path.Combine(fresh,"standalone-env");
             var primary=Path.Combine(source,".venv","Lib","site-packages");var secondary=Path.Combine(python,"Lib","site-packages");

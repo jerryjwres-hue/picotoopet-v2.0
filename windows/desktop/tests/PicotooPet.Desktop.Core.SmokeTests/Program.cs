@@ -88,6 +88,12 @@ internal static class Program
                 Console.WriteLine("PREPARED_DIRECTOR_STARTUP_PROGRESS=PASS; SYNTHETIC_MONOTONIC_AND_TEMP_SIDECAR; NO_RUNTIME");
                 return 0;
             }
+            if (args is ["--prepared-director-installed-mapped-module-only"])
+            {
+                await PreparedDirectorRuntimeCandidateSmokeTests.RunInstalledProfileAsync(verifyNativeMapping:true).ConfigureAwait(false);
+                Console.WriteLine("PREPARED_DIRECTOR_INSTALLED_MAPPED_MODULE=PASS; HOSTED_READ_ONLY_IMAGE_AND_EXACT_PIN; NO_RUNTIME");
+                return 0;
+            }
             if (args is ["--prepared-director-installed-launch-profile-only"])
             {
                 await PreparedDirectorRuntimeCandidateSmokeTests.RunInstalledProfileAsync().ConfigureAwait(false);
