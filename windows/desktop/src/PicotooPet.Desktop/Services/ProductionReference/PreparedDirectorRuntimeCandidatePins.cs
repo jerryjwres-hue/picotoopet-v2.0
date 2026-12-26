@@ -232,6 +232,33 @@ internal sealed class PreparedDirectorRuntimeCandidatePins : IDisposable
     }
     internal void RequireProductionRuntime(){ObjectDisposedException.ThrowIf(_disposed,this);throw new ProductionWorkerException("PREPARED_DIRECTOR_RUNTIME_CANDIDATE_ONLY");}
     internal void Recheck(CancellationToken ct){ObjectDisposedException.ThrowIf(_disposed,this);_original.Recheck(ct);}
+    internal void RequireInstalledLayoutOrder()
+    {
+        ObjectDisposedException.ThrowIf(_disposed,this);
+        static string Stem(string path)=>path.Split('/')[0].Split('.')[0];
+        var standard=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"sys","builtins","site","encodings","importlib","os"};
+        foreach(var entry in _entries.Where(static entry=>entry.Root=="python"))
+        {
+            // The new profile deliberately admits no base-site fallback, even if
+            // the older measured manifest lawfully classified such a leaf as stdlib.
+            Require(!entry.RelativePath.Equals("Lib/site-packages",StringComparison.OrdinalIgnoreCase)
+                &&!entry.RelativePath.StartsWith("Lib/site-packages/",StringComparison.OrdinalIgnoreCase));
+            if(entry.RelativePath.StartsWith("Lib/",StringComparison.Ordinal))standard.Add(Stem(entry.RelativePath[4..]));
+            else if(entry.RelativePath.StartsWith("DLLs/",StringComparison.Ordinal))standard.Add(Stem(entry.RelativePath[5..]));
+        }
+        foreach(var entry in _entries.Where(static entry=>entry.Root is "comfy" or "site_packages"))
+            Require(!standard.Contains(Stem(entry.RelativePath)));
+    }
+
+    internal async Task<PreparedDirectorRuntimeSnapshot> PrepareInstalledMirrorAsync(string root,string profileSha,CancellationToken ct)
+    {
+        Recheck(ct);RequireInstalledLayoutOrder();Require(IsHash(profileSha)&&profileSha!=ManifestSha256);RequireDistinctRoot(root);
+        var snapshot=new PreparedDirectorRuntimeSnapshot(profileSha,ModelRoot,_entries.Where(static entry=>entry.Copy).ToArray(),
+            _rootPins.Values.Select(static pin=>pin.Last).ToArray(),fresh:true,diagnostic:false,installedLayout:true);
+        try{await snapshot.CreateAsync(root,_pins,ct).ConfigureAwait(false);Recheck(ct);return snapshot;}
+        catch{snapshot.Dispose();throw;}
+    }
+
     internal async Task<PreparedDirectorRuntimeSnapshot> PrepareSnapshotAsync(string runRoot,CancellationToken ct)
     {
         Recheck(ct);RequireDistinctRoot(runRoot);

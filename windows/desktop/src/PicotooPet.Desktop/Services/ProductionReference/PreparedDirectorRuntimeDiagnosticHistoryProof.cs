@@ -48,10 +48,16 @@ internal static class PreparedDirectorRuntimeDiagnosticHistoryProof
     private static readonly string[] CounterPhases=["pre_g","post_g"];
     private static readonly string[] AnchorLeaves=["prior-reviewed-host-security-pin.json","clean-stop-outer-receipt.json","clean-stop-parent-receipt.json","clean-stop-diagnostic.json","recovery-receipt.json","reconciled-outer-receipt.json","reconciled-diagnostic.json"];
     private static readonly string[] LinkPurposes=["pin","outer-receipt","parent-receipt","diagnostic","startup-progress","startup-progress-verification"];
-    internal sealed record Context(string FreshRoot,LocalEditorialDirectoryChain FutureParent,string JournalRoot,JsonElement Module,(int Parent,int Child)[] Pairs,LocalEditorialDirectoryChain ProofRoot,string[] ProofLeaves);
+    internal sealed record Context(string FreshRoot,LocalEditorialDirectoryChain FutureParent,string JournalRoot,JsonElement Module,(int Parent,int Child)[] Pairs,
+        LocalEditorialDirectoryChain ProofRoot,string[] ProofLeaves,long LastChildCreation,string[] RunIds,string[] Builds,string[] Sources,string[] Workflows,
+        LocalEditorialDirectoryChain[] HeldDirectories);
 
-    internal static async Task<Context> ReadAsync(RuntimeFileScope scope,string pinPath,string pinSha,string manifestSha,
+    internal static Task<Context> ReadAsync(RuntimeFileScope scope,string pinPath,string pinSha,string manifestSha,
         string buildSha,string snapshotRoot,string freshRoot,string journalRoot,CancellationToken ct)
+        =>ReadCoreAsync(scope,pinPath,pinSha,manifestSha,buildSha,snapshotRoot,freshRoot,journalRoot,historicalPrefix:false,ct);
+
+    private static async Task<Context> ReadCoreAsync(RuntimeFileScope scope,string pinPath,string pinSha,string manifestSha,
+        string buildSha,string snapshotRoot,string freshRoot,string journalRoot,bool historicalPrefix,CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         pinPath=Local(pinPath);snapshotRoot=Local(snapshotRoot);freshRoot=Local(freshRoot);journalRoot=Local(journalRoot);
@@ -61,7 +67,7 @@ internal static class PreparedDirectorRuntimeDiagnosticHistoryProof
         var future=scope.DirectoryFor(Path.GetDirectoryName(freshRoot)!);
         Require(proof.Last.FinalPath==Path.GetDirectoryName(pinPath)&&snapshot.Last.FinalPath==snapshotRoot
             && Path.Combine(future.Last.FinalPath,Path.GetFileName(freshRoot))==freshRoot
-            && !PreparedDirectorRuntimeCandidatePins.PathExists(freshRoot));
+            && (historicalPrefix?scope.DirectoryFor(freshRoot).Last.FinalPath==freshRoot:!PreparedDirectorRuntimeCandidatePins.PathExists(freshRoot)));
         var actual=scope.Pin(pinPath,proof,1,Limit);Require(actual.Identity.FinalPath==pinPath);
         using var pinDocument=Parse(await actual.ReadBytesAsync(Limit,ct).ConfigureAwait(false),pinSha);var pin=pinDocument.RootElement;
         RequirePin(pin);
@@ -70,6 +76,7 @@ internal static class PreparedDirectorRuntimeDiagnosticHistoryProof
         var anchor=pin.GetProperty("anchor");var module=pin.GetProperty("module");
         var history=pin.GetProperty("history");Require(history.ValueKind==JsonValueKind.Array&&history.GetArrayLength() is >=2 and <=MaximumLinks);
         var links=history.EnumerateArray().ToArray();
+        if(historicalPrefix)Require(links.Length==MaximumLinks-1);
         string[] leaves=[PinName,..AnchorLeaves,..Enumerable.Range(1,links.Length-1).SelectMany(index=>LinkPurposes.Select(p=>FileName(index,p)))];
         RequireMembership(proof,leaves,ct);
         var buildIds=new HashSet<string>(StringComparer.Ordinal){buildSha};
@@ -167,20 +174,86 @@ internal static class PreparedDirectorRuntimeDiagnosticHistoryProof
             using var progressDocument=Parse(rawProgress,Hash(row,"progress_sha256"),ProgressLimit);
             using var verifyDocument=Parse(rawVerify,Hash(row,"progress_verification_sha256"));
             RequireProgress(progressDocument.RootElement);
-            var verified=verifyDocument.RootElement;PreparedDirectorJson.Exact(verified,VerifyFields);
-            Require(Text(verified,"schema")=="picotoopet.prepared-director-outer-startup-progress-verification/1"
-                &&Text(verified,"state")=="VERIFIED_DIAGNOSTIC_ONLY"
-                &&Text(verified,"measurement_note")=="CUMULATIVE_SAMPLES_CAN_OVERLAP_NOT_WALL_TIME_DECOMPOSITION"
-                &&Hash(verified,"manifest_sha256")==manifestSha&&Hash(verified,"reviewed_host_security_pin_sha256")==Hash(row,"pin_sha256")
-                &&Hash(verified,"outer_receipt_sha256")==Hash(row,"outer_receipt_sha256")&&Hash(verified,"progress_sha256")==Hash(row,"progress_sha256")
-                &&Number(verified,"progress_bytes",1,ProgressLimit)==rawProgress.Length);
-            foreach(var field in IdentityFields)
-                Require(Text(verified,field)==Text(row,field));
-            CandidateFlags(verified);var facts=verified.GetProperty("facts");RequireProgress(facts);
-            Require(JsonNode.DeepEquals(JsonNode.Parse(facts.GetRawText()),JsonNode.Parse(progressDocument.RootElement.GetRawText())));
+            RequireProgressVerification(verifyDocument.RootElement,progressDocument.RootElement,rawProgress.Length,row,manifestSha);
         }
         scope.Recheck(ct);RequireMembership(proof,leaves,ct);
-        return new Context(freshRoot,future,journal.Last.FinalPath,module.Clone(),pairs.ToArray(),proof,leaves);
+        if(historicalPrefix)directories.Add(scope.DirectoryFor(freshRoot));
+        return new Context(freshRoot,future,journal.Last.FinalPath,module.Clone(),pairs.ToArray(),proof,leaves,lastCreation,
+            runs.ToArray(),buildIds.ToArray(),sources.ToArray(),workflows.ToArray(),directories.ToArray());
+    }
+
+    // Only the separate installed-profile transition may view the fully completed
+    // prior /2 pin as history. The prospective /2 entry point still requires an
+    // absent fresh root; nothing here permits another old-profile launch.
+    internal static async Task<Context> ReadCompletedInstalledHistoryAsync(RuntimeFileScope scope,string oldPinPath,string oldPinSha,
+        string oldManifestSha,string oldSnapshotRoot,string journalRoot,LocalEditorialDirectoryChain newProof,JsonElement approval,CancellationToken ct)
+    {
+        oldPinPath=Local(oldPinPath);
+        var previousProof=scope.DirectoryFor(Path.GetDirectoryName(oldPinPath)!);
+        Require(previousProof.Last.FinalPath==Path.GetDirectoryName(oldPinPath)&&Path.GetFileName(oldPinPath)==PinName);
+        var oldFile=scope.Pin(oldPinPath,previousProof,1,Limit);Require(oldFile.Identity.FinalPath==oldPinPath);
+        using var oldDocument=Parse(await oldFile.ReadBytesAsync(Limit,ct).ConfigureAwait(false),oldPinSha);var old=oldDocument.RootElement;
+        RequirePin(old);var oldBuild=Hash(old,"build_sha256");
+        var oldRunRoot=Local(Text(old,"fresh_run_root"));Require(oldRunRoot==Text(old,"fresh_run_root"));
+        var prefix=await ReadCoreAsync(scope,oldPinPath,oldPinSha,oldManifestSha,oldBuild,oldSnapshotRoot,oldRunRoot,journalRoot,
+            historicalPrefix:true,ct).ConfigureAwait(false);
+        Source(approval);
+        Require(!prefix.Builds.Contains(Hash(approval,"build_sha256"),StringComparer.Ordinal)
+            && !prefix.Sources.Contains(Text(approval,"source"),StringComparer.Ordinal)
+            && !prefix.Workflows.Contains(Text(approval,"github_run_id"),StringComparer.Ordinal));
+        async Task<byte[]> Read(string leaf,string field,int limit=Limit)
+        {
+            var path=Path.Combine(newProof.Last.FinalPath,leaf);
+            var file=scope.Pin(path,newProof,1,limit);Require(file.Identity.FinalPath==path);
+            var bytes=await file.ReadBytesAsync(limit,ct).ConfigureAwait(false);
+            Require(PreparedDirectorJson.Digest(bytes)==Hash(approval,field));return bytes;
+        }
+        var rawOuter=await Read("completed-outer-receipt.json","terminal_outer_receipt_sha256").ConfigureAwait(false);
+        using var outerDocument=Parse(rawOuter,Hash(approval,"terminal_outer_receipt_sha256"));var outer=outerDocument.RootElement;
+        var runtimeRun=Text(outer,"runtime_run_id");
+        Require(PreparedDirectorJournalPolicy.IsId(runtimeRun)&&!prefix.RunIds.Contains(runtimeRun,StringComparer.Ordinal));
+        var rowNode=new JsonObject{["kind"]="diagnostic_history_v2",["source"]=Text(old,"source"),["github_run_id"]=Text(old,"github_run_id"),
+            ["build_sha256"]=oldBuild,["runtime_run_id"]=runtimeRun,["run_root"]=oldRunRoot,["pin_sha256"]=oldPinSha,
+            ["outer_receipt_sha256"]=Hash(approval,"terminal_outer_receipt_sha256"),["parent_receipt_sha256"]=Hash(approval,"terminal_parent_receipt_sha256"),
+            ["diagnostic_sha256"]=Hash(approval,"terminal_diagnostic_sha256"),["progress_sha256"]=Hash(approval,"terminal_progress_sha256"),
+            ["progress_verification_sha256"]=Hash(approval,"terminal_progress_verification_sha256")};
+        using var rowDocument=PreparedDirectorJson.Parse(CanonicalJson.Serialize(rowNode),Limit);var row=rowDocument.RootElement;
+        RequireCleanOuter(outer,row,old.GetProperty("anchor"),oldManifestSha,MaximumLinks-1);
+        var rawParent=await Read("completed-parent-receipt.json","terminal_parent_receipt_sha256").ConfigureAwait(false);
+        using var parentDocument=Parse(rawParent,Hash(row,"parent_receipt_sha256"));var parent=parentDocument.RootElement;
+        PreparedDirectorJson.Exact(parent,"pid","creation_filetime","mode","exe_sha256");
+        var parentPid=PreparedDirectorJson.Integer(outer,"own_parent_pid",1,int.MaxValue);
+        var childPid=PreparedDirectorJson.Integer(outer,"own_child_pid",1,int.MaxValue);
+        var childCreation=Number(outer,"child_creation_filetime",1,long.MaxValue);
+        var parentCreation=Number(parent,"creation_filetime",1,long.MaxValue);
+        Require(Number(parent,"pid",1,int.MaxValue)==parentPid&&Hash(parent,"exe_sha256")==oldBuild
+            &&Text(parent,"mode")=="--p0-prepared-runtime-candidate-reuse-with-reviewed-host-security-clean-stop-diagnostics"
+            &&parentPid!=childPid&&!prefix.Pairs.Any(pair=>pair.Parent==parentPid||pair.Child==parentPid||pair.Parent==childPid||pair.Child==childPid)
+            &&parentCreation>=prefix.LastChildCreation&&childCreation>=parentCreation);
+        using var diagnostic=Parse(await Read("completed-diagnostic.json","terminal_diagnostic_sha256").ConfigureAwait(false),Hash(row,"diagnostic_sha256"));
+        RequireCleanDiagnostic(outer,diagnostic.RootElement,row);
+        var rawProgress=await Read("completed-startup-progress.json","terminal_progress_sha256",ProgressLimit).ConfigureAwait(false);
+        using var progress=Parse(rawProgress,Hash(row,"progress_sha256"),ProgressLimit);
+        RequireProgress(progress.RootElement);
+        using var verified=Parse(await Read("completed-startup-progress-verification.json","terminal_progress_verification_sha256").ConfigureAwait(false),Hash(row,"progress_verification_sha256"));
+        RequireProgressVerification(verified.RootElement,progress.RootElement,rawProgress.Length,row,oldManifestSha);
+        scope.Recheck(ct);RequireMembership(prefix.ProofRoot,prefix.ProofLeaves,ct);
+        return prefix with{Pairs=[..prefix.Pairs,(parentPid,childPid)],LastChildCreation=childCreation,RunIds=[..prefix.RunIds,runtimeRun]};
+    }
+
+    private static void RequireProgressVerification(JsonElement verified,JsonElement progress,int progressLength,JsonElement row,string manifestSha)
+    {
+        PreparedDirectorJson.Exact(verified,VerifyFields);
+        Require(Text(verified,"schema")=="picotoopet.prepared-director-outer-startup-progress-verification/1"
+            &&Text(verified,"state")=="VERIFIED_DIAGNOSTIC_ONLY"
+            &&Text(verified,"measurement_note")=="CUMULATIVE_SAMPLES_CAN_OVERLAP_NOT_WALL_TIME_DECOMPOSITION"
+            &&Hash(verified,"manifest_sha256")==manifestSha&&Hash(verified,"reviewed_host_security_pin_sha256")==Hash(row,"pin_sha256")
+            &&Hash(verified,"outer_receipt_sha256")==Hash(row,"outer_receipt_sha256")&&Hash(verified,"progress_sha256")==Hash(row,"progress_sha256")
+            &&Number(verified,"progress_bytes",1,ProgressLimit)==progressLength);
+        foreach(var field in IdentityFields)
+            Require(Text(verified,field)==Text(row,field));
+        CandidateFlags(verified);var facts=verified.GetProperty("facts");RequireProgress(facts);
+        Require(JsonNode.DeepEquals(JsonNode.Parse(facts.GetRawText()),JsonNode.Parse(progress.GetRawText())));
     }
 
     private static string FileName(int index,string purpose)=>FormattableString.Invariant($"history-{index:D2}-{purpose}.json");

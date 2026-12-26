@@ -301,7 +301,8 @@ jobs:
             @('--prepared-director-startup-progress-only','PREPARED_DIRECTOR_STARTUP_PROGRESS=PASS; SYNTHETIC_MONOTONIC_AND_TEMP_SIDECAR; NO_RUNTIME'),
             @('--prepared-director-clean-stop-successor-only','PREPARED_DIRECTOR_CLEAN_STOP_SUCCESSOR=PASS; SYNTHETIC_CROSS_BUILD_AND_TEMP_CUSTODY; NO_RUNTIME_OR_AUTHORITY'),
             @('--prepared-director-diagnostic-history-only','PREPARED_DIRECTOR_DIAGNOSTIC_HISTORY=PASS; SYNTHETIC_BOUNDED_CHAIN_AND_TEMP_CUSTODY; NO_RUNTIME_OR_AUTHORITY'),
-            @('--prepared-director-bootstrap-milestones-only','PREPARED_DIRECTOR_BOOTSTRAP_MILESTONES=PASS; SYNTHETIC_CLOSED_BOUNDED_MARKERS; NO_RUNTIME')
+            @('--prepared-director-bootstrap-milestones-only','PREPARED_DIRECTOR_BOOTSTRAP_MILESTONES=PASS; SYNTHETIC_CLOSED_BOUNDED_MARKERS; NO_RUNTIME'),
+            @('--prepared-director-installed-launch-profile-only','PREPARED_DIRECTOR_INSTALLED_LAUNCH_PROFILE=PASS; SYNTHETIC_PINNED_LAYOUT; NO_RUNTIME_OR_AUTHORITY')
           )) {
             $lines = @(dotnet run --project windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --no-build -- $case[0] 2>&1 | ForEach-Object { $_.ToString() })
             $code = $LASTEXITCODE
@@ -345,6 +346,34 @@ jobs:
             throw "R9_BOOTSTRAP_MONITOR_NOT_PROVEN; EXIT=$code"
           }
           Write-Host 'R9_BOOTSTRAP_MONITOR_ACTUAL_SYNTHETIC=PASS; EXACT_CPYTHON_3_13_12; NO_RENDERER'
+          $global:LASTEXITCODE = 0
+          exit 0
+
+      - name: R9 mandatory actual hosted Pythonw installed-layout WAIT G M fixture
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r9-prepared-director-integrated-candidate-20261225'
+        shell: pwsh
+        timeout-minutes: 3
+        env:
+          R9_BOOTSTRAP_FIXTURE_PYTHON: ${{ steps.r9_bootstrap_fixture_python.outputs.python-path }}
+          R9_BOOTSTRAP_FIXTURE_VERSION: ${{ steps.r9_bootstrap_fixture_python.outputs.python-version }}
+        run: |
+          & ./scripts/ci/Assert-R7HostedCheckout.ps1
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          if ($env:R9_BOOTSTRAP_FIXTURE_VERSION -cne '3.13.12' -or -not [IO.Path]::IsPathFullyQualified($env:R9_BOOTSTRAP_FIXTURE_PYTHON)) {
+            throw 'R9_EXACT_BOOTSTRAP_PYTHON_NOT_PROVEN'
+          }
+          $python = Get-Item -LiteralPath $env:R9_BOOTSTRAP_FIXTURE_PYTHON
+          if ($python.PSIsContainer -or ($python.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $python.Name -cne 'python.exe') {
+            throw 'R9_BOOTSTRAP_PYTHON_IMAGE_NOT_ORDINARY'
+          }
+          $lines = @(& $python.FullName -I -S -B windows/desktop/tests/fixtures/Test-PreparedDirectorInstalledBootstrap.py 2>&1 | ForEach-Object { $_.ToString() })
+          $code = $LASTEXITCODE
+          $lines | Write-Host
+          if ($code -ne 0 -or @($lines | Where-Object { $_ -ceq 'PREPARED_DIRECTOR_INSTALLED_BOOTSTRAP=PASS; EXACT_HOSTED_PYTHONW_3_13_12; WINDOWS_GUI; SYNTHETIC_NO_RUNTIME' }).Count -ne 1) {
+            throw "R9_INSTALLED_PROFILE_PYTHONW_NOT_PROVEN; EXIT=$code"
+          }
+          Write-Host 'R9_INSTALLED_PROFILE_PYTHONW_ACTUAL_SYNTHETIC=PASS; EXACT_CPYTHONW_3_13_12; WINDOWS_GUI; NO_RENDERER'
           $global:LASTEXITCODE = 0
           exit 0
 
@@ -589,7 +618,9 @@ jobs:
         timeout-minutes: 6
         run: |
           & ./scripts/ci/Assert-R7HostedCheckout.ps1
-          dotnet build windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --nologo --no-incremental -warnaserror -p:PreparedDirectorOwnedRuntimeHostedGuiFixture=true
+          $gui = Join-Path $env:RUNNER_TEMP 'prepared-director-installed-gui-only-fixture'
+          if (Test-Path -LiteralPath $gui) { throw 'R9_GUI_FIXTURE_OUTPUT_NOT_FRESH' }
+          dotnet build windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --nologo --no-incremental -warnaserror -p:PreparedDirectorOwnedRuntimeHostedGuiFixture=true -o $gui
           if ($LASTEXITCODE -ne 0) { throw 'PREPARED_DIRECTOR_OWNED_RUNTIME_GUI_GREEN_HARNESS_BUILD_FAILED' }
       - name: R9 mandatory actual Windows GUI apphost and strict owned Job and loopback owner
         if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r9-prepared-director-integrated-candidate-20261225'
@@ -598,7 +629,7 @@ jobs:
         run: |
           & ./scripts/ci/Assert-R7HostedCheckout.ps1
           $ErrorActionPreference = 'Stop'
-          $apphost = Join-Path $env:GITHUB_WORKSPACE 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/bin/Release/net10.0-windows10.0.19041.0/PicotooPet.Desktop.Core.SmokeTests.exe'
+          $apphost = Join-Path $env:RUNNER_TEMP 'prepared-director-installed-gui-only-fixture\PicotooPet.Desktop.Core.SmokeTests.exe'
           $file = Get-Item -LiteralPath $apphost
           if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Name -cne 'PicotooPet.Desktop.Core.SmokeTests.exe') {
             throw 'PREPARED_DIRECTOR_OWNED_RUNTIME_GUI_APPHOST_MISMATCH'
@@ -683,7 +714,7 @@ jobs:
           & ./scripts/ci/Assert-R7HostedCheckout.ps1
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
-          $apphost = Join-Path $env:GITHUB_WORKSPACE 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/bin/Release/net10.0-windows10.0.19041.0/PicotooPet.Desktop.Core.SmokeTests.exe'
+          $apphost = Join-Path $env:RUNNER_TEMP 'prepared-director-installed-gui-only-fixture\PicotooPet.Desktop.Core.SmokeTests.exe'
           $file = Get-Item -LiteralPath $apphost
           if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Name -cne 'PicotooPet.Desktop.Core.SmokeTests.exe') { throw 'PARENT_EXIT_GUI_FIXTURE_NOT_EXACT' }
           $script = 'windows/desktop/tests/fixtures/Test-PreparedDirectorParentObservation.ps1'
@@ -709,6 +740,94 @@ jobs:
             throw 'R9_PARENT_EXIT_FIXTURE_MUST_NOT_CHANGE_REVIEWED_PACKAGE'
           }
           Write-Host 'PREPARED_DIRECTOR_PARENT_EXIT_TARGET_CONFIRMED; EXIT=0; NO_REAL_MARKER; NO_PROVIDER_LOADED; NO_REAL_RENDERER; FORMAL_RELEASE=NO'
+          $global:LASTEXITCODE = 0
+          exit 0
+
+      - name: R9 mandatory actual installed GUI profile parent to GUI child strict Job and ownership
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/r9-prepared-director-integrated-candidate-20261225'
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          & ./scripts/ci/Assert-R7HostedCheckout.ps1
+          $ErrorActionPreference = 'Stop'
+          $apphost = Join-Path $env:RUNNER_TEMP 'prepared-director-installed-gui-only-fixture\PicotooPet.Desktop.Core.SmokeTests.exe'
+          $file = Get-Item -LiteralPath $apphost
+          if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Name -cne 'PicotooPet.Desktop.Core.SmokeTests.exe' -or $file.FullName -cne $apphost) {
+            throw 'PREPARED_DIRECTOR_INSTALLED_GUI_APPHOST_MISMATCH'
+          }
+          $apphost = $file.FullName
+          $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($apphost))
+          try {
+            if ($reader.BaseStream.Length -lt 512 -or $reader.ReadUInt16() -ne 0x5a4d) { throw 'INVALID_GUI_APPHOST_DOS_HEADER' }
+            $reader.BaseStream.Position = 0x3c
+            $offset = [long]$reader.ReadUInt32()
+            if ($offset -lt 64 -or $offset + 94 -gt $reader.BaseStream.Length) { throw 'INVALID_GUI_APPHOST_PE_OFFSET' }
+            $reader.BaseStream.Position = $offset
+            if ($reader.ReadUInt32() -ne 0x00004550 -or $reader.ReadUInt16() -ne 0x8664) { throw 'INVALID_INSTALLED_GUI_APPHOST_AMD64_PE_HEADER' }
+            $reader.BaseStream.Position = $offset + 22
+            if ($reader.ReadUInt16() -band 0x2000) { throw 'INSTALLED_GUI_APPHOST_PE_IS_DLL' }
+            $reader.BaseStream.Position = $offset + 24
+            if ($reader.ReadUInt16() -ne 0x20b) { throw 'INVALID_INSTALLED_GUI_APPHOST_PE64_OPTIONAL_HEADER' }
+            $reader.BaseStream.Position = $offset + 24 + 16
+            if ($reader.ReadUInt32() -eq 0) { throw 'INVALID_INSTALLED_GUI_APPHOST_PE_ENTRY_POINT' }
+            $reader.BaseStream.Position = $offset + 24 + 68
+            if ($reader.ReadUInt16() -ne 2) { throw 'GUI_APPHOST_NOT_WINDOWS_GUI' }
+          } finally {
+            $reader.Dispose()
+          }
+          Write-Host 'INSTALLED_PROFILE_ACTUAL_PE=PASS; WINDOWS_GUI_ONLY'
+          $start = [Diagnostics.ProcessStartInfo]::new($apphost)
+          $start.WorkingDirectory = $file.DirectoryName
+          $start.UseShellExecute = $false
+          $start.CreateNoWindow = $true
+          $start.RedirectStandardOutput = $true
+          $start.RedirectStandardError = $true
+          $start.ArgumentList.Add('--prepared-director-installed-profile-gui-only')
+          $process = [Diagnostics.Process]::new()
+          $process.StartInfo = $start
+          $started = $false
+          try {
+            $started = $process.Start()
+            if (-not $started) { throw 'GUI_SMOKE_APPHOST_START_FAILED' }
+            $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+            $stderrTask = $process.StandardError.ReadToEndAsync()
+            if (-not $process.WaitForExit(90000)) { throw 'GUI_SMOKE_APPHOST_EXIT_TIMEOUT' }
+            if (-not [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdoutTask,$stderrTask),10000)) {
+              throw 'GUI_SMOKE_APPHOST_OUTPUT_TIMEOUT'
+            }
+            $lines = @($stdoutTask.GetAwaiter().GetResult() -split '\r?\n')
+            $lines | Write-Host
+            $errorText = $stderrTask.GetAwaiter().GetResult()
+            $errorText | Write-Host
+            $code = $process.ExitCode
+            $exact = @($lines | Where-Object { $_ -ceq 'PREPARED_DIRECTOR_INSTALLED_PROFILE_GUI=PASS; ACTUAL_GUI_PARENT_GUI_CHILD; STRICT_JOB_NO_UNEXPECTED_CHILD; NO_RUNTIME' })
+            if ($code -ne 0 -or $errorText.Length -ne 0 -or $exact.Count -ne 1) {
+              throw "PREPARED_DIRECTOR_INSTALLED_GUI_TARGET_NOT_PROVEN; EXIT=$code"
+            }
+          } finally {
+            try {
+              if ($started -and -not $process.HasExited) {
+                $process.Kill($true)
+                if (-not $process.WaitForExit(10000)) { throw 'GUI_SMOKE_APPHOST_OWN_TREE_CLEANUP_FAILED' }
+              }
+            } finally {
+              $process.Dispose()
+            }
+          }
+          $alive = @(Get-CimInstance Win32_Process | Where-Object {
+            $_.Name -like 'PicotooPet.Desktop.Core.SmokeTests*'
+          })
+          if ($alive.Count -ne 0) { throw 'R9_INSTALLED_GUI_SMOKE_PROCESS_LEFT_RUNNING' }
+          $root = 'windows/desktop/artifacts/release'
+          $evidence = Get-Content -LiteralPath "$root/p0-preview-lifecycle-evidence.json" -Raw | ConvertFrom-Json
+          $zip = @(Get-ChildItem -LiteralPath $root -Filter 'PicotooPet-Phase2-Windows-Prebuilt-*.zip' -File)
+          if ($evidence.source_sha -cne $env:GITHUB_SHA -or $evidence.workflow_run -cne $env:GITHUB_RUN_ID -or
+              $evidence.formal_release -ne $false -or $zip.Count -ne 1 -or
+              (Get-FileHash -LiteralPath $zip[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $evidence.zip_sha256 -or
+              (Get-FileHash -LiteralPath "$root/work/payload/Picotoo Pet AI.exe" -Algorithm SHA256).Hash.ToLowerInvariant() -cne $evidence.exe_sha256) {
+            throw 'R9_INSTALLED_GUI_FIXTURE_MUST_NOT_CHANGE_REVIEWED_PACKAGE'
+          }
+          Write-Host 'R9_INSTALLED_GUI_PROFILE_TARGET_CONFIRMED; HOSTED_GUI_PARENT_GUI_CHILD_STRICT_JOB; NO_REAL_RENDERER; NO_MEDIA; NO_LIVE_AUTHORITY; FORMAL_RELEASE=NO'
           $global:LASTEXITCODE = 0
           exit 0
 

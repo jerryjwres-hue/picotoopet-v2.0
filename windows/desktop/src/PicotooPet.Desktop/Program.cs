@@ -16,6 +16,9 @@ internal static class Program
             Console.Out.WriteLine("PICOTOOPET_STARTUP=INVALID_ARGUMENTS");
             return 2;
         }
+        if (launch == LaunchMode.PreparedRuntimeInstalledProfileCandidate)
+            return Services.ProductionReference.PreparedDirectorRuntimeCandidateCommand.RunInstalledProfileAsync(
+                args[1],args[2],args[3],args[4],args[5],CancellationToken.None).GetAwaiter().GetResult();
         if (launch == LaunchMode.PreparedRuntimeReuseRecovery)
             return Services.ProductionReference.PreparedDirectorRuntimeRecoveryCommand.RunReuseAsync(
                 args[1],args[2],args[3],args[4],args[5],args[6],CancellationToken.None).GetAwaiter().GetResult();
@@ -123,6 +126,7 @@ internal static class Program
         return reviewApplication.Run();
     }
 
+    private const string PreparedInstalledProfileMode="--p0-prepared-runtime-installed-profile-candidate";
     private const string PreparedRecoveryMode="--p0-reconcile-prepared-runtime-candidate";
     private const string PreparedReuseMode="--p0-prepared-runtime-candidate-reuse";
     private const string PreparedReviewedReuseMode="--p0-prepared-runtime-candidate-reuse-with-reviewed-host-security";
@@ -162,13 +166,19 @@ internal static class Program
     }
     private const string ReviewMode = "--local-editorial-review";
     private enum LaunchMode { Production, ReviewOnly, PreparedRuntimeCandidate, PreparedRuntimeCandidateReuse, PreparedRuntimeRecovery,
-        PreparedRuntimeCandidateReuseWithReviewedHostSecurity, PreparedRuntimeReuseRecovery, ExistingCommand, Invalid, PreparedRuntimeCandidateCleanStopSuccessor, PreparedRuntimeCandidateCleanStopDiagnostics }
+        PreparedRuntimeCandidateReuseWithReviewedHostSecurity, PreparedRuntimeReuseRecovery, ExistingCommand, Invalid, PreparedRuntimeCandidateCleanStopSuccessor, PreparedRuntimeCandidateCleanStopDiagnostics, PreparedRuntimeInstalledProfileCandidate }
 
     // The no-argument production entry and explicitly recognized prior commands remain
     // intact. No unknown switch or file can accidentally start the production GUI/Worker.
     private static LaunchMode ClassifyLaunch(string[] args)
     {
         if (args.Length == 0) return LaunchMode.Production;
+        if(args.Any(argument=>string.Equals(argument,PreparedInstalledProfileMode,StringComparison.OrdinalIgnoreCase)))
+            return args.Length==6 && args[0]==PreparedInstalledProfileMode
+                && DistinctLocalTrees(args[1],args[3])&&DistinctLocalTrees(args[4],args[3])&&DistinctLocalTrees(args[1],args[4])
+                && Services.ProductionReference.PreparedDirectorRuntimeCandidatePins.IsHash(args[2])
+                && Services.ProductionReference.PreparedDirectorRuntimeCandidatePins.IsHash(args[5])
+                ? LaunchMode.PreparedRuntimeInstalledProfileCandidate : LaunchMode.Invalid;
         if(args.Any(argument=>string.Equals(argument,PreparedDiagnosticHistoryMode,StringComparison.OrdinalIgnoreCase)))
             return args.Length==7 && args[0]==PreparedDiagnosticHistoryMode
                 && Services.ProductionReference.PreparedDirectorRuntimeCandidatePaths.IsSafeSyntax(args[1])
