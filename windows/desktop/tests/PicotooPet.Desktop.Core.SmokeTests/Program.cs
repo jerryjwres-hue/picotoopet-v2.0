@@ -58,6 +58,12 @@ internal static class Program
                 Console.WriteLine("PREPARED_DIRECTOR_REUSE_RECOVERY=PASS; SYNTHETIC_EXACT_PROOF_AND_TEMP_ARCHIVE_CAS; NO_REAL_MARKER");
                 return 0;
             }
+            if (args.Contains("--prepared-director-installed-profile-recovery-only", StringComparer.Ordinal))
+            {
+                PreparedDirectorInstalledProfileRecoverySmokeTests.Run();
+                Console.WriteLine("PREPARED_DIRECTOR_INSTALLED_PROFILE_RECOVERY=PASS; SYNTHETIC_BEFORE_PERMIT_AND_TEMP_ARCHIVE_CAS; NO_RUNTIME_OR_AUTHORITY");
+                return 0;
+            }
             if (args.Contains("--prepared-director-runtime-recovery-only", StringComparer.Ordinal))
             {
                 PreparedDirectorRuntimeRecoverySmokeTests.Run();
@@ -86,6 +92,12 @@ internal static class Program
             {
                 await PreparedDirectorStartupProgressSmokeTests.RunAsync().ConfigureAwait(false);
                 Console.WriteLine("PREPARED_DIRECTOR_STARTUP_PROGRESS=PASS; SYNTHETIC_MONOTONIC_AND_TEMP_SIDECAR; NO_RUNTIME");
+                return 0;
+            }
+            if (args is ["--prepared-director-installed-mapped-module-only"])
+            {
+                await PreparedDirectorRuntimeCandidateSmokeTests.RunInstalledProfileAsync(verifyNativeMapping:true).ConfigureAwait(false);
+                Console.WriteLine("PREPARED_DIRECTOR_INSTALLED_MAPPED_MODULE=PASS; HOSTED_READ_ONLY_IMAGE_AND_EXACT_PIN; NO_RUNTIME");
                 return 0;
             }
             if (args is ["--prepared-director-installed-launch-profile-only"])

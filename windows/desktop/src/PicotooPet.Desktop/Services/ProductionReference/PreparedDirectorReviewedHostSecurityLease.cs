@@ -415,7 +415,7 @@ internal sealed class PreparedDirectorReviewedHostSecurityLease:IDisposable
 
     // Native held NT file name and actual mapped IMAGE allocation from the
     // retained child handle. Never read or claim verification of process memory.
-    private static string ReadHeldNtName(SafeFileHandle handle)
+    internal static string ReadHeldNtName(SafeFileHandle handle)
     {
         var buffer=new char[32768];var length=GetFinalPathNameByHandleW(handle,buffer,buffer.Length,2);
         Require(length>0&&length<buffer.Length);var name=new string(buffer,0,length);Require(ValidNtPath(name));return name;

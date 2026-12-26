@@ -339,6 +339,9 @@ internal static class PreparedDirectorDiagnosticHistorySmokeTests
                 activePid=17002;try{Deny(()=>{current.Invoke(lease,[CancellationToken.None]);return Task.CompletedTask;},
                     "installed transition final prestart late process denial").GetAwaiter().GetResult();}finally{activePid=0;}
             }).ConfigureAwait(false);
+            if(PreparedDirectorInstalledProfileRecoverySmokeTests.Active)
+                await PreparedDirectorInstalledProfileRecoverySmokeTests.CheckAsync(root,journalRoot,journal,transitionPath,next,
+                    manifest,archivePath,intentPath).ConfigureAwait(false);
         }
         var fifthRoot=Path.Combine(root,"diagnostic-future-four");var fifthBuild=Pin("fifth-build");
         var valid4=NewPin(fifthRoot,fifthBuild,[first,previous,third,fourth],new string('1',40),"1234573");

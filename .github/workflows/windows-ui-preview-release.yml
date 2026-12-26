@@ -302,12 +302,18 @@ jobs:
             @('--prepared-director-clean-stop-successor-only','PREPARED_DIRECTOR_CLEAN_STOP_SUCCESSOR=PASS; SYNTHETIC_CROSS_BUILD_AND_TEMP_CUSTODY; NO_RUNTIME_OR_AUTHORITY'),
             @('--prepared-director-diagnostic-history-only','PREPARED_DIRECTOR_DIAGNOSTIC_HISTORY=PASS; SYNTHETIC_BOUNDED_CHAIN_AND_TEMP_CUSTODY; NO_RUNTIME_OR_AUTHORITY'),
             @('--prepared-director-bootstrap-milestones-only','PREPARED_DIRECTOR_BOOTSTRAP_MILESTONES=PASS; SYNTHETIC_CLOSED_BOUNDED_MARKERS; NO_RUNTIME'),
-            @('--prepared-director-installed-launch-profile-only','PREPARED_DIRECTOR_INSTALLED_LAUNCH_PROFILE=PASS; SYNTHETIC_PINNED_LAYOUT; NO_RUNTIME_OR_AUTHORITY')
+            @('--prepared-director-installed-launch-profile-only','PREPARED_DIRECTOR_INSTALLED_LAUNCH_PROFILE=PASS; SYNTHETIC_PINNED_LAYOUT; NO_RUNTIME_OR_AUTHORITY'),
+            @('--prepared-director-installed-mapped-module-only','PREPARED_DIRECTOR_INSTALLED_MAPPED_MODULE=PASS; HOSTED_READ_ONLY_IMAGE_AND_EXACT_PIN; NO_RUNTIME'),
+            @('--prepared-director-installed-profile-recovery-only','PREPARED_DIRECTOR_INSTALLED_PROFILE_RECOVERY=PASS; SYNTHETIC_BEFORE_PERMIT_AND_TEMP_ARCHIVE_CAS; NO_RUNTIME_OR_AUTHORITY')
           )) {
             $lines = @(dotnet run --project windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --no-build -- $case[0] 2>&1 | ForEach-Object { $_.ToString() })
             $code = $LASTEXITCODE
             $lines | Write-Host
             if ($code -ne 0 -or @($lines | Where-Object { $_ -ceq $case[1] }).Count -ne 1) { throw "R9_NATIVE_TARGET_NOT_PROVEN: $($case[0]); EXIT=$code" }
+            if ($case[0] -ceq '--prepared-director-installed-mapped-module-only' -and
+                @($lines | Where-Object { $_ -ceq 'PREPARED_DIRECTOR_MAPPED_MODULE_FIXTURE=MEM_IMAGE; CANONICAL_NT_PATH; NO_EXECUTE' }).Count -ne 1) {
+              throw 'R9_ACTUAL_NOEXECUTE_MAPPED_IMAGE_NOT_PROVEN'
+            }
           }
           Write-Host 'R9_PREPARED_DIRECTOR_NATIVE_SYNTHETIC_TARGETS=PASS; NO_REAL_RENDERER; NO_LIVE_AUTHORITY'
           $global:LASTEXITCODE = 0
