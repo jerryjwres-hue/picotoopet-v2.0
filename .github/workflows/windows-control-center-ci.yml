@@ -33,7 +33,7 @@ concurrency:
 
 jobs:
   impact:
-    if: github.ref != 'refs/heads/validation/local-editorial-playback-admission-r6-red-retry1-20261224' && github.ref != 'refs/heads/validation/local-editorial-playback-admission-r6-green-retry1-20261224' && github.ref != 'refs/heads/validation/r9-prepared-director-native-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-native-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-journal-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-journal-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-availability-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-availability-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-claim-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-claim-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-reservation-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-reservation-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-renderer-terminal-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-renderer-terminal-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-completion-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-completion-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-continuation-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-continuation-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-retry-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-retry-codec-green-local-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-retry-local-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-core-transport-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-core-transport-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-host-bridge-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-host-bridge-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-local-selection-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-local-selection-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-owned-runtime-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-owned-runtime-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-owned-runtime-gui-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-runtime-candidate-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-runtime-candidate-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-installed-abort-continuation-red-20261226'
+    if: github.ref != 'refs/heads/validation/local-editorial-playback-admission-r6-red-retry1-20261224' && github.ref != 'refs/heads/validation/local-editorial-playback-admission-r6-green-retry1-20261224' && github.ref != 'refs/heads/validation/r9-prepared-director-native-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-native-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-journal-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-journal-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-availability-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-availability-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-claim-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-claim-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-reservation-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-reservation-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-renderer-terminal-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-renderer-terminal-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-completion-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-completion-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-continuation-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-continuation-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-retry-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-retry-codec-green-local-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-retry-local-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-core-transport-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-core-transport-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-host-bridge-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-host-bridge-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-local-selection-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-local-selection-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-owned-runtime-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-owned-runtime-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-owned-runtime-gui-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-runtime-candidate-red-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-runtime-candidate-green-20261225' && github.ref != 'refs/heads/validation/r9-prepared-director-installed-abort-continuation-red-20261226' && github.ref != 'refs/heads/validation/r9-prepared-director-installed-abort-continuation-green-20261226'
     name: Detect Windows impact
     runs-on: ubuntu-22.04
     timeout-minutes: 5
@@ -3874,5 +3874,253 @@ jobs:
           $exact = @($lines | Where-Object { $_ -ceq 'PHASE2_CORE_SMOKE=FAIL | System.InvalidOperationException: PREPARED_DIRECTOR_INSTALLED_ABORT_CONTINUATION_RED: exact historical identity and abort continuation absent' })
           if ($code -ne 1 -or $exact.Count -ne 1 -or @($lines | Where-Object { $_ -like 'PREPARED_DIRECTOR_INSTALLED_ABORT_CONTINUATION=PASS*' }).Count -ne 0) { throw "INSTALLED_ABORT_CONTINUATION_RED_WRONG_FAILURE; EXIT=$code" }
           Write-Host 'PREPARED_DIRECTOR_INSTALLED_ABORT_CONTINUATION_BASELINE_RED_CONFIRMED; EXIT=1; PRODUCT_UNCHANGED=TRUE; NO_RUNTIME'
+          $global:LASTEXITCODE = 0
+          exit 0
+
+  prepared-director-installed-abort-continuation-green:
+    if: github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/validation/r9-prepared-director-installed-abort-continuation-green-20261226' && inputs.runner_target == 'windows-2025'
+    name: R9 installed abort continuation exact historical identity scoped GREEN
+    runs-on: windows-2025
+    timeout-minutes: 18
+    env:
+      CI: "true"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+      - name: Verify exact hosted abort continuation source and final synthetic fixtures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = '4456d61fa9b1d8d3dfa210154c5ce66b8dd981f1'
+          $ref = 'refs/heads/validation/r9-prepared-director-installed-abort-continuation-green-20261226'
+          $repo = 'jerryjwres-hue/picotoopet-v2.0'
+          if ($env:GITHUB_REPOSITORY -cne $repo -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
+              $env:GITHUB_REF -cne $ref -or $env:GITHUB_REF_NAME -cne $ref.Substring(11) -or
+              $env:GITHUB_WORKFLOW_REF -cne "$repo/.github/workflows/windows-control-center-ci.yml@$ref" -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              -not [string]::IsNullOrEmpty($env:GITHUB_HEAD_REF)) { throw 'INSTALLED_ABORT_CONTINUATION_GREEN_CONTEXT_MISMATCH' }
+          $head = (git rev-parse HEAD).Trim()
+          $parent = (git rev-parse HEAD^).Trim()
+          if ($head -cne $env:GITHUB_SHA -or $head -cne $env:GITHUB_WORKFLOW_SHA -or $parent -cne $base) { throw 'INSTALLED_ABORT_CONTINUATION_GREEN_HEAD_MISMATCH' }
+          $expectedChanges = @(
+            '.github/workflows/windows-control-center-ci.yml',
+            'windows/desktop/src/PicotooPet.Desktop.Core/Production/PreparedDirectorRuntimeIntent.cs',
+            'windows/desktop/src/PicotooPet.Desktop.Core/Production/ProductionSubmissionJournal.InstalledSuccessor.cs',
+            'windows/desktop/src/PicotooPet.Desktop/Program.cs',
+            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorHistoricalProcessCensus.cs',
+            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorInstalledAbortContinuationProof.cs',
+            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorInstalledLaunchProfile.cs',
+            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorInstalledPartialPrefix.cs',
+            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorInstalledRecoveredSuccessorProof.cs',
+            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorInstalledRuntimeTransitionProof.cs',
+            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorReviewedHostSecurityLease.cs',
+            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCandidateCommand.cs',
+            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCandidatePins.cs',
+            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCleanStopSuccessorProof.cs',
+            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeDiagnosticHistoryProof.cs',
+            'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeNetworkOwnership.cs',
+            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorInstalledAbortContinuationSmokeTests.cs',
+            'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorInstalledRecoveredSuccessorSmokeTests.cs'
+          )
+          $changes = @(git diff --no-renames --name-only "$base..HEAD")
+          if ($LASTEXITCODE -ne 0 -or @(Compare-Object $expectedChanges $changes -CaseSensitive).Count -ne 0) { throw 'INSTALLED_ABORT_CONTINUATION_GREEN_EXTRA_CHANGE' }
+          foreach ($pair in @(
+            @{ path = 'windows/desktop/src'; tree = 'b151e311fcc54c39d4847c7e53a6f7c88be184c2' },
+            @{ path = 'windows/desktop/tests'; tree = 'f5ae08f771f569e3eb7cc34548bacc8e31984826' },
+            @{ path = 'windows/desktop/native'; tree = '4aaab6018ba125700a6207e0e84c3b357f5f5108' },
+            @{ path = 'windows/desktop/release'; tree = '5f4f2ae79a283b3ee2b65a55f069e52133d3d3b9' },
+            @{ path = 'windows/desktop/scripts'; tree = '351ba1c1a8362dca02f0a8a447df79c243eb82e5' },
+            @{ path = 'src'; tree = '986196c591233b7b567c75cc346caade61e53cb9' },
+            @{ path = 'src/picotoopet_core'; tree = '707e8e8dfd7e38a4936f76f0343dcb2134555057' },
+            @{ path = 'tests'; tree = 'b2c19ffe94cec44b0bbcabb2777705e27c5dc85d' },
+            @{ path = 'contracts'; tree = 'b13814015a3367d4c5aa30b7917aeeac275a9dfe' },
+            @{ path = 'scripts'; tree = 'f713884a02febbcee55975eee93c695a64fe2379' },
+            @{ path = '.github/workflows/windows-ui-preview-release.yml'; tree = '0ff6a07a73fbe49d3969798cee7bed4479e17015' },
+            @{ path = '.github/workflows/macos-core-slice-b-ci.yml'; tree = '1749b6b0f87fba688f21b915ff41e81273958e07' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeSnapshot.cs'; tree = '25f3aae0d932987a5e0f5929762f290b55c7f19c' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCandidateCommand.cs'; tree = 'a9ff00a3221b56446e79e063cfb72538a23e86e4' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCandidatePins.cs'; tree = 'da7eeee6e4e8180df3493d626805664c5d6ca0fb' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorReviewedHostSecurityLease.cs'; tree = '81b11d6798e3569df12d817b30ca84269136c703' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeRecoveryProof.cs'; tree = 'bd3705401dc1d033b9a213234612bb1024996426' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorInstalledRuntimeTransitionProof.cs'; tree = '31821378bc03587a194cc4e6fdfbe2b8af9d08f4' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeDiagnosticHistoryProof.cs'; tree = '760fdf68d3b288c27ded9bd82fda356f389414fe' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorInstalledLaunchProfile.cs'; tree = 'e4c3b9373d121426602d677f7919889f42164535' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorInstalledProfileRecoveryCommand.cs'; tree = '73d97566d2383ea4fda6c46851485462ca89c0e4' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Program.cs'; tree = 'b8107c6c74b8e4ec8f95524c3fcf07ecabe43acc' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop.Core/Production/ProductionSubmissionJournal.cs'; tree = '702a40b2d2c342641dbcd9145eb28f1aa97446ff' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/Program.cs'; tree = 'b2a6cb5091ad36cbd0455c28ad294e925d12adc6' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorDiagnosticHistorySmokeTests.cs'; tree = 'f72c43517aea1939a07e1492046cc8f2687320b0' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorInstalledProfileRecoverySmokeTests.cs'; tree = 'aed5870a4b2fe955bec1d13e7af8122b7cb949a5' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorInstalledRecoveredSuccessorSmokeTests.cs'; tree = '45b5dbac8571b4a8dc989d6c36dfad1e740345de' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorInstalledMappedModuleSmokeTests.cs'; tree = 'c63dd9af83835ad4e932c46f427fc671b36cdf85' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorInstalledRecoveredSuccessorProof.cs'; tree = '438b9b7c9d76be1ae535c7b227a741aeddf82fef' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop.Core/Production/ProductionSubmissionJournal.InstalledSuccessor.cs'; tree = 'd9cd35e29a1f48f28175534c9e03851eef0819e3' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorInstalledProfileGuiSmokeTests.cs'; tree = '48df920102074eb6cd4367576c521f0b045485b0' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorOwnedRuntimeSmokeTests.cs'; tree = '1173afe7a94bd2c279b1ef9fcffffef8a87179cb' },
+            @{ path = 'windows/desktop/tests/fixtures/Test-PreparedDirectorParentObservation.ps1'; tree = 'b3b6b6e4f500d22d1b3854c3ce6b8e9337b29bda' },
+            @{ path = 'windows/desktop/scripts/PreparedDirectorParentObservation.ps1'; tree = '7defccd08eca1c4e3af84349197bc38b723dd735' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeNetworkOwnership.cs'; tree = '414a8c95642e4824dbed03c5ada7f1eeb3a94d9e' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/MasterVideoProcessRunner.cs'; tree = '935f5f71e6a70bb9eed4ed48007ac99e08d2c459' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/LocalEditorialPathWitness.cs'; tree = 'e214e83f0afcddcad09b10c8d9d70c597ab436f0' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorInstalledAbortContinuationSmokeTests.cs'; tree = '8bde4f16afe374e552b60d45aac22450479bae06' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorRuntimeCandidateSmokeTests.cs'; tree = '26b72e3c75ff37f1af7e1a91049855fcfbb17c22' },
+            @{ path = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorRuntimeRecoverySmokeTests.cs'; tree = '8351be8546768772043562494179409c051e40fa' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop.Core/Production/PreparedDirectorRuntimeIntent.cs'; tree = '5121b09e1841e0ea771135e948496908dae94e7b' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorHistoricalProcessCensus.cs'; tree = '2eb4e9f32442e2c7283beecd78a48780498e4681' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorInstalledAbortContinuationProof.cs'; tree = '98080d247408424b53161e3a393f18b30ca3c4be' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorInstalledPartialPrefix.cs'; tree = '079333237361a0cf810387bb6327ac6f8782bfca' },
+            @{ path = 'windows/desktop/src/PicotooPet.Desktop/Services/ProductionReference/PreparedDirectorRuntimeCleanStopSuccessorProof.cs'; tree = 'b11a68c9d6cc8ead561681d3bfb2fdde792a757e' }
+          )) {
+            if ((git rev-parse ("HEAD:" + $pair.path)).Trim() -cne $pair.tree -or $LASTEXITCODE -ne 0) { throw "INSTALLED_ABORT_CONTINUATION_GREEN_PIN_MISMATCH: $($pair.path)" }
+          }
+          Write-Host "INSTALLED_ABORT_CONTINUATION_GREEN_SOURCE_PIN=PASS; RED_SOURCE=$base; HEAD=$head; NO_LIVE_AUTHORITY"
+      - name: Set up exact .NET SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: windows/desktop/global.json
+      - name: Compile exact smoke harness with warnings as errors
+        shell: pwsh
+        run: |
+          dotnet build windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --nologo -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'INSTALLED_ABORT_CONTINUATION_GREEN_HARNESS_BUILD_FAILED' }
+      - name: Verify exact temp-only abort continuation and affected prior successor, recovery, profile, mapped and startup gates
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $failures = [Collections.Generic.List[string]]::new()
+          foreach ($case in @(
+            @{ flag = '--prepared-director-installed-abort-continuation'; marker = 'PREPARED_DIRECTOR_INSTALLED_ABORT_CONTINUATION=PASS; EXACT_TEMP_PREFIX_AND_ONE_USE; ACTUAL_HOSTED_PROCESS_IDENTITY; NO_RUNTIME_OR_AUTHORITY'; extra = '' }
+            @{ flag = '--prepared-director-installed-recovered-successor'; marker = 'PREPARED_DIRECTOR_INSTALLED_RECOVERED_SUCCESSOR=PASS; SYNTHETIC_ARCHIVE_CHAIN_AND_ONE_USE; NO_RUNTIME_OR_AUTHORITY'; extra = '' },
+            @{ flag = '--prepared-director-installed-launch-profile-only'; marker = 'PREPARED_DIRECTOR_INSTALLED_LAUNCH_PROFILE=PASS; SYNTHETIC_PINNED_LAYOUT; NO_RUNTIME_OR_AUTHORITY'; extra = '' },
+            @{ flag = '--prepared-director-installed-profile-recovery-only'; marker = 'PREPARED_DIRECTOR_INSTALLED_PROFILE_RECOVERY=PASS; SYNTHETIC_BEFORE_PERMIT_AND_TEMP_ARCHIVE_CAS; NO_RUNTIME_OR_AUTHORITY'; extra = '' },
+            @{ flag = '--prepared-director-runtime-recovery-only'; marker = 'PREPARED_DIRECTOR_RUNTIME_RECOVERY=PASS; SYNTHETIC_FIRST_FAILURE_AND_TEMP_ARCHIVE_CAS; NO_RUNTIME_OR_REAL_MARKER'; extra = '' },
+            @{ flag = '--prepared-director-reuse-recovery-only'; marker = 'PREPARED_DIRECTOR_REUSE_RECOVERY=PASS; SYNTHETIC_EXACT_PROOF_AND_TEMP_ARCHIVE_CAS; NO_REAL_MARKER'; extra = '' },
+            @{ flag = '--prepared-director-diagnostic-history-only'; marker = 'PREPARED_DIRECTOR_DIAGNOSTIC_HISTORY=PASS; SYNTHETIC_BOUNDED_CHAIN_AND_TEMP_CUSTODY; NO_RUNTIME_OR_AUTHORITY'; extra = '' },
+            @{ flag = '--prepared-director-clean-stop-successor-only'; marker = 'PREPARED_DIRECTOR_CLEAN_STOP_SUCCESSOR=PASS; SYNTHETIC_CROSS_BUILD_AND_TEMP_CUSTODY; NO_RUNTIME_OR_AUTHORITY'; extra = '' },
+            @{ flag = '--prepared-director-runtime-candidate-only'; marker = 'PREPARED_DIRECTOR_RUNTIME_CANDIDATE=PASS; PINNED_TEMP_SNAPSHOT_AND_MARKER; NO_RUNTIME_EXECUTED'; extra = '' },
+            @{ flag = '--prepared-director-reviewed-host-security-only'; marker = 'PREPARED_DIRECTOR_REVIEWED_HOST_SECURITY=PASS; SYNTHETIC_PIN_AND_TEMP_FILE_CUSTODY; NO_PROVIDER_LOADED'; extra = '' },
+            @{ flag = '--prepared-director-installed-mapped-module-only'; marker = 'PREPARED_DIRECTOR_INSTALLED_MAPPED_MODULE=PASS; HOSTED_READ_ONLY_IMAGE_AND_EXACT_PIN; NO_RUNTIME'; extra = 'PREPARED_DIRECTOR_MAPPED_MODULE_FIXTURE=MEM_IMAGE; CANONICAL_NT_PATH; NO_EXECUTE' },
+            @{ flag = '--prepared-director-journal-only'; marker = 'PREPARED_DIRECTOR_JOURNAL=PASS; SYNTHETIC_ONLY; NO_RENDERER'; extra = '' },
+            @{ flag = '--local-editorial-startup-classification-only'; marker = 'LOCAL_EDITORIAL_STARTUP_CLASSIFICATION=PASS; ACTUAL_ENTRY_NOT_RUN'; extra = '' }
+          )) {
+            $lines = @(dotnet run --project windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj --configuration Release --no-build -- $case.flag 2>&1 | ForEach-Object { $_.ToString() })
+            $code = $LASTEXITCODE
+            $lines | Write-Host
+            if ($code -ne 0 -or @($lines | Where-Object { $_ -ceq $case.marker }).Count -ne 1 -or
+                ($case.extra -and @($lines | Where-Object { $_ -ceq $case.extra }).Count -ne 1)) { $failures.Add("$($case.flag):$code") }
+          }
+          if ($failures.Count -ne 0) { throw "INSTALLED_ABORT_CONTINUATION_SYNTHETIC_FAIL; $($failures -join ',')" }
+          Write-Host 'PREPARED_DIRECTOR_INSTALLED_ABORT_CONTINUATION_TARGETS=PASS; COUNT=13; TEMP_ONLY; NO_RUNTIME'
+          $global:LASTEXITCODE = 0
+          exit 0
+      - name: Compile exact harmless hosted Windows GUI apphost fixture only
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $project = 'windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PicotooPet.Desktop.Core.SmokeTests.csproj'
+          $gui = Join-Path $env:RUNNER_TEMP 'prepared-director-installed-abort-continuation-gui-fixture'
+          if (Test-Path -LiteralPath $gui) { throw 'INSTALLED_GUI_PROFILE_FIXTURE_OUTPUT_NOT_FRESH' }
+          dotnet build $project --configuration Release --nologo --no-incremental -warnaserror -p:PreparedDirectorOwnedRuntimeHostedGuiFixture=true -o $gui
+          if ($LASTEXITCODE -ne 0) { throw 'INSTALLED_GUI_PROFILE_HARNESS_BUILD_FAILED' }
+      - name: Verify actual GUI parent to GUI child strict Job and prior actual loopback guard
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $path = Join-Path $env:RUNNER_TEMP 'prepared-director-installed-abort-continuation-gui-fixture\PicotooPet.Desktop.Core.SmokeTests.exe'
+          $file = Get-Item -LiteralPath $path
+          if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+              $file.Name -cne 'PicotooPet.Desktop.Core.SmokeTests.exe' -or $file.FullName -cne $path) { throw 'INSTALLED_GUI_PROFILE_APPHOST_NOT_ORDINARY' }
+          $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($file.FullName))
+          try {
+            if ($reader.BaseStream.Length -lt 512 -or $reader.ReadUInt16() -ne 0x5a4d) { throw 'INVALID_GUI_FIXTURE_DOS_HEADER' }
+            $reader.BaseStream.Position = 0x3c
+            $offset = [long]$reader.ReadUInt32()
+            if ($offset -lt 64 -or $offset + 94 -gt $reader.BaseStream.Length) { throw 'INVALID_GUI_FIXTURE_PE_OFFSET' }
+            $reader.BaseStream.Position = $offset
+            if ($reader.ReadUInt32() -ne 0x00004550 -or $reader.ReadUInt16() -ne 0x8664) { throw 'INVALID_GUI_FIXTURE_PE_AMD64' }
+            $reader.BaseStream.Position = $offset + 22
+            if ($reader.ReadUInt16() -band 0x2000) { throw 'GUI_FIXTURE_PE_IS_DLL' }
+            $reader.BaseStream.Position = $offset + 24
+            if ($reader.ReadUInt16() -ne 0x20b) { throw 'INVALID_GUI_FIXTURE_PE64_OPTIONAL_HEADER' }
+            $reader.BaseStream.Position = $offset + 24 + 16
+            if ($reader.ReadUInt32() -eq 0) { throw 'INVALID_GUI_FIXTURE_PE_ENTRY_POINT' }
+            $reader.BaseStream.Position = $offset + 24 + 68
+            if ($reader.ReadUInt16() -ne 2) { throw 'GUI_FIXTURE_WRONG_PE_SUBSYSTEM' }
+          } finally { $reader.Dispose() }
+          Write-Host 'INSTALLED_PROFILE_ACTUAL_PE=PASS; WINDOWS_GUI_ONLY'
+          foreach ($case in @(
+            @{ flag = '--prepared-director-installed-profile-gui-only'; marker = 'PREPARED_DIRECTOR_INSTALLED_PROFILE_GUI=PASS; ACTUAL_GUI_PARENT_GUI_CHILD; STRICT_JOB_NO_UNEXPECTED_CHILD; NO_RUNTIME'; extra = '' },
+            @{ flag = '--prepared-director-owned-runtime-only'; marker = 'PREPARED_DIRECTOR_OWNED_RUNTIME=PASS; HOSTED_JOB_AND_LOOPBACK_OWNER; NO_REAL_RENDERER'; extra = 'OWNED_RUNTIME_GUI_PE_SUBSYSTEM=WINDOWS_GUI' }
+          )) {
+            $start = [Diagnostics.ProcessStartInfo]::new($file.FullName)
+            $start.WorkingDirectory = $file.DirectoryName
+            $start.UseShellExecute = $false
+            $start.CreateNoWindow = $true
+            $start.RedirectStandardOutput = $true
+            $start.RedirectStandardError = $true
+            $start.ArgumentList.Add($case.flag)
+            $process = [Diagnostics.Process]::new()
+            $process.StartInfo = $start
+            $started = $false
+            try {
+              $started = $process.Start()
+              if (-not $started) { throw 'INSTALLED_GUI_PROFILE_FIXTURE_START_FAILED' }
+              $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+              $stderrTask = $process.StandardError.ReadToEndAsync()
+              if (-not $process.WaitForExit(90000)) { throw 'INSTALLED_GUI_PROFILE_FIXTURE_EXIT_TIMEOUT' }
+              if (-not [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdoutTask,$stderrTask),10000)) { throw 'INSTALLED_GUI_PROFILE_FIXTURE_OUTPUT_TIMEOUT' }
+              $lines = @($stdoutTask.GetAwaiter().GetResult() -split '\r?\n')
+              $lines | Write-Host
+              $errorText = $stderrTask.GetAwaiter().GetResult()
+              $errorText | Write-Host
+              $code = $process.ExitCode
+              if ($code -ne 0 -or @($lines | Where-Object { $_ -ceq $case.marker }).Count -ne 1 -or
+                  ($case.flag -ceq '--prepared-director-installed-profile-gui-only' -and $errorText.Length -ne 0) -or
+                  ($case.extra -and @($lines | Where-Object { $_ -ceq $case.extra }).Count -ne 1)) {
+                throw "INSTALLED_GUI_PROFILE_TARGET_NOT_PROVEN; CASE=$($case.flag); EXIT=$code"
+              }
+            } finally {
+              try {
+                if ($started -and -not $process.HasExited) {
+                  $process.Kill($true)
+                  if (-not $process.WaitForExit(10000)) { throw 'INSTALLED_GUI_PROFILE_OWN_TREE_CLEANUP_FAILED' }
+                }
+              } finally { $process.Dispose() }
+            }
+            $alive = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -ceq 'PicotooPet.Desktop.Core.SmokeTests.exe' })
+            if ($alive.Count -ne 0) { throw 'INSTALLED_GUI_PROFILE_FIXTURE_PROCESS_LEFT_RUNNING' }
+          }
+          Write-Host 'PREPARED_DIRECTOR_INSTALLED_ABORT_CONTINUATION_GUI_REGRESSIONS=PASS; SYNTHETIC_ONLY; NO_RUNTIME; FORMAL_RELEASE=NO'
+          $global:LASTEXITCODE = 0
+          exit 0
+
+      - name: Verify established retained parent observation and benign actual GUI exit
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $apphost = Join-Path $env:RUNNER_TEMP 'prepared-director-installed-abort-continuation-gui-fixture\PicotooPet.Desktop.Core.SmokeTests.exe'
+          $file = Get-Item -LiteralPath $apphost
+          if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Name -cne 'PicotooPet.Desktop.Core.SmokeTests.exe' -or $file.FullName -cne $apphost) { throw 'PARENT_EXIT_GUI_FIXTURE_NOT_EXACT' }
+          $script = 'windows/desktop/tests/fixtures/Test-PreparedDirectorParentObservation.ps1'
+          $tokens = $null; $errors = $null
+          [void][Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location) $script),[ref]$tokens,[ref]$errors)
+          if ($errors.Count -ne 0) { throw 'PARENT_OBSERVATION_FIXTURE_PS_SYNTAX' }
+          $lines = @(pwsh -NoLogo -NoProfile -NonInteractive -File $script -GuiFixturePath $file.FullName 2>&1 | ForEach-Object { $_.ToString() })
+          $code = $LASTEXITCODE
+          $lines | Write-Host
+          $exact = @($lines | Where-Object { $_ -ceq 'PREPARED_DIRECTOR_PARENT_EXIT=PASS; SYNTHETIC_RACE_AND_ACTUAL_HOSTED_GUI_EXIT; NO_RENDERER' })
+          if ($code -ne 0 -or $exact.Count -ne 1) { throw "PREPARED_DIRECTOR_PARENT_EXIT_TARGET_NOT_PROVEN; EXIT=$code" }
+          $alive = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'PicotooPet.Desktop.Core.SmokeTests*' })
+          if ($alive.Count -ne 0) { throw 'R9_PARENT_EXIT_FIXTURE_LEFT_RUNNING' }
+          Write-Host 'PREPARED_DIRECTOR_INSTALLED_ABORT_CONTINUATION_SCOPED_GREEN=PASS; SYNTHETIC_ONLY; NO_REAL_MARKER; NO_RUNTIME; FORMAL_RELEASE=NO'
           $global:LASTEXITCODE = 0
           exit 0

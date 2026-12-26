@@ -16,6 +16,19 @@ internal sealed class PreparedDirectorRuntimeIntent : IDisposable
         PreparedDirectorRuntimeMarker current)
     {_journal=journal;_gpu=gpu;_current=current;}
 
+    // Explicit same-owner prestart marker evidence only. The continuation gate
+    // compares these exact bytes under its existing journal lock; this grants no
+    // permission to replace, retire, or adopt any other marker.
+    internal PreparedDirectorRuntimeMarker RequireCandidatePrestartMarker(ProductionSubmissionJournal journal,
+        ProductionSubmissionJournal.GpuLease gpu,string profileSha,bool requirePrepared=false)
+    {
+        ObjectDisposedException.ThrowIf(_disposed,this);gpu.RequireOwnedBy(journal);
+        if(_completed||!ReferenceEquals(_journal,journal)||!ReferenceEquals(_gpu,gpu)||_current.ManifestSha256!=profileSha
+            ||_current.RevisionDigest is not null||_current.Pid is not null||_current.CreationFiletime is not null
+            ||_current.Phase is not ("Prepared" or "StartIssued")||requirePrepared&&_current.Phase!="Prepared")
+            throw new ProductionWorkerException("MEDIA_PREPARED_DIRECTOR_RUNTIME_SCOPE_INVALID");
+        return _current;
+    }
     internal void MarkStartIssued()
     {
         ObjectDisposedException.ThrowIf(_disposed,this);

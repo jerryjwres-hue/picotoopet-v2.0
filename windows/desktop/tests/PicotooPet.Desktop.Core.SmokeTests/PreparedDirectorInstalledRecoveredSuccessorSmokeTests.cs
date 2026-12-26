@@ -393,8 +393,21 @@ internal static class PreparedDirectorInstalledRecoveredSuccessorSmokeTests
         if(PreparedDirectorInstalledAbortContinuationSmokeTests.Active)
         {
             Write(pinPath,baseline); // restore exact original consumed pin, never repin it
+            async Task DenyOldInitial()
+            {
+                Write(oldTransitionPath,repinned);
+                await OldRepinDenied("retained continuation consumer alone denies old first admission").ConfigureAwait(false);
+            }
+            async Task DenyOldRecovered()=>await Bad(baseline,"retained continuation consumer denies old recovered repin").ConfigureAwait(false);
+            async Task AllowOtherProfile()
+            {
+                Write(oldTransitionPath,unrelated);using var gpu=journal.AcquireGpu();
+                var task=(Task)oldOpen.Invoke(null,[oldTransitionPath,HashFile(oldTransitionPath),unrelatedProfile,originalSha,newBuild,bypassRoot,
+                    journalRoot,journal,gpu,measure,registry,heldName,(Action<int,int>)Processes,(Action<int,int>)Ports,CancellationToken.None])!;
+                await task.ConfigureAwait(false);using var admitted=(IDisposable)task.GetType().GetProperty("Result")!.GetValue(task)!;
+            }
             await PreparedDirectorInstalledAbortContinuationSmokeTests.CheckAsync(root,journalRoot,journal,profilePath,pinPath,useIntent,
-                fresh,verify,registry,heldName).ConfigureAwait(false);
+                fresh,verify,registry,heldName,DenyOldInitial,DenyOldRecovered,AllowOtherProfile,archivePath,intentPath).ConfigureAwait(false);
         }
     }
 }

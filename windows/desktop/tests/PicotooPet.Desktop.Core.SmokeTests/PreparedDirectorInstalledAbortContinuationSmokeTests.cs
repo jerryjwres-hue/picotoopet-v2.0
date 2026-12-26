@@ -107,7 +107,7 @@ internal static class PreparedDirectorInstalledAbortContinuationSmokeTests
         }
         var wrong=Evidence();wrong["pid"]=OldParent+1;SmokeAssert.True(!Allowed(Classify(wrong)),"different observed process ID held");
         foreach(var path in new[]{Path.Combine(retained,"same.exe"),Path.Combine(retained.ToUpperInvariant(),"another.exe"),@"\\server\share\a.exe",
-            @"C:\synthetic\..\a.exe",@"C:\SYNTH~1\a.exe",@"C:\synthetic\pythonw.exe",@"C:\synthetic\PicotooPet.exe",@"C:\synthetic\comfy.exe"})
+            @"C:\synthetic\..\a.exe",@"C:\SYNTH~1\a.exe",@"C:\synthetic\pythonw.exe",@"C:\synthetic\PicotooPet.exe",@"C:\synthetic\Picotoo Pet AI.exe",@"C:\synthetic\PicotooLocalPet.exe",@"C:\synthetic\ComfyUI-helper.exe",@"C:\synthetic\comfy.exe"})
         {wrong=Evidence();wrong["canonical_image_path"]=path;SmokeAssert.True(!Allowed(Classify(wrong)),"retained/aliased/renderer image held");}
         var held=Classify(Evidence(PreviousCreation));var serialized=Encoding.UTF8.GetString(Raw(held));
         SmokeAssert.True(!Allowed(held)&&held["expected_pid"]!.GetValue<int>()==OldParent
@@ -115,6 +115,19 @@ internal static class PreparedDirectorInstalledAbortContinuationSmokeTests
             &&held["observed_creation_filetime"]!.GetValue<long>()==PreviousCreation
             &&!serialized.Contains(unrelated,StringComparison.Ordinal)&&!serialized.Contains("command_line",StringComparison.Ordinal)
             &&Text(held,"image_path_sha256")==Hash(Encoding.UTF8.GetBytes(unrelated)),"bounded exact offending row without raw path");
+        var network=typeof(P0MediaWorkerHost).Assembly.GetType("PicotooPet.Desktop.Services.ProductionReference.PreparedDirectorRuntimeNetworkOwnership")!;
+        var tcp=network.GetMethod("IsAbortContinuationTcpIdle",BindingFlags.NonPublic|BindingFlags.Static)!;
+        var udp=network.GetMethod("IsAbortContinuationUdpIdle",BindingFlags.NonPublic|BindingFlags.Static)!;
+        bool Tcp(uint owner,int local,int remote,uint state)=>(bool)tcp.Invoke(null,[OldParent,OldChild,owner,local,remote,state])!;
+        bool Udp(uint owner,int local)=>(bool)udp.Invoke(null,[OldParent,OldChild,owner,local])!;
+        foreach(var port in new[]{8188,8190})
+        {
+            SmokeAssert.True(!Tcp(999,1234,port,5)&&!Tcp(999,port,1234,5)&&!Udp(999,port),"either fixed TCP endpoint and UDP local held regardless of address family");
+            SmokeAssert.True(Tcp(999,1234,port,11),"closed TIME_WAIT not an active endpoint");
+        }
+        SmokeAssert.True(!Tcp(OldParent,2345,443,5)&&!Tcp(OldChild,2345,443,5)&&!Udp(OldParent,1234)&&!Udp(OldChild,1234),
+            "historical numeric owners remain conservative even on unrelated ports");
+        SmokeAssert.True(Tcp(999,2345,443,5)&&Udp(999,1234),"unrelated nonfixed endpoint not a blanket system hold");
         // Actual harmless current hosted process handle only; no child launch or
         // artificial PID reuse. Compare FILETIME from independent managed view.
         PreparedDirectorInstalledMappedModuleSmokeTests.RequireHosted();
@@ -183,7 +196,8 @@ internal static class PreparedDirectorInstalledAbortContinuationSmokeTests
             ["render_or_post_allowed"]=false,["partial_reuse_allowed"]=false};
     }
     internal static async Task CheckAsync(string root,string journalRoot,ProductionSubmissionJournal journal,string profilePath,string successorPinPath,
-        string usePath,string abortedRoot,Func<string,SafeFileHandle,JsonObject> verify,Func<string,JsonObject> registry,Func<SafeFileHandle,string> heldName)
+        string usePath,string abortedRoot,Func<string,SafeFileHandle,JsonObject> verify,Func<string,JsonObject> registry,Func<SafeFileHandle,string> heldName,
+        Func<Task> denyOldInitial,Func<Task> denyOldRecovered,Func<Task> allowOtherProfile,string archivePath,string archiveIntentPath)
     {
         var oldPin=Read(successorPinPath);var use=Read(usePath);var originalUse=File.ReadAllBytes(usePath);var useSha=Hash(originalUse);
         var oldPinSha=HashFile(successorPinPath);var profileSha=HashFile(profilePath);var originalSha=OriginalManifestDigest;
@@ -191,6 +205,11 @@ internal static class PreparedDirectorInstalledAbortContinuationSmokeTests
         var priorTransition=Read(Text(oldPin,"failed_transition_path"));var historic=Read(Text(priorTransition,"historical_pin_path"));
         var anchor=historic["anchor"]!.AsObject();var links=historic["history"]!.AsArray();
         var witness=Path.GetDirectoryName(abortedRoot)!;
+        // Actual prior outer wrapper created THESE two private self-contained
+        // process infrastructure dirs before launch. No runtime output is inside.
+        Directory.CreateDirectory(Path.Combine(witness,"outer-exe-temp"));
+        var cache=Path.Combine(witness,"outer-exe-cache","synthetic-bundle");Directory.CreateDirectory(cache);
+        File.WriteAllBytes(Path.Combine(cache,"synthetic-native.dll"),[1,2,3]);
         var outerPath=Path.Combine(witness,"outer-acceptance-private.json");var parentPath=Path.Combine(witness,"own-parent.json");
         var precheckPath=Path.Combine(witness,"precheck.json");var verifierPath=Path.Combine(witness,"outer-startup-progress-verification-private.json");
         var freshParent=Path.Combine(Path.GetDirectoryName(witness)!,"installed-abort-continuation-"+useSha);var fresh=Path.Combine(freshParent,"candidate-run");
@@ -283,15 +302,17 @@ internal static class PreparedDirectorInstalledAbortContinuationSmokeTests
             foreach(var id in identities){observed[id.Pid]=id.Creation;if(id.Pid==live)throw new InvalidDataException("synthetic held exact identity");}
         }
         void Ports(int parentPid,int childPid){if(parentPid==busy||childPid==busy)throw new InvalidDataException("synthetic held historical endpoint");}
-        async Task WithLease(JsonObject p,ProductionSubmissionJournal.GpuLease gpu,string? rawDigest=null,string? target=null,Action<IDisposable>? after=null,byte[]? rawPin=null)
+        async Task WithLease(JsonObject p,ProductionSubmissionJournal.GpuLease gpu,string? rawDigest=null,string? target=null,Action<IDisposable>? after=null,byte[]? rawPin=null,
+            Action<IDisposable,ProductionSubmissionJournal.GpuLease>? afterWithGpu=null)
         {
             var raw=rawPin??Raw(p);File.WriteAllBytes(pinPath,raw);
             var task=(Task)_open!.Invoke(null,[pinPath,rawDigest??Hash(raw),measuredProfile,build,target??fresh,journalRoot,journal,gpu,
                 measure,registry,heldName,(Action<(int Pid,long Creation)[],string[]>)Processes,(Action<int,int>)Ports,CancellationToken.None])!;
-            await task.ConfigureAwait(false);using var lease=(IDisposable)task.GetType().GetProperty("Result")!.GetValue(task)!;after?.Invoke(lease);
+            await task.ConfigureAwait(false);using var lease=(IDisposable)task.GetType().GetProperty("Result")!.GetValue(task)!;after?.Invoke(lease);afterWithGpu?.Invoke(lease,gpu);
         }
-        async Task Open(JsonObject p,string? rawDigest=null,string? target=null,Action<IDisposable>? after=null,byte[]? rawPin=null)
-        {using var gpu=journal.AcquireGpu();await WithLease(p,gpu,rawDigest,target,after,rawPin).ConfigureAwait(false);}
+        async Task Open(JsonObject p,string? rawDigest=null,string? target=null,Action<IDisposable>? after=null,byte[]? rawPin=null,
+            Action<IDisposable,ProductionSubmissionJournal.GpuLease>? afterWithGpu=null)
+        {using var gpu=journal.AcquireGpu();await WithLease(p,gpu,rawDigest,target,after,rawPin,afterWithGpu).ConfigureAwait(false);}
         async Task Bad(JsonObject p,string why,string? rawDigest=null,string? target=null,byte[]? rawPin=null)
         {var before=trustCalls;await Deny(()=>Open(p,rawDigest,target,rawPin:rawPin),why).ConfigureAwait(false);SmokeAssert.Equal(before,trustCalls,"invalid evidence before trust");}
         async Task ChangeOuter(string field,JsonNode? value)
@@ -361,6 +382,10 @@ internal static class PreparedDirectorInstalledAbortContinuationSmokeTests
         {var path=Path.Combine(abortedRoot,leaf);await LeafMutation(()=>File.WriteAllText(path,"invented"),()=>File.Delete(path),"runtime/completion evidence present").ConfigureAwait(false);}
         foreach(var name in UnexpectedDirectories)
         {var path=Path.Combine(abortedRoot,name);Directory.CreateDirectory(path);try{await Bad(NewPin(),"runtime/media directory present").ConfigureAwait(false);}finally{Directory.Delete(path);}}
+        var unexpectedOuter=Path.Combine(witness,"unexpected-runtime.txt");File.WriteAllText(unexpectedOuter,"invented");
+        try{await Bad(NewPin(),"unlisted outer runtime artifact").ConfigureAwait(false);}finally{File.Delete(unexpectedOuter);}
+        var tempLeaf=Path.Combine(witness,"outer-exe-temp","invented-runtime.log");File.WriteAllText(tempLeaf,"invented");
+        try{await Bad(NewPin(),"outer EXE temp must remain empty").ConfigureAwait(false);}finally{File.Delete(tempLeaf);}
         var outside=Path.Combine(root,"other-same-bytes.bin");File.WriteAllBytes(outside,full);
         await LeafMutation(()=>{File.Delete(last);File.CreateSymbolicLink(last,outside);},()=>{File.Delete(last);File.WriteAllBytes(last,full);},"same-byte reparse alias").ConfigureAwait(false);
         await LeafMutation(()=>{File.Delete(last);SmokeAssert.True(CreateHardLink(last,outside,IntPtr.Zero),"actual temporary hardlink");},()=>{File.Delete(last);File.WriteAllBytes(last,full);},"same-byte multiple-link alias").ConfigureAwait(false);
@@ -389,19 +414,92 @@ internal static class PreparedDirectorInstalledAbortContinuationSmokeTests
             busy=pid;try{await Bad(NewPin(),"historic endpoint busy").ConfigureAwait(false);}finally{busy=0;}
         }
         SmokeAssert.True(!File.Exists(continuationUse)&&!Directory.Exists(fresh),"read-only holds create no use/root");
+        // New consumption namespace is bounded and canonical, including orphan
+        // receipts from a different run. Valid unrelated profiles are unaffected.
+        const string otherRun="30000000-0000-4000-8000-000000000253";
+        var otherConsumer=Path.Combine(journalRoot,UsePrefix+otherRun+".intent.json");
+        JsonObject Consumer(string profile)=>new(){["schema"]="picotoopet.prepared-director-installed-abort-continuation-use/1",
+            ["state"]="CANDIDATE_ABORT_CONTINUATION_RESERVED_NO_AUTHORITY",["predecessor_run_id"]=otherRun,["consumed_use_sha256"]=Digest("other-consumed"),
+            ["aborted_outer_receipt_sha256"]=Digest("other-outer"),["continuation_pin_sha256"]=Digest("other-pin"),["profile_manifest_sha256"]=profile,
+            ["build_sha256"]=Digest("other-build"),["fresh_run_root"]=Path.Combine(root,"installed-abort-continuation-"+Digest("other-consumed"),"candidate-run"),
+            ["candidate_only"]=true,["no_post"]=true,["runtime_readiness_verified"]=false,["enrollment_allowed"]=false,["render_or_post_allowed"]=false};
+        File.WriteAllText(otherConsumer,"invented malformed");
+        try{await Bad(NewPin(),"malformed new consumer cannot be ignored").ConfigureAwait(false);Write(otherConsumer,Consumer(profileSha));
+            await Bad(NewPin(),"same profile other-run retained continuation consumer").ConfigureAwait(false);
+            Write(otherConsumer,Consumer(Digest("other-independent-profile")));await Open(NewPin()).ConfigureAwait(false);}
+        finally{File.Delete(otherConsumer);}
+        // A late failed observation permanently poisons THAT lease. A new
+        // read-only fixture lease is used for each independent test attempt.
+        foreach(var late in new[]{"process","port","flux","pending","consumer"})
+        {
+            await Open(NewPin(),after:lease=>{
+                var reserve=lease.GetType().GetMethod("ReserveAbortContinuation",BindingFlags.NonPublic|BindingFlags.Instance)!;
+                string? pendingLeaf=null;
+                if(late=="process")live=AbortedParent;
+                else if(late=="port")busy=AbortedParent;
+                else if(late=="flux")File.WriteAllText(flux,"invented late flux");
+                else if(late=="consumer")Write(otherConsumer,Consumer(profileSha));
+                else
+                {
+                    var before=Directory.GetFiles(journalRoot,"*.submission.json").ToHashSet(StringComparer.Ordinal);
+                    journal.Save(new ProductionSubmission("synthetic-abort-late-pending","synthetic-task",Digest("late-plan"),Digest("late-graph"),"Submitting",null));
+                    pendingLeaf=Directory.GetFiles(journalRoot,"*.submission.json").Single(path=>!before.Contains(path));
+                }
+                try{Deny(()=>{reserve.Invoke(lease,[CancellationToken.None]);return Task.CompletedTask;},"late reserve guard: "+late).GetAwaiter().GetResult();}
+                finally{live=busy=0;if(late=="flux")File.Delete(flux);if(late=="consumer")File.Delete(otherConsumer);if(pendingLeaf is not null)File.Delete(pendingLeaf);}
+                SmokeAssert.True(!File.Exists(continuationUse),"late reserve denial leaves no new intent");
+            }).ConfigureAwait(false);
+        }
         await Open(NewPin(),after:lease=>{
+            var current=lease.GetType().GetMethod("RequireSuccessorPreStartCurrent",BindingFlags.NonPublic|BindingFlags.Instance)!;
+            live=AbortedParent;try{Deny(()=>{current.Invoke(lease,[CancellationToken.None]);return Task.CompletedTask;},"late exact identity after earlier pass").GetAwaiter().GetResult();}finally{live=0;}
+        }).ConfigureAwait(false);
+        await Open(NewPin(),afterWithGpu:(lease,gpu)=>{
             SmokeAssert.Equal(AbortedCreation,observed[AbortedParent],"actual aborted parent FILETIME bound");
             SmokeAssert.Equal(PreviousCreation,observed[OldParent],"actual earlier installed parent FILETIME bound");
             SmokeAssert.True(observed.ContainsKey(OldChild)&&observed.ContainsKey(RecoveryParent)&&observed.ContainsKey(17002),"all earlier typed identities retained");
             var current=lease.GetType().GetMethod("RequireSuccessorPreStartCurrent",BindingFlags.NonPublic|BindingFlags.Instance)!;
             var reserve=lease.GetType().GetMethod("ReserveAbortContinuation",BindingFlags.NonPublic|BindingFlags.Instance)!;
             Deny(()=>{File.WriteAllBytes(last,[9]);return Task.CompletedTask;},"retained prefix held against write").GetAwaiter().GetResult();
-            live=AbortedParent;try{Deny(()=>{current.Invoke(lease,[CancellationToken.None]);return Task.CompletedTask;},"late exact identity").GetAwaiter().GetResult();}finally{live=0;}
             reserve.Invoke(lease,[CancellationToken.None]);
             SmokeAssert.True(File.Exists(continuationUse)&&!Directory.Exists(fresh),"durable one-use reservation before new mirror");
             current.Invoke(lease,[CancellationToken.None]); // same lease, own reservation is valid
-            var raw=File.ReadAllBytes(continuationUse);
+            var raw=File.ReadAllBytes(continuationUse);var reservedSha=Hash(raw);
             Deny(()=>{File.WriteAllBytes(continuationUse,[9]);return Task.CompletedTask;},"own continuation durable file held").GetAwaiter().GetResult();
+            // The exact reserved owner can pass only its own Prepared and StartIssued
+            // marker at the actual lifecycle calls. No child/process is started here.
+            using(var unrelated=journal.BeginPreparedDirectorRuntime(gpu,"30000000-0000-4000-8000-000000000254",profileSha,null))
+            {
+                var foreignBytes=File.ReadAllBytes(marker);
+                Deny(()=>{journal.RequireInstalledAbortContinuation(gpu,profileSha,predecessor,useSha,reservedSha);return Task.CompletedTask;},
+                    "foreign Prepared marker after reserve cannot be assumed own").GetAwaiter().GetResult();
+                SmokeAssert.True(foreignBytes.AsSpan().SequenceEqual(File.ReadAllBytes(marker)),"foreign marker never edited");
+            }
+            using(var owned=journal.BeginPreparedDirectorRuntime(gpu,"30000000-0000-4000-8000-000000000255",profileSha,null))
+            {
+                var bind=lease.GetType().GetMethod("BindAbortContinuationIntent",BindingFlags.NonPublic|BindingFlags.Instance)!;
+                bind.Invoke(lease,[owned,CancellationToken.None]);current.Invoke(lease,[CancellationToken.None]);
+                SmokeAssert.Equal("Prepared",Text(Read(marker),"Phase"),"exact own Prepared accepted");
+                var preparedRaw=File.ReadAllBytes(marker);
+                (string Field,JsonNode Value)[] mutations=[("RunId",JsonValue.Create("30000000-0000-4000-8000-000000000256")!),
+                    ("ManifestSha256",JsonValue.Create(Digest("wrong-marker-profile"))!),("RevisionDigest",JsonValue.Create(Digest("wrong-revision"))!),
+                    ("Pid",JsonValue.Create(19001)!),("CreationFiletime",JsonValue.Create(AbortedCreation+100)!),("Phase",JsonValue.Create("StartIssued")!)];
+                foreach(var mutation in mutations)
+                {
+                    var forged=Read(marker);forged[mutation.Field]=mutation.Value;Write(marker,forged);
+                    try{Deny(()=>{journal.RequireInstalledAbortContinuation(gpu,profileSha,predecessor,useSha,reservedSha,owned);return Task.CompletedTask;},
+                        "mismatched raw marker field is not same owner: "+mutation.Field).GetAwaiter().GetResult();}
+                    finally{File.WriteAllBytes(marker,preparedRaw);}
+                }
+                owned.MarkStartIssued();current.Invoke(lease,[CancellationToken.None]);
+                SmokeAssert.Equal("StartIssued",Text(Read(marker),"Phase"),"exact own StartIssued accepted");
+                // Actual journal CAS with invented fixture identity, not a process or verified runtime claim.
+                owned.RecordOwnedProcess(19001,AbortedCreation+100);
+                Deny(()=>{journal.RequireInstalledAbortContinuation(gpu,profileSha,predecessor,useSha,reservedSha,owned);return Task.CompletedTask;},
+                    "OwnedWaiting never accepted by prestart exception").GetAwaiter().GetResult();
+                owned.CompleteAfterVerifiedStop();
+                SmokeAssert.True(!File.Exists(marker),"synthetic same-owner journal cleanup only");
+            }
             Deny(()=>{reserve.Invoke(lease,[CancellationToken.None]);return Task.CompletedTask;},"cannot reserve twice").GetAwaiter().GetResult();
             SmokeAssert.True(raw.AsSpan().SequenceEqual(File.ReadAllBytes(continuationUse)),"immutable new reservation");
         }).ConfigureAwait(false);
@@ -415,6 +513,18 @@ internal static class PreparedDirectorInstalledAbortContinuationSmokeTests
             "one-use continuation never grants production authority");
         await Bad(NewPin(),"consumed continuation cannot replay even with no target").ConfigureAwait(false);
         await Bad(NewPin(Path.Combine(root,"third-fallback")),"no alternate or third continuation",target:Path.Combine(root,"third-fallback")).ConfigureAwait(false);
+        // Retained new consumer alone forbids the original admission even if
+        // older archive/use files are removed out-of-band in this TEMP fixture.
+        var rawArchive=File.ReadAllBytes(archivePath);var rawArchiveIntent=File.ReadAllBytes(archiveIntentPath);
+        File.Delete(archivePath);File.Delete(archiveIntentPath);File.Delete(usePath);
+        try{await denyOldInitial().ConfigureAwait(false);}
+        finally{File.WriteAllBytes(archivePath,rawArchive);File.WriteAllBytes(archiveIntentPath,rawArchiveIntent);File.WriteAllBytes(usePath,originalUse);}
+        // Old recovered entry must encounter the new consumer gate (not fail
+        // early on the existing old target). Move ONLY the synthetic fixture.
+        File.Delete(usePath);var heldPartial=abortedRoot+".fixture-archived";Directory.Move(abortedRoot,heldPartial);
+        try{await denyOldRecovered().ConfigureAwait(false);}
+        finally{Directory.Move(heldPartial,abortedRoot);File.WriteAllBytes(usePath,originalUse);}
+        await allowOtherProfile().ConfigureAwait(false);
         SmokeAssert.True(originalUse.AsSpan().SequenceEqual(File.ReadAllBytes(usePath))&&HashFile(successorPinPath)==oldPinSha
             &&!File.Exists(marker)&&!File.Exists(flux)&&!Directory.Exists(fresh)&&HashFile(last)==plan[count-1].Sha,"old use/partial retained and no new runtime state");
     }

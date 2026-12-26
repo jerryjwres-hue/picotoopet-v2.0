@@ -39,7 +39,7 @@ internal static class PreparedDirectorRuntimeCleanStopSuccessorProof
     private static readonly string[] DiagnosticFields=[..SummaryFields,"schema","candidate_only","no_post","enrollment_allowed"];
     internal sealed record Context(string FreshRoot,LocalEditorialDirectoryChain FutureParent,string JournalRoot,JsonElement Module,
         int ArchivedParentPid,int ArchivedChildPid,int RecoveryPid,int CleanParentPid,int CleanChildPid,
-        long CleanChildCreation,string PriorRunRoot);
+        long CleanChildCreation,string PriorRunRoot,(int Pid,long Creation)[] Identities);
 
     // The caller already holds the existing candidate HOLD and shared GPU lease.
     // The only writable future namespace is a disjoint, absent root; no old marker
@@ -183,7 +183,9 @@ internal static class PreparedDirectorRuntimeCleanStopSuccessorProof
         foreach(var field in SummaryFields)
             Require(summary.GetProperty(field).GetRawText()==diagnostic.GetProperty(field).GetRawText());
         scope.Recheck(ct);
-        return new Context(freshRoot,future,journal.Last.FinalPath,module.Clone(),recovered.PriorParentPid,recovered.PriorChildPid,recovered.RecoveryPid,cleanParent,cleanChild,childCreation,priorRoot);
+        return new Context(freshRoot,future,journal.Last.FinalPath,module.Clone(),recovered.PriorParentPid,recovered.PriorChildPid,recovered.RecoveryPid,cleanParent,cleanChild,childCreation,priorRoot,
+            [(recovered.PriorParentPid,recovered.PriorParentCreation),(recovered.PriorChildPid,recovered.PriorChildCreation),
+             (recovered.RecoveryPid,recovered.RecoveryCreation),(cleanParent,parentCreation),(cleanChild,childCreation)]);
     }
 
     private static bool DistinctTree(string first,string second)

@@ -19,11 +19,12 @@ internal sealed class PreparedDirectorInstalledLaunchProfile : IDisposable
     private readonly RuntimeFileScope _scope;
     internal PreparedDirectorRuntimeCandidatePins RuntimePins{get;}
     internal string ManifestSha256{get;}
+    internal string ManifestPath{get;}
     internal string OriginalManifestSha256=>RuntimePins.ManifestSha256;
     private bool _disposed;
 
-    private PreparedDirectorInstalledLaunchProfile(RuntimeFileScope scope,PreparedDirectorRuntimeCandidatePins pins,string sha)
-    {_scope=scope;RuntimePins=pins;ManifestSha256=sha;}
+    private PreparedDirectorInstalledLaunchProfile(RuntimeFileScope scope,PreparedDirectorRuntimeCandidatePins pins,string sha,string path)
+    {_scope=scope;RuntimePins=pins;ManifestSha256=sha;ManifestPath=path;}
 
     internal static async Task<PreparedDirectorInstalledLaunchProfile> OpenAsync(string path,string sha,CancellationToken ct)
     {
@@ -52,7 +53,7 @@ internal sealed class PreparedDirectorInstalledLaunchProfile : IDisposable
             _=Hash(value,"historical_engine_log_sha256");_=Hash(value,"historical_terminal_receipt_sha256");
             pins=await PreparedDirectorRuntimeCandidatePins.OpenAsync(original,originalSha,ct).ConfigureAwait(false);
             pins.RequireInstalledLayoutOrder();scope.Recheck(ct);pins.Recheck(ct);
-            return new PreparedDirectorInstalledLaunchProfile(scope,pins,sha);
+            return new PreparedDirectorInstalledLaunchProfile(scope,pins,sha,path);
         }
         catch{pins?.Dispose();scope.Dispose();throw;}
     }

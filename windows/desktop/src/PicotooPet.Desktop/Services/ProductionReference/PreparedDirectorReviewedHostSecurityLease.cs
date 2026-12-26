@@ -36,6 +36,7 @@ internal sealed class PreparedDirectorReviewedHostSecurityLease:IDisposable
     private readonly Func<string,JsonObject> _registry;
     private readonly Func<SafeFileHandle,string> _heldName;
     private RuntimeFileScope? _recoveredScope;
+    private RuntimeFileScope? _abortPrefixScope;
     private LocalEditorialDirectoryChain? _freshRoot;
     private JsonObject? _lastMapping;
     private ulong _observedBase;
@@ -43,6 +44,8 @@ internal sealed class PreparedDirectorReviewedHostSecurityLease:IDisposable
     private PreparedDirectorStartupProgress? _startupProgress;
     private Action<CancellationToken>? _successorPreStart;
     private Action<CancellationToken>? _reserveRecoveredSuccessor;
+    private Action<CancellationToken>? _reserveAbortContinuation;
+    private Action<PreparedDirectorRuntimeIntent,CancellationToken>? _bindAbortIntent;
     internal string PinSha256{get;}
     internal string ModulePath=>_modulePath;
 
@@ -283,6 +286,70 @@ internal sealed class PreparedDirectorReviewedHostSecurityLease:IDisposable
         catch{scope.Dispose();throw;}
     }
 
+    internal static Task<PreparedDirectorReviewedHostSecurityLease> OpenInstalledAbortContinuationAsync(string pinPath,string pinSha,
+        PreparedDirectorInstalledLaunchProfile profile,string buildSha,string freshRoot,ProductionSubmissionJournal journal,
+        ProductionSubmissionJournal.GpuLease gpu,CancellationToken ct)
+        =>OpenInstalledAbortContinuationCoreAsync(pinPath,pinSha,profile,buildSha,freshRoot,ProductionSubmissionJournal.DefaultRoot,
+            journal,gpu,VerifyAuthenticodePinned,ReadRegistration,ReadHeldNtName,PreparedDirectorHistoricalProcessCensus.RequireAbsent,
+            PreparedDirectorRuntimeNetworkOwnership.RequireAbortContinuationPortsIdle,ct);
+
+    private static async Task<PreparedDirectorReviewedHostSecurityLease> OpenInstalledAbortContinuationCoreAsync(string pinPath,string pinSha,
+        PreparedDirectorInstalledLaunchProfile profile,string buildSha,string freshRoot,string journalRoot,ProductionSubmissionJournal journal,
+        ProductionSubmissionJournal.GpuLease gpu,Func<string,SafeFileHandle,JsonObject> verify,Func<string,JsonObject> registry,Func<SafeFileHandle,string> heldName,
+        Action<(int Pid,long Creation)[],string[]> requireProcessesAbsent,Action<int,int> requirePortsIdle,CancellationToken ct)
+    {
+        gpu.RequireOwnedBy(journal);ct.ThrowIfCancellationRequested();Require(journal.Pending(pruneSettled:false).Count==0);
+        var scope=new RuntimeFileScope();var prefixScope=new RuntimeFileScope();
+        try
+        {
+            var proof=await PreparedDirectorInstalledAbortContinuationProof.ReadAsync(scope,prefixScope,pinPath,pinSha,profile,
+                buildSha,freshRoot,journalRoot,ct).ConfigureAwait(false);
+            var predecessor=proof.Prior.Failed.Recovery.RunId;RuntimeFilePin? reserved=null;string? reservedSha=null;PreparedDirectorRuntimeIntent? ownIntent=null;
+            var journalPin=scope.DirectoryFor(journalRoot);var usePath=journal.InstalledAbortContinuationIntentPath(predecessor);
+            Require(Path.GetDirectoryName(usePath)==journalPin.Last.FinalPath);
+            // Both process and port observations are freshly repeated. No prior
+            // numeric PID exception is cached or carried across the next scan.
+            void Current(CancellationToken token)
+            {
+                token.ThrowIfCancellationRequested();gpu.RequireOwnedBy(journal);
+                journal.RequireInstalledAbortContinuation(gpu,proof.ProfileSha,predecessor,proof.UseSha,reservedSha,ownIntent);
+                reserved?.Recheck();
+                requireProcessesAbsent(proof.Identities,proof.ProtectedRoots);
+                foreach(var pair in proof.Pairs)requirePortsIdle(pair.Parent,pair.Child);
+                requireProcessesAbsent(proof.Identities,proof.ProtectedRoots);
+                PreparedDirectorInstalledAbortContinuationProof.RequireCurrent(scope,proof,token);token.ThrowIfCancellationRequested();
+            }
+            Current(ct);
+            var lease=await OpenModuleLeaseAsync(scope,proof.FutureParent,proof.FreshRoot,pinSha,proof.Prior.Failed.Transition.Module,
+                verify,registry,heldName,ct).ConfigureAwait(false);
+            lease._abortPrefixScope=prefixScope;
+            try
+            {
+                Current(ct);lease._successorPreStart=Current;
+                lease._bindAbortIntent=(intent,token)=>
+                {
+                    Require(reserved is not null&&reservedSha is not null&&ownIntent is null);
+                    _=intent.RequireCandidatePrestartMarker(journal,gpu,proof.ProfileSha,requirePrepared:true);
+                    ownIntent=intent;Current(token);
+                };
+                lease._reserveAbortContinuation=token=>
+                {
+                    Require(reserved is null&&!PreparedDirectorRuntimeCandidatePins.PathExists(proof.FreshRoot));
+                    lease.RequireCurrent(token);Current(token);token.ThrowIfCancellationRequested();
+                    var raw=journal.ReserveInstalledAbortContinuation(gpu,predecessor,proof.UseSha,proof.OuterSha,proof.PinSha,
+                        proof.ProfileSha,proof.BuildSha,proof.FreshRoot);
+                    reserved=scope.Pin(usePath,journalPin,raw.Length,raw.Length);Require(reserved.Identity.FinalPath==usePath);
+                    reservedSha=PreparedDirectorJson.Digest(raw);reserved.RequireHashAsync(reservedSha,token).GetAwaiter().GetResult();
+                    Current(token);
+                };
+                return lease;
+            }
+            catch{lease.Dispose();throw;}
+        }
+        catch{prefixScope.Dispose();scope.Dispose();throw;}
+    }
+
+
     // One private deterministic boundary. Only OpenReviewedAsync is called by the
     // candidate route with hardwired actual measurement; synthetic fixtures use
     // reflection and owned temporary files, never live registry or a provider.
@@ -416,6 +483,21 @@ internal sealed class PreparedDirectorReviewedHostSecurityLease:IDisposable
         }
         catch{_failed=true;throw;}
     }
+    internal void BindAbortContinuationIntent(PreparedDirectorRuntimeIntent intent,CancellationToken ct)
+    {
+        var bind=_bindAbortIntent;if(bind is null)return; // legacy candidate/recovery routes unchanged
+        try{ObjectDisposedException.ThrowIf(_disposed,this);Require(!_failed);bind(intent,ct);}
+        catch{_failed=true;throw;}
+    }
+    internal void ReserveAbortContinuation(CancellationToken ct)
+    {
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed,this);Require(!_failed);
+            var reserve=_reserveAbortContinuation;Require(reserve is not null);reserve!(ct);
+        }
+        catch{_failed=true;throw;}
+    }
     private void ValidateMapped(string path,ulong moduleBase,JsonObject mapped)
     {
         Require(_freshRoot is not null&&path==_modulePath&&moduleBase!=0);
@@ -448,7 +530,7 @@ internal sealed class PreparedDirectorReviewedHostSecurityLease:IDisposable
     }
     public void Dispose()
     {
-        if(_disposed)return;_disposed=true;_scope.Dispose();_recoveredScope?.Dispose();
+        if(_disposed)return;_disposed=true;_scope.Dispose();_recoveredScope?.Dispose();_abortPrefixScope?.Dispose();
     }
 
     // Registry keys are read-only observations, not immutable locks. One exact

@@ -50,7 +50,7 @@ internal static class PreparedDirectorRuntimeDiagnosticHistoryProof
     private static readonly string[] LinkPurposes=["pin","outer-receipt","parent-receipt","diagnostic","startup-progress","startup-progress-verification"];
     internal sealed record Context(string FreshRoot,LocalEditorialDirectoryChain FutureParent,string JournalRoot,JsonElement Module,(int Parent,int Child)[] Pairs,
         LocalEditorialDirectoryChain ProofRoot,string[] ProofLeaves,long LastChildCreation,string[] RunIds,string[] Builds,string[] Sources,string[] Workflows,
-        LocalEditorialDirectoryChain[] HeldDirectories);
+        LocalEditorialDirectoryChain[] HeldDirectories,(int Pid,long Creation)[] Identities);
 
     internal static Task<Context> ReadAsync(RuntimeFileScope scope,string pinPath,string pinSha,string manifestSha,
         string buildSha,string snapshotRoot,string freshRoot,string journalRoot,CancellationToken ct)
@@ -131,6 +131,7 @@ internal static class PreparedDirectorRuntimeDiagnosticHistoryProof
         var pairs=new List<(int,int)>{(prior.ArchivedParentPid,prior.ArchivedChildPid),(prior.RecoveryPid,prior.ArchivedChildPid),
             (prior.CleanParentPid,prior.CleanChildPid)};
         var lastCreation=prior.CleanChildCreation;
+        var identities=new List<(int Pid,long Creation)>(prior.Identities);
         for(var index=1;index<links.Length;index++)
         {
             ct.ThrowIfCancellationRequested();var row=links[index];var rawPrevious=await Read(index,"pin").ConfigureAwait(false);
@@ -167,7 +168,7 @@ internal static class PreparedDirectorRuntimeDiagnosticHistoryProof
                 &&Text(parent,"mode")== (index==1?"--p0-prepared-runtime-candidate-reuse-with-reviewed-host-security-clean-stop-successor":
                     "--p0-prepared-runtime-candidate-reuse-with-reviewed-host-security-clean-stop-diagnostics")
                 &&pids.Add(parentPid)&&pids.Add(childPid)&&parentCreation>=lastCreation&&childCreation>=parentCreation);
-            lastCreation=childCreation;pairs.Add((parentPid,childPid));
+            lastCreation=childCreation;pairs.Add((parentPid,childPid));identities.Add((parentPid,parentCreation));identities.Add((childPid,childCreation));
             RequireCleanDiagnostic(outer,diagnostic,row);
             var rawProgress=await Read(index,"startup-progress",ProgressLimit).ConfigureAwait(false);
             var rawVerify=await Read(index,"startup-progress-verification").ConfigureAwait(false);
@@ -179,7 +180,7 @@ internal static class PreparedDirectorRuntimeDiagnosticHistoryProof
         scope.Recheck(ct);RequireMembership(proof,leaves,ct);
         if(historicalPrefix)directories.Add(scope.DirectoryFor(freshRoot));
         return new Context(freshRoot,future,journal.Last.FinalPath,module.Clone(),pairs.ToArray(),proof,leaves,lastCreation,
-            runs.ToArray(),buildIds.ToArray(),sources.ToArray(),workflows.ToArray(),directories.ToArray());
+            runs.ToArray(),buildIds.ToArray(),sources.ToArray(),workflows.ToArray(),directories.ToArray(),identities.ToArray());
     }
 
     // Only the separate installed-profile transition may view the fully completed
@@ -238,7 +239,7 @@ internal static class PreparedDirectorRuntimeDiagnosticHistoryProof
         using var verified=Parse(await Read("completed-startup-progress-verification.json","terminal_progress_verification_sha256").ConfigureAwait(false),Hash(row,"progress_verification_sha256"));
         RequireProgressVerification(verified.RootElement,progress.RootElement,rawProgress.Length,row,oldManifestSha);
         scope.Recheck(ct);RequireMembership(prefix.ProofRoot,prefix.ProofLeaves,ct);
-        return prefix with{Pairs=[..prefix.Pairs,(parentPid,childPid)],LastChildCreation=childCreation,RunIds=[..prefix.RunIds,runtimeRun]};
+        return prefix with{Pairs=[..prefix.Pairs,(parentPid,childPid)],Identities=[..prefix.Identities,(parentPid,parentCreation),(childPid,childCreation)],LastChildCreation=childCreation,RunIds=[..prefix.RunIds,runtimeRun]};
     }
 
     private static void RequireProgressVerification(JsonElement verified,JsonElement progress,int progressLength,JsonElement row,string manifestSha)
