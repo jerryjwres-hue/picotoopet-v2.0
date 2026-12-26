@@ -184,6 +184,7 @@ class _ParentProofFactory:
         pair: _InheritedPair,
         *,
         clock: Callable[[], float] = time.monotonic,
+        fixture_loop_current: Callable[[], None] | None = None,
     ):
         self._instance_id = instance_id
         self._launch = _pin(
@@ -202,6 +203,9 @@ class _ParentProofFactory:
         TerminalReleaseInvocation(instance_id=instance_id, nonce="1" * 64)
         self._pair = pair
         self._clock = clock
+        if fixture_loop_current is not None and not callable(fixture_loop_current):
+            _deny()
+        self._fixture_loop_current = fixture_loop_current
         self._used = False
         self._lock = threading.Lock()
 
@@ -288,6 +292,22 @@ class _ParentProofPeer:
             or _socket_tuple(self._socket, self._socket_number) != self._ports
         ):
             _deny()
+        fixture_loop_current = self._factory._fixture_loop_current
+        if fixture_loop_current is not None:
+            if fixture_loop_current() is not None:
+                _deny()
+            # Native metadata capture must not outlive the same immutable
+            # deadline even when this is the last check before returning.
+            after = self._factory._clock()
+            if (
+                self._closed
+                or type(after) not in (int, float)
+                or not math.isfinite(after)
+                or after < now
+                or after >= min(self._deadline, deadline)
+            ):
+                _deny()
+            now = after
         self._last_now = now
 
     def _exchange(self, kind, stage, invocation, principal, deadline):

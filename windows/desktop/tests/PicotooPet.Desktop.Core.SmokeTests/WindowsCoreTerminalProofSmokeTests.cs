@@ -21,7 +21,7 @@ namespace PicotooPet.Desktop.Core.SmokeTests;
 // All marker/archive and owner facts in this mode are generic TEMP fixtures.
 internal static partial class WindowsCoreDirectGuiSmokeTests
 {
-    private const string TerminalRef="refs/heads/validation/windows-core-terminal-proof-eval-20261226-r6";
+    private const string TerminalRef="refs/heads/validation/windows-core-terminal-proof-eval-20261226-r7";
     private const string TerminalChildRelative="tests/integration/windows_core_terminal_proof_child.py";
     private static void TerminalHosted()
     {
@@ -105,8 +105,8 @@ internal static partial class WindowsCoreDirectGuiSmokeTests
         var childSha=Text(p,"child_sha256");
         // Audited exact Git LF blob, or the sole deterministic Windows CRLF
         // checkout representation of those same reviewed source bytes.
-        Require(childSha is "8aeaed0bef46fa3951cc7c45dd91132d5de0d4a4ec7fe12111333a648f95337c" or
-            "970dd7ce0ba2c1f29090aa0aa2eaa27e1ff0923ac041fd80480c897b3cb4d0e3","TERMINAL_PROOF_EXACT_CHILD_SOURCE");
+        Require(childSha is "e3242178f175ed8734f8a1dc6a9123281f1cfcd696802e12098ce5313bfd55ab" or
+            "483a2f27f946d51ab3c022660cf725a2afce80e84f084d0aa016fecd77820f5a","TERMINAL_PROOF_EXACT_CHILD_SOURCE");
         var childScript=scope.Pin(script,null,1,65536);
         await childScript.RequireHashAsync(childSha,outerToken).ConfigureAwait(false);
         using var parent=Process.GetCurrentProcess();
@@ -222,6 +222,12 @@ internal static partial class WindowsCoreDirectGuiSmokeTests
                 await child.StandardInput.BaseStream.FlushAsync(ct).ConfigureAwait(false);
             }
             finally{CryptographicOperations.ZeroMemory(permit);}
+            stage="LOOP_PAIR_BOOTSTRAP";
+            mainPeer.Begin(PeerContext.BOOTSTRAP,PeerStep.PIPE_BOOTSTRAP_RETAINED);
+            var loopPair=await pair.ReadLoopPairAsync(instanceId,Port,RequireRetained,mainPeer,ct).ConfigureAwait(false);
+            Require(loopPair.ValidFor(expected),"TERMINAL_PROOF_LOOP_PAIR_LAUNCH");
+            Console.WriteLine("WINDOWS_CORE_TERMINAL_PROOF_LOOP_BOOTSTRAP=PASS; PRIVATE_BOUND; NO_AUTHORITY");
+            stage="READY";
             Require(await PreparedDirectorRuntimePipe.ReadMarkerAsync(child.StandardOutput,128,ct).ConfigureAwait(false)
                 =="WINDOWS_CORE_TERMINAL_PROOF_READY "+instanceId,"TERMINAL_PROOF_READY");
             RequireRetained();
@@ -242,6 +248,7 @@ internal static partial class WindowsCoreDirectGuiSmokeTests
                     trace.Begin(context,PeerStep.SOCKET_BEFORE);var before=SocketRow();
                     trace.At(PeerStep.SERVER_BEFORE);var first=HeldServer();
                     trace.At(PeerStep.TCP_TABLE);var rows=TcpRows();trace.ObserveTcp(expected,before,rows);
+                    trace.ObserveLoopPair(expected,loopPair,rows);
                     trace.At(PeerStep.UDP_TABLE);trace.BeginUdp();
                     foreach(var row in RawRows("UdpRows"))
                     {
@@ -278,20 +285,21 @@ internal static partial class WindowsCoreDirectGuiSmokeTests
                         catch(Exception error){workerPeer.Fail(error);throw;}
                     }
                 }
-                TerminalSupervisorProof.RequireTerminalPeer(expected,Peer(mainPeer,PeerContext.INITIAL));
+                TerminalSupervisorProof.RequireTerminalPeer(expected,Peer(mainPeer,PeerContext.INITIAL),loopPair);
+                Console.WriteLine("WINDOWS_CORE_TERMINAL_PROOF_LOOP_PAIR=PASS; EXACT_TWO_CORE_WAKEUP_ROWS");
                 foreach(var wrong in new[]{(expected with{ServerPid=parent.Id},PeerContext.WRONG_PID),
                     (expected with{Port=Port+1},PeerContext.WRONG_PORT),
                     (expected with{ExecutableSha256=new string('1',64)},PeerContext.WRONG_IMAGE)})
                 {
                     var denied=false;
-                    try{TerminalSupervisorProof.RequireTerminalPeer(wrong.Item1,Peer(mainPeer,wrong.Item2));}
+                    try{TerminalSupervisorProof.RequireTerminalPeer(wrong.Item1,Peer(mainPeer,wrong.Item2),loopPair);}
                     catch(InvalidDataException){denied=true;}
                     mainPeer.At(PeerStep.WRONG_DENIAL);
                     Require(denied,"TERMINAL_PROOF_WRONG_PEER_ACCEPTED");
                 }
                 mainPeer.Begin(PeerContext.UPGRADE,PeerStep.PROOF_SETUP);
                 var stopwatch=Stopwatch.StartNew();
-                proof=new TerminalSupervisorProof(plan,Capture,()=>stopwatch.ElapsedMilliseconds);
+                proof=new TerminalSupervisorProof(plan,Capture,()=>stopwatch.ElapsedMilliseconds,loopPair);
                 var ownedProof=proof;var ownedPair=pair??throw new InvalidDataException("TERMINAL_PROOF_PAIR_ABSENT");
                 // Independent parent thread/async loop; no GUI dispatcher
                 // and no WebSocket await dependency on itself.
@@ -311,7 +319,7 @@ internal static partial class WindowsCoreDirectGuiSmokeTests
                             tokenCt.ThrowIfCancellationRequested();
                             Require(context.DnsEndPoint.Host=="127.0.0.1"&&context.DnsEndPoint.Port==Port&&
                                 Interlocked.Exchange(ref connected,1)==0,"TERMINAL_PROOF_NO_ALTERNATE_PEER");
-                            TerminalSupervisorProof.RequireTerminalPeer(expected,Peer(callbackPeer,PeerContext.CALLBACK));
+                            TerminalSupervisorProof.RequireTerminalPeer(expected,Peer(callbackPeer,PeerContext.CALLBACK),loopPair);
                             return ValueTask.FromResult<Stream>(new NetworkStream(socket,ownsSocket:false));
                         }
                         catch(Exception error){callbackPeer.Fail(error);throw;}
@@ -324,7 +332,7 @@ internal static partial class WindowsCoreDirectGuiSmokeTests
                 await ws.ConnectAsync(new Uri("ws://127.0.0.1:8765/terminal"),invoker,ct).ConfigureAwait(false);
                 mainPeer.At(PeerStep.SOCKET_USED);
                 Require(Volatile.Read(ref connected)==1,"TERMINAL_PROOF_OWN_SOCKET_UNUSED");
-                TerminalSupervisorProof.RequireTerminalPeer(expected,Peer(mainPeer,PeerContext.AFTER_WS));
+                TerminalSupervisorProof.RequireTerminalPeer(expected,Peer(mainPeer,PeerContext.AFTER_WS),loopPair);
                 mainPeer.At(PeerStep.BIND);
                 _=ownedProof.RequireBoundFixtureContext(); // accepted actual invocation before token access
                 async Task ReceiveExact(string value)
@@ -401,12 +409,13 @@ internal static partial class WindowsCoreDirectGuiSmokeTests
                 job.RequireSingleProcessAccounting()==(0u,1u,0u),"TERMINAL_PROOF_CLEAN_JOB_EXIT");
             var stale=false;try{_=Observe();}catch(InvalidDataException){stale=true;}
             Require(stale,"TERMINAL_PROOF_STALE_PROCESS_DENIED");
-            stage="FINAL_SLOT";RequireIdle();await package.RequireCurrentAsync(ct).ConfigureAwait(false);
+            stage="FINAL_SLOT";RequireIdle(loopPair:loopPair);await package.RequireCurrentAsync(ct).ConfigureAwait(false);
+            Console.WriteLine("WINDOWS_CORE_TERMINAL_PROOF_LOOP_PAIR_CLOSED=PASS; NO_ACTIVE_WAKEUP_ROWS");
         }
         catch(Exception error)
         {
             prepermitTrace.Managed(error);
-            if(stage=="PEER")
+            if(stage is "PEER" or "LOOP_PAIR_BOOTSTRAP")
             {
                 mainPeer.Fail(error);
                 // Snapshot before explicit pair Abort/cancellation/Job stop.

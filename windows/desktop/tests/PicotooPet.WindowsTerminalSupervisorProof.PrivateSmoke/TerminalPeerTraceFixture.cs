@@ -29,7 +29,7 @@ internal static class TerminalPeerTraceFixture
         At(main,"STRICT");
         Call(main,"Fail",new InvalidDataException("DO_NOT_RELAY_RAW_SECRET"));
         var first=Line(main,'M');
-        Need(first=="WINDOWS_CORE_TERMINAL_PROOF_PEER_DIAG=M,INITIAL,STRICT,INVALID_DATA,80131501,--------,UNSPECIFIED,3,0,0,3,1,1,1,1,0,0,0,0,0,0020,0020,007F,1");
+        Need(first=="WINDOWS_CORE_TERMINAL_PROOF_PEER_DIAG=M,INITIAL,STRICT,INVALID_DATA,80131501,--------,UNSPECIFIED,3,0,0,3,1,1,1,1,0,0,0,0,0,-1,-1,-1,-1,-1,0020,0020,007F,1");
         Begin(main,"AFTER_WS","BIND");
         Call(main,"Fail",new IOException("A_DIFFERENT_RAW_SECRET"));
         Need(Line(main,'M')==first);
@@ -47,7 +47,7 @@ internal static class TerminalPeerTraceFixture
         Call(callback,"Fail",new Win32Exception(5,"DO_NOT_RELAY_NATIVE_TEXT"));
         var second=Line(callback,'C');
         Need(second.Contains(",CALLBACK,UDP_TABLE,WIN32,80004005,00000005,UNSPECIFIED,",StringComparison.Ordinal));
-        Need(second.EndsWith(",7,1,1,6,2,1,1,1,1,1,1,0,0,0020,0020,----,0",StringComparison.Ordinal));
+        Need(second.EndsWith(",7,1,1,6,2,1,1,1,1,1,1,0,0,-1,-1,-1,-1,-1,0020,0020,----,0",StringComparison.Ordinal));
         Begin(worker,"WORKER","PIPE_PEEK");
         Call(worker,"FailNative",109);
         Call(worker,"Fail",new InvalidDataException("NO_RAW_PIPE"));
@@ -61,7 +61,7 @@ internal static class TerminalPeerTraceFixture
         Call(fixedDetail,"Fail",new InvalidDataException("OWNER_REVIEW_LOCAL_CORE_PEER_UNVERIFIED"));
         Need(Line(fixedDetail,'M').Contains(",CORE_PEER,",StringComparison.Ordinal));
         var unseen=Line(New(),'W');
-        Need(unseen.Contains(",NONE,NONE,UNOBSERVED,--------,--------,UNSPECIFIED,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,----,----,----,-1",StringComparison.Ordinal));
+        Need(unseen.Contains(",NONE,NONE,UNOBSERVED,--------,--------,UNSPECIFIED,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,----,----,----,-1",StringComparison.Ordinal));
         var child=type.GetMethod("ChildLine",BindingFlags.Static|BindingFlags.NonPublic)!;
         string Relay(string value,bool complete=true)=>(string)child.Invoke(null,[System.Text.Encoding.ASCII.GetBytes(value),complete])!;
         const string prefix="WINDOWS_CORE_TERMINAL_PROOF_CHILD_PEER_FAILURE=";

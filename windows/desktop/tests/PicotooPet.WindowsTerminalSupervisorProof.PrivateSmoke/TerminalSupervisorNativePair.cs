@@ -27,7 +27,7 @@ internal sealed class TerminalSupervisorNativePair : IDisposable
     internal const uint ChildReadMask=0x120089, ChildWriteMask=0x120196;
     private const uint FirstInstance=0x00080000, Overlapped=0x40000000, RejectRemote=8;
     private readonly NamedPipeServerStream _requestReader, _replyWriter;
-    private int _disposed, _started;
+    private int _disposed, _started, _bootstrapRead;
     internal ulong ChildReadHandle {get;}
     internal ulong ChildWriteHandle {get;}
 
@@ -45,7 +45,7 @@ internal sealed class TerminalSupervisorNativePair : IDisposable
              Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")=="github-hosted" &&
              Environment.GetEnvironmentVariable("RUNNER_OS")=="Windows" &&
              Environment.GetEnvironmentVariable("GITHUB_EVENT_NAME")=="workflow_dispatch" &&
-             Environment.GetEnvironmentVariable("GITHUB_REF")=="refs/heads/validation/windows-core-terminal-proof-eval-20261226-r6");
+             Environment.GetEnvironmentVariable("GITHUB_REF")=="refs/heads/validation/windows-core-terminal-proof-eval-20261226-r7");
     }
 
     // This launch-specific adapter receives exact retained handle, NOT a PID
@@ -442,11 +442,42 @@ internal sealed class TerminalSupervisorNativePair : IDisposable
     // idle wait is bounded by total deadline; body/capture/write by per-frame
     // five seconds. Capture uses existing strict same-socket/held process
     // evidence; no caller-supplied native facts. No raw data is logged.
+    // One fixed bootstrap record from the measured child after G, before
+    // READY and before normal request sequence1. No ACK, credential, extra
+    // handle, name, reconnect or alternate route. The incumbent cancellation
+    // budget covers this same held read and all subsequent phases.
+    internal async Task<TerminalLoopPairPin> ReadLoopPairAsync(string instance,int fixedPort,Action requireRetained,
+        TerminalPeerTrace trace,CancellationToken cancellationToken)
+    {
+        Hosted();
+        Need(Volatile.Read(ref _started)==0&&Interlocked.CompareExchange(ref _bootstrapRead,1,0)==0);
+        trace.At(TerminalPeerTrace.Step.PIPE_BOOTSTRAP_RETAINED);
+        requireRetained();
+        var bytes=new byte[TerminalLoopPairPin.BootstrapBytes];
+        try
+        {
+            trace.At(TerminalPeerTrace.Step.PIPE_BOOTSTRAP_READ);
+            await _requestReader.ReadExactlyAsync(bytes,cancellationToken).ConfigureAwait(false);
+            trace.At(TerminalPeerTrace.Step.PIPE_BOOTSTRAP_PARSE);
+            var pin=TerminalLoopPairPin.Parse(bytes,instance,fixedPort);
+            trace.At(TerminalPeerTrace.Step.PIPE_BOOTSTRAP_PEEK);
+            var peek=PeekNamedPipe(_requestReader.SafePipeHandle,IntPtr.Zero,0,IntPtr.Zero,out var available,IntPtr.Zero);
+            if(!peek)trace.FailNative(Marshal.GetLastPInvokeError());
+            Need(peek&&available==0);
+            cancellationToken.ThrowIfCancellationRequested();
+            trace.At(TerminalPeerTrace.Step.PIPE_BOOTSTRAP_RETAINED);
+            requireRetained();
+            Volatile.Write(ref _bootstrapRead,2);
+            return pin;
+        }
+        finally{CryptographicOperations.ZeroMemory(bytes);}
+    }
+
     internal async Task<int> ServeAsync(TerminalSupervisorProof proof,TerminalPeerTrace peerTrace,CancellationToken cancellationToken)
     {
         peerTrace.Begin(TerminalPeerTrace.Context.WORKER,TerminalPeerTrace.Step.PIPE_SETUP);
         Hosted();
-        if(Interlocked.Exchange(ref _started,1)!=0)throw new InvalidDataException("TERMINAL_FIXTURE_PAIR_REUSED");
+        if(Volatile.Read(ref _bootstrapRead)!=2||Interlocked.Exchange(ref _started,1)!=0)throw new InvalidDataException("TERMINAL_FIXTURE_PAIR_REUSED");
         using var total=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         total.CancelAfter(TimeSpan.FromSeconds(180));
         var count=0;var header=new byte[4];

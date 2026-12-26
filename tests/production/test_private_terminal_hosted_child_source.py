@@ -12,7 +12,7 @@ def test_hosted_child_source_not_shipping_launcher():
     source = SOURCE.read_text(encoding="utf-8")
     tree = ast.parse(source)
     compile(tree, str(SOURCE), "exec")
-    assert "refs/heads/validation/windows-core-terminal-proof-eval-20261226-r6" in source
+    assert "refs/heads/validation/windows-core-terminal-proof-eval-20261226-r7" in source
     for marker in (
         "WINDOWS_CORE_TERMINAL_PROOF_WAIT",
         "WINDOWS_CORE_TERMINAL_PROOF_READY",
@@ -32,3 +32,14 @@ def test_hosted_child_source_not_shipping_launcher():
     assert "os._exit(1)" in source and "_require_clean_native_state()" in source
     assert "TERMINAL_RELEASE_SCHEMA" in source
     assert "consumed_at_ms" in source and "SO_EXCLUSIVEADDRUSE" in source
+    # The sole real Uvicorn loop is measured before the listener and READY.
+    assert "class FixtureServer(uvicorn.Server)" in source
+    assert source.index("hold.announce(pair, time.monotonic() + 5)") < source.index(
+        "await super().serve(sockets=sockets)"
+    )
+    assert source.index("hold.require_current()") < source.index("server.run(sockets=[listener])")
+    assert source.index("server.run(sockets=[listener])") < source.index(
+        "loop_hold[0].require_closed()"
+    )
+    assert "fixture_loop_current=require_loop_current" in source
+    assert "new_event_loop(" not in source and "socket.socketpair(" not in source

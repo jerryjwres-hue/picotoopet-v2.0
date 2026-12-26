@@ -13,16 +13,18 @@ namespace PicotooPet.Desktop.Core.OwnerReview;
 // Unknown native statuses remain unknown; never read stale last-error data.
 internal sealed class TerminalPeerTrace
 {
-    internal enum Context { NONE, CONNECT, INITIAL, WRONG_PID, WRONG_PORT, WRONG_IMAGE, UPGRADE, CALLBACK, AFTER_WS, WORKER }
+    internal enum Context { NONE, BOOTSTRAP, CONNECT, INITIAL, WRONG_PID, WRONG_PORT, WRONG_IMAGE, UPGRADE, CALLBACK, AFTER_WS, WORKER }
     internal enum Step { NONE, TCP_CONNECT, SOCKET_BEFORE, SERVER_BEFORE, TCP_TABLE, UDP_TABLE, SERVER_AFTER, SOCKET_AFTER,
         STRICT, WRONG_DENIAL, PROOF_SETUP, CALLBACK_GATE, WS_CONNECT, SOCKET_USED, BIND, CLIENT_BEFORE, CLIENT_AFTER,
-        PIPE_SETUP, PIPE_READ_HEADER, PIPE_EOF, PIPE_READ_BODY, PIPE_PEEK, PIPE_PROOF, PIPE_CURRENT, PIPE_REPLY, PIPE_CHECK }
+        PIPE_SETUP, PIPE_READ_HEADER, PIPE_EOF, PIPE_READ_BODY, PIPE_PEEK, PIPE_PROOF, PIPE_CURRENT, PIPE_REPLY, PIPE_CHECK,
+        PIPE_BOOTSTRAP_RETAINED, PIPE_BOOTSTRAP_READ, PIPE_BOOTSTRAP_PARSE, PIPE_BOOTSTRAP_PEEK }
     private readonly object _gate=new();
     private Context _context;
     private Step _step;
     private int _total=-1,_malformed=-1,_alias=-1,_active=-1,_listener=-1,_forward=-1,_reverse=-1;
     private int _udp=-1,_udpFixed=-1,_udpCore=-1,_listenerBad=-1,_forwardOwnerBad=-1,_reverseOwnerBad=-1,_udpComplete=-1;
     private ushort? _forwardStates,_reverseStates,_relations;
+    private TerminalLoopPairPin.Census? _loopCensus;
     private string? _first;
     internal void Begin(Context context,Step step)
     {
@@ -31,7 +33,7 @@ internal sealed class TerminalPeerTrace
             _context=context;_step=step;
             _total=_malformed=_alias=_active=_listener=_forward=_reverse=-1;
             _udp=_udpFixed=_udpCore=_listenerBad=_forwardOwnerBad=_reverseOwnerBad=_udpComplete=-1;
-            _forwardStates=_reverseStates=_relations=null;
+            _forwardStates=_reverseStates=_relations=null;_loopCensus=null;
         }
     }
     internal void At(Step step){lock(_gate)_step=step;}
@@ -82,6 +84,8 @@ internal sealed class TerminalPeerTrace
             }
         }
     }
+    internal void ObserveLoopPair(LocalCoreLaunchPin launch,TerminalLoopPairPin pin,IReadOnlyList<LocalCoreTcpRow> rows)
+    { lock(_gate)_loopCensus=pin.Inspect(launch,rows); }
     internal void BeginUdp(){lock(_gate){_udp=_udpFixed=_udpCore=_udpComplete=0;}}
     internal void ObserveUdp(bool fixedPort,bool coreOwner)
     {
@@ -128,6 +132,7 @@ internal sealed class TerminalPeerTrace
         "PREPARED_DIRECTOR_RUNTIME_NETWORK_UNVERIFIED"=>"TABLE_NATIVE_UNKNOWN",
         "OWNER_REVIEW_LOCAL_CORE_PEER_UNVERIFIED"=>"CORE_PEER",
         "TERMINAL_SUPERVISOR_PROOF_UNVERIFIED"=>"TERMINAL_PEER",
+        "TERMINAL_LOOP_PAIR_UNVERIFIED"=>"LOOP_PAIR",
         "TERMINAL_PROOF_UNEXPECTED_UDP"=>"UNEXPECTED_UDP",
         "TERMINAL_PROOF_WRONG_PEER_ACCEPTED"=>"WRONG_PEER_ACCEPTED",
         "TERMINAL_PROOF_NO_ALTERNATE_PEER"=>"NO_ALTERNATE_PEER",
@@ -135,7 +140,7 @@ internal sealed class TerminalPeerTrace
         _=>"UNSPECIFIED"
     }:"UNSPECIFIED";
     private string Body(string category,uint? hresult,uint? native,string detail="UNSPECIFIED")=>
-        FormattableString.Invariant($"{_context},{_step},{category},{Dword(hresult)},{Dword(native)},{detail},{_total},{_malformed},{_alias},{_active},{_listener},{_forward},{_reverse},{_udp},{_udpFixed},{_udpCore},{_listenerBad},{_forwardOwnerBad},{_reverseOwnerBad},{Word(_forwardStates)},{Word(_reverseStates)},{Word(_relations)},{_udpComplete}");
+        FormattableString.Invariant($"{_context},{_step},{category},{Dword(hresult)},{Dword(native)},{detail},{_total},{_malformed},{_alias},{_active},{_listener},{_forward},{_reverse},{_udp},{_udpFixed},{_udpCore},{_listenerBad},{_forwardOwnerBad},{_reverseOwnerBad},{_loopCensus?.Forward??-1},{_loopCensus?.Reverse??-1},{_loopCensus?.PairActive??-1},{_loopCensus?.RelevantActive??-1},{_loopCensus?.Bad??-1},{Word(_forwardStates)},{Word(_reverseStates)},{Word(_relations)},{_udpComplete}");
     internal void FailNative(int code){lock(_gate)_first??=Body("NATIVE",null,unchecked((uint)code));}
     internal void Fail(Exception error)
     {

@@ -7,7 +7,9 @@ child only after WAIT and releases G; actual native validation is separate.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import socket
 import math
 import struct
 import threading
@@ -117,6 +119,173 @@ def _parse_fixture_plan(frame: bytes, parent_pid: int, child_pid: int) -> _Fixtu
         return _FixturePlan(instance, launch, client, scope, principal, fingerprint)
     except Exception:
         _deny()
+
+
+# Host-only observation of CPython 3.12.13's genuine Windows Proactor
+# self-pipe. These aliases allow pure *shape* tests without creating any
+# socket or loop. The runtime path always sees the real pinned classes.
+_FIXTURE_SOCKET_TYPE = socket.socket
+_FIXTURE_PROACTOR_TYPE = getattr(asyncio, "ProactorEventLoop", None)
+_fixture_running_loop = asyncio.get_running_loop
+_fixture_monotonic = time.monotonic
+
+
+class _FixtureLoopPairHold:
+    """Retain and remeasure the one actual running loop's two self-pipe sockets.
+
+    This fixture-only prelude conveys measured topology, not authority. The
+    parent must independently verify both reciprocal rows in its full TCP
+    census. No socket is created/opened/changed here.
+    """
+
+    def __init__(self, instance_id: str, fixed_port: int):
+        self._state = "unknown"
+        try:
+            invocation = TerminalReleaseInvocation(instance_id=instance_id, nonce="1" * 64)
+            if (
+                type(instance_id) is not str
+                or invocation.instance_id != instance_id
+                or len(instance_id.encode("ascii")) != 36
+                or type(fixed_port) is not int
+                or not 0 < fixed_port <= 65535
+            ):
+                _deny()
+            self._instance_id = instance_id
+            self._fixed_port = fixed_port
+            self._loop = _fixture_running_loop()
+            if type(self._loop) is not _FIXTURE_PROACTOR_TYPE:
+                _deny()
+            self._a, self._b = self._loop._ssock, self._loop._csock
+            if self._a is self._b:
+                _deny()
+            self._fds, self._ports = self._measure()
+            self._state = "new"
+        except BaseException:
+            _deny()
+
+    def _socket_measure(self, sock):
+        if type(sock) is not _FIXTURE_SOCKET_TYPE:
+            _deny()
+        fd = sock.fileno()
+        if (
+            type(fd) is not int
+            or fd < 0
+            or sock.family != socket.AF_INET
+            or sock.type != socket.SOCK_STREAM
+            # CPython's Windows fallback socketpair explicitly uses proto=0
+            # (Winsock selects TCP), so verify the actual TCP-level option.
+            or sock.proto not in (0, socket.IPPROTO_TCP)
+            or sock.get_inheritable() is not False
+            or sock.getblocking() is not False
+        ):
+            _deny()
+        listening = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)
+        nodelay = sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY)
+        if (
+            type(listening) is not int
+            or listening != 0
+            or type(nodelay) is not int
+            or nodelay not in (0, 1)
+        ):
+            _deny()
+        local, peer = sock.getsockname(), sock.getpeername()
+        for endpoint in (local, peer):
+            if (
+                type(endpoint) is not tuple
+                or len(endpoint) != 2
+                or endpoint[0] != "127.0.0.1"
+                or type(endpoint[1]) is not int
+                or not 0 < endpoint[1] <= 65535
+                or endpoint[1] == self._fixed_port
+            ):
+                _deny()
+        if local == peer:
+            _deny()
+        return fd, local[1], peer[1]
+
+    def _measure(self):
+        if (
+            _fixture_running_loop() is not self._loop
+            or self._loop.is_closed() is not False
+            or self._loop.is_running() is not True
+            or self._loop._ssock is not self._a
+            or self._loop._csock is not self._b
+        ):
+            _deny()
+        a, x, y = self._socket_measure(self._a)
+        b, u, v = self._socket_measure(self._b)
+        if a == b or x != v or y != u:
+            _deny()
+        return (a, b), (x, y)
+
+    def _require_unchanged(self):
+        if self._measure() != (self._fds, self._ports):
+            _deny()
+
+    def announce(self, pair, deadline):
+        """Single fixed 48-byte record, before READY and RPC sequence 1."""
+        try:
+            if self._state != "new":
+                _deny()
+            self._state = "unknown"  # no replay after any failed/partial write
+            before = _fixture_monotonic()
+            if (
+                type(before) not in (int, float)
+                or not math.isfinite(before)
+                or type(deadline) not in (int, float)
+                or not math.isfinite(deadline)
+                or before >= deadline
+            ):
+                _deny()
+            self._require_unchanged()
+            frame = b"TPLOOP01" + self._instance_id.encode("ascii") + struct.pack(
+                "<HH", *self._ports
+            )
+            if pair.require_empty(deadline) is not None:
+                _deny()
+            self._require_unchanged()
+            if pair.send_all(frame, deadline) is not None:
+                _deny()
+            self._require_unchanged()
+            after = _fixture_monotonic()
+            if (
+                type(after) not in (int, float)
+                or not math.isfinite(after)
+                or after < before
+                or after >= deadline
+            ):
+                _deny()
+            self._state = "live"
+        except BaseException:
+            self._state = "unknown"
+            _deny()
+
+    def require_current(self):
+        try:
+            if self._state != "live":
+                _deny()
+            self._require_unchanged()
+        except BaseException:
+            self._state = "unknown"
+            _deny()
+
+    def require_closed(self):
+        """After the same Server.run's loop shutdown, both retained fds closed."""
+        try:
+            if (
+                self._state != "live"
+                or self._loop.is_closed() is not True
+                or self._loop.is_running() is not False
+                or self._loop._ssock is not None
+                or self._loop._csock is not None
+                or self._a.fileno() != -1
+                or self._b.fileno() != -1
+            ):
+                _deny()
+            self._state = "closed"
+        except BaseException:
+            self._state = "unknown"
+            _deny()
 
 
 class _DeadlinePipeOps(Protocol):

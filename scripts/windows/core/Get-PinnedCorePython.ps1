@@ -7,7 +7,7 @@ Set-StrictMode -Version Latest
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
     $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or
     $env:GITHUB_REPOSITORY -cne 'jerryjwres-hue/picotoopet-v2.0' -or
-    $env:GITHUB_REF -cnotin @('refs/heads/validation/windows-core-direct-gui-eval-20261226', 'refs/heads/validation/windows-core-terminal-proof-eval-20261226', 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r2', 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r3', 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r4', 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r5', 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r6') -or
+    $env:GITHUB_REF -cnotin @('refs/heads/validation/windows-core-direct-gui-eval-20261226', 'refs/heads/validation/windows-core-terminal-proof-eval-20261226', 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r2', 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r3', 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r4', 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r5', 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r6', 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r7') -or
     $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
     $env:GITHUB_SHA -cne $env:GITHUB_WORKFLOW_SHA -or $env:GITHUB_SHA -cnotmatch '^[a-f0-9]{40}$') {
     throw 'WINDOWS_CORE_PINNED_PYTHON_HOSTED_ONLY'

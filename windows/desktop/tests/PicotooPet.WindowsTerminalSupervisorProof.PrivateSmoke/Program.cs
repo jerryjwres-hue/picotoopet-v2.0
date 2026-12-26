@@ -279,6 +279,9 @@ static int Run()
     var peerTraceType=typeof(TerminalSupervisorProof).Assembly.GetType("PicotooPet.Desktop.Core.OwnerReview.TerminalPeerTrace");
     if(peerTraceType is null)throw new InvalidOperationException("TERMINAL_PEER_TRACE_RED: bounded peer diagnostic absent");
     TerminalPeerTraceFixture.Run(peerTraceType,launch,peer);
+    var loopPairType=typeof(TerminalSupervisorProof).Assembly.GetType("PicotooPet.Desktop.Core.OwnerReview.TerminalLoopPairPin");
+    if(loopPairType is null)throw new InvalidOperationException("TERMINAL_LOOP_PAIR_RED: exact bootstrap and held loop tuple absent");
+    TerminalLoopPairProofFixture.Run(loopPairType,plan,clientHeld,peer,Request("accept",1),Request("require_scope",2,invocation),Request("require_scope",3,invocation));
     Console.WriteLine($"TERMINAL_SUPERVISOR_PROOF=PASS; SYNTHETIC_CASES={cases}; REAL_TRANSPORT=ABSENT; NO_AUTHORITY");
     return 0;
 }

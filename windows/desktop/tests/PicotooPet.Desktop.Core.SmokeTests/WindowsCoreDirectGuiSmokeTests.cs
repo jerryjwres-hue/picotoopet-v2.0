@@ -161,9 +161,11 @@ internal static partial class WindowsCoreDirectGuiSmokeTests
     private static LocalCoreTcpRow[] TcpRows()=>RawRows("TcpRows").Select(row=>new LocalCoreTcpRow(
         Field<IPAddress>(row,"Local"),Field<int>(row,"Port"),Field<IPAddress>(row,"Remote"),
         Field<int>(row,"RemotePort"),Field<uint>(row,"State"),checked((int)Field<uint>(row,"Owner")))).ToArray();
-    private static void RequireIdle(int? child=null)
+    private static void RequireIdle(int? child=null,TerminalLoopPairPin? loopPair=null)
     {
-        foreach(var row in TcpRows())
+        var rows=TcpRows();
+        if(loopPair is not null)TerminalLoopPairPin.RequireClosed(rows,loopPair);
+        foreach(var row in rows)
         {
             if(row.LocalPort==Port||row.RemotePort==Port||row.OwnerPid==child)
                 Require(row.State is 1 or 11 or 12,"DIRECT_GUI_PREPERMIT_OR_STOP_TCP");

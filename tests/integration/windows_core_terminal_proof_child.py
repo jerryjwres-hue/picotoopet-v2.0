@@ -34,7 +34,7 @@ def main() -> None:
         and os.environ.get("RUNNER_OS") == "Windows"
         and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
         and os.environ.get("GITHUB_REF")
-        == "refs/heads/validation/windows-core-terminal-proof-eval-20261226-r6"
+        == "refs/heads/validation/windows-core-terminal-proof-eval-20261226-r7"
         and len(sys.argv) == 3,
         "TERMINAL_PROOF_HOSTED_ONLY",
     )
@@ -109,6 +109,7 @@ def main() -> None:
     )
     from picotoopet_core.production.private_terminal_pair_io import (
         _parse_fixture_plan,
+        _FixtureLoopPairHold,
         _FIXTURE_DEVICE,
         _FIXTURE_WORKER,
     )
@@ -180,7 +181,32 @@ def main() -> None:
             )
             return registry
 
-        factory = _ParentProofFactory(plan.instance_id, plan.launch, plan.client, plan.scope, pair)
+        # The hosted Uvicorn Server.run creates its own actual Proactor loop.
+        # Measure that exact loop's existing self-pipe before serving any
+        # listener; retain the same objects throughout this sole invocation.
+        loop_hold = []
+
+        def require_loop_current():
+            require(len(loop_hold) == 1, "TERMINAL_PROOF_LOOP_PAIR_MISSING")
+            return loop_hold[0].require_current()
+
+        factory = _ParentProofFactory(
+            plan.instance_id, plan.launch, plan.client, plan.scope, pair,
+            fixture_loop_current=require_loop_current,
+        )
+
+        class FixtureServer(uvicorn.Server):
+            async def serve(self, sockets=None):
+                require(not loop_hold, "TERMINAL_PROOF_LOOP_PAIR_REISSUE")
+                hold = _FixtureLoopPairHold(plan.instance_id, plan.launch["port"])
+                loop_hold.append(hold)
+                # Exactly one fixed private topology prelude before READY,
+                # separate from all normal RPC/approval sequence numbers.
+                hold.announce(pair, time.monotonic() + 5)
+                try:
+                    await super().serve(sockets=sockets)
+                finally:
+                    hold.require_current()
 
         def fixture_peer_marker(line):
             sys.stderr.write(line + "\n")
@@ -197,12 +223,14 @@ def main() -> None:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             listener.bind(("127.0.0.1", plan.launch["port"]))
-            server = uvicorn.Server(config)
+            server = FixtureServer(config)
             failures = []
 
             def run():
                 try:
                     server.run(sockets=[listener])
+                    require(len(loop_hold) == 1, "TERMINAL_PROOF_LOOP_PAIR_MISSING")
+                    loop_hold[0].require_closed()
                 except BaseException:
                     failures.append(True)
 

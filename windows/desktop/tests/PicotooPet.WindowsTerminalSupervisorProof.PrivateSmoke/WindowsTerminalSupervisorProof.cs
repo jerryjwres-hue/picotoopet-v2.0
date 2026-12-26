@@ -51,6 +51,7 @@ internal sealed class TerminalSupervisorProof
         "invocation_nonce","sequence","local_ip","local_port","remote_ip","remote_port","principal"];
     private readonly object _stateGate=new();
     private readonly TerminalSupervisorPlan _plan;
+    private readonly TerminalLoopPairPin? _loopPair;
     private readonly Func<TerminalSupervisorObservation> _capture;
     private readonly Func<long> _clock;
     private readonly long _start;
@@ -64,11 +65,13 @@ internal sealed class TerminalSupervisorProof
         throw new InvalidDataException("TERMINAL_SUPERVISOR_PRODUCTION_ADAPTER_UNAVAILABLE");
 
     internal TerminalSupervisorProof(TerminalSupervisorPlan plan, Func<TerminalSupervisorObservation> capture,
-        Func<long> monotonicMilliseconds)
+        Func<long> monotonicMilliseconds,TerminalLoopPairPin? loopPair=null)
     {
-        if (!ValidPlan(plan) || capture is null || monotonicMilliseconds is null)
+        if (!ValidPlan(plan) || capture is null || monotonicMilliseconds is null||
+            (loopPair is not null&&(loopPair.InstanceId!=plan.InstanceId||!loopPair.ValidFor(plan.Launch))))
             throw Invalid();
         _plan=plan;
+        _loopPair=loopPair;
         _capture=capture;
         _clock=monotonicMilliseconds;
         try { _start=_lastClock=_clock(); if (_start<0) throw Invalid(); }
@@ -245,16 +248,23 @@ internal sealed class TerminalSupervisorProof
     // Reuse its complete row validation/three exact tuples, then deny any
     // additional active fixed-port or Core-owned TCP row. Closed/TIME_WAIT/
     // DELETE_TCB rows do not constitute another live session.
-    internal static void RequireTerminalPeer(LocalCoreLaunchPin launch,LocalCorePeerEvidence evidence)
+    internal static void RequireTerminalPeer(LocalCoreLaunchPin launch,LocalCorePeerEvidence evidence,TerminalLoopPairPin? loopPair=null)
     {
         WindowsLocalCorePeerProof.RequireEvidence(launch,evidence);
+        if(loopPair is not null)
+        {
+            loopPair.RequireRows(launch,evidence);
+            return;
+        }
+        // Existing synthetic exact-three policy remains the no-pin case.
+        // The real hosted fixture must always supply its private bootstrap.
         if(evidence.Rows.Count(row=>row.State is not (1 or 11 or 12)&&
             (row.LocalPort==launch.Port||row.RemotePort==launch.Port||row.OwnerPid==launch.ServerPid))!=3)
             throw Invalid();
     }
     private void RequireCurrent(Request req,TerminalSupervisorObservation seen)
     {
-        RequireTerminalPeer(_plan.Launch,seen.Peer);
+        RequireTerminalPeer(_plan.Launch,seen.Peer,_loopPair);
         if (!ValidHeldClient(seen.ClientBefore) || !ValidHeldClient(seen.ClientAfter) ||
             seen.ClientBefore!=seen.ClientAfter || seen.Scope!=_plan.Scope ||
             seen.Principal!=_plan.Principal ||

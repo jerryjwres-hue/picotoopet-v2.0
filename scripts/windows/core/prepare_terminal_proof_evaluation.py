@@ -25,7 +25,7 @@ from email.parser import BytesParser
 from pathlib import Path
 from zipfile import ZipFile
 
-REF = "refs/heads/validation/windows-core-terminal-proof-eval-20261226-r6"
+REF = "refs/heads/validation/windows-core-terminal-proof-eval-20261226-r7"
 REPO = "jerryjwres-hue/picotoopet-v2.0"
 OLD_HEAD = "b275ef2d019f29ea397774b62525fbb43cfa5218"
 OLD_RUN = "51998149480"
@@ -40,8 +40,8 @@ TEST_LOCK_SHA = "f24e0ae9c3775d4188047ee615adb89f18494e6c9af27636e98faee0a66769d
 UV_SHA = "530a83fa2617804777689e3b88f7e5c80ef5f1e437461710f82d00cf4a868064"
 CHILD = "tests/integration/windows_core_terminal_proof_child.py"
 CHILD_HASHES = {
-    "8aeaed0bef46fa3951cc7c45dd91132d5de0d4a4ec7fe12111333a648f95337c": 10884,
-    "970dd7ce0ba2c1f29090aa0aa2eaa27e1ff0923ac041fd80480c897b3cb4d0e3": 11161,
+    "e3242178f175ed8734f8a1dc6a9123281f1cfcd696802e12098ce5313bfd55ab": 12188,
+    "483a2f27f946d51ab3c022660cf725a2afce80e84f084d0aa016fecd77820f5a": 12493,
 }
 NEW_MEMBERS = {
     "picotoopet_core/config/windows_owner_creation.py",
@@ -79,6 +79,7 @@ TESTS = [
     "tests/production/test_terminal_disposition_release.py",
     "tests/production/test_private_terminal_app.py",
     "tests/production/test_private_terminal_hosted_child_source.py",
+    "tests/production/test_private_terminal_loop_pair.py",
     "tests/production/test_private_terminal_pair_io.py",
     "tests/production/test_private_terminal_pair_win32_source.py",
     "tests/production/test_private_terminal_peer_diagnostic.py",
@@ -253,6 +254,22 @@ def verify_project_delta(old: Path, new: Path, repo: Path) -> list[dict]:
                         "afbf9d91d15b115d2497b741b62e74fe4ba1ae55ac434ad06ab9dce2fff45354": 28023,
                     }.get(sha(actual)) == len(actual),
                     "EXACT_PEER_DIAGNOSTIC_PROJECT_MEMBER",
+                )
+            if name == "picotoopet_core/production/private_terminal_pair_io.py":
+                require(
+                    {
+                        "6d35627fb2f4ea49f9ebf6950654552afe734a7fd4319f1c70b3ad66f6eee67a": 13624,
+                        "996598f3cff5d5b75bb992b1a4bcc3f22f0999df89a41f98471b0f8dd727d289": 14020,
+                    }.get(sha(actual)) == len(actual),
+                    "EXACT_LOOP_PAIR_PROJECT_MEMBER",
+                )
+            if name == "picotoopet_core/production/private_terminal_parent_proof.py":
+                require(
+                    {
+                        "507d3563d0e5d9894e46a8a8bdc3ba431996d034e33c7f78c8cbf2f54cf9c7ef": 15711,
+                        "d82c652c544a0c9980cfdd0a8f7302395f2697619bee125ff9a9d90a9cada6cf": 16162,
+                    }.get(sha(actual)) == len(actual),
+                    "EXACT_LOOP_CURRENT_PROJECT_MEMBER",
                 )
             result.append(
                 {

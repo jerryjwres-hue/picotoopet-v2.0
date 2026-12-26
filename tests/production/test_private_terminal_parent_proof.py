@@ -161,6 +161,97 @@ def rig():
     return r
 
 
+def test_fixture_current_rechecked_each_actual_proof_exchange(rig):
+    r = rig
+    calls = []
+    r.factory = r.api._ParentProofFactory(
+        INSTANCE, r.launch, r.client, r.scope, r.pair, clock=lambda: r.now,
+        fixture_loop_current=lambda: calls.append(True),
+    )
+    peer = r.open()
+    previous = len(calls)
+    assert previous >= 6
+    peer.require_scope(r.sock, r.inv, r.now + 20)
+    assert len(calls) > previous
+    r.phase = "auth"
+    peer.require_scope(r.sock, r.inv, r.now + 20)
+    r.phase = "approve"
+    peer.require_scope(r.sock, r.inv, r.now + 20)
+    previous = len(calls)
+    peer.foreground(r.sock, object(), r.inv, r.principal, r.scope, r.now + 20)
+    assert len(calls) > previous
+    r.phase = "claim"
+    previous = len(calls)
+    peer.require_scope(r.sock, r.inv, r.now + 20)
+    assert len(calls) > previous
+    peer.close()
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_fixture_loop_drift_aborts_current_proof_without_new_request(rig, late):
+    r = rig
+    active = True
+
+    def current():
+        if not active:
+            if late:
+                raise PermissionError("untrusted")
+            return False
+
+    r.factory = r.api._ParentProofFactory(
+        INSTANCE, r.launch, r.client, r.scope, r.pair, clock=lambda: r.now,
+        fixture_loop_current=current,
+    )
+    peer = r.open()
+    active = False
+    with pytest.raises(PermissionError):
+        peer.require_scope(r.sock, r.inv, r.now + 20)
+    assert r.aborted == 1 and len(r.sent) == 1
+    with pytest.raises(PermissionError):
+        peer.require_scope(r.sock, r.inv, r.now + 20)
+
+
+@pytest.mark.parametrize("late", [120.0, 99.0, float("nan")])
+def test_fixture_metadata_cannot_outlive_original_proof_deadline(rig, late):
+    r = rig
+    count = 0
+
+    def current():
+        nonlocal count
+        count += 1
+        # The final metadata callback, after receiving and validating the wire frame.
+        if count == 7:
+            r.now = late
+
+    r.factory = r.api._ParentProofFactory(
+        INSTANCE, r.launch, r.client, r.scope, r.pair, clock=lambda: r.now,
+        fixture_loop_current=current,
+    )
+    # Verify final _check must fail, not a subsequent phase boundary.
+    with pytest.raises(PermissionError):
+        r.open()
+    assert count == 7 and len(r.sent) == 1 and r.aborted == 1
+
+
+def test_fixture_loop_late_drift_after_request_discards_response(rig):
+    r = rig
+
+    def current():
+        if len(r.sent) >= 2:
+            raise PermissionError
+
+    r.factory = r.api._ParentProofFactory(
+        INSTANCE, r.launch, r.client, r.scope, r.pair, clock=lambda: r.now,
+        fixture_loop_current=current,
+    )
+    peer = r.open()
+    with pytest.raises(PermissionError):
+        peer.require_scope(r.sock, r.inv, r.now + 20)
+    assert r.aborted == 1 and len(r.sent) == 2 and not r.pending
+    with pytest.raises(PermissionError):
+        peer.require_scope(r.sock, r.inv, r.now + 20)
+
+
 def test_preflight_gesture_singleton_then_scope_revalidates(rig):
     r = rig
     peer = r.open()
