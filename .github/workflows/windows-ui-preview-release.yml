@@ -37,7 +37,7 @@ permissions:
 jobs:
   windows-ui-preview:
     # Only isolated P0 GUI-fix and localized-executor recovery PRs may build via pull_request.
-    if: github.ref != 'refs/heads/validation/windows-core-offline-eval-20261226' && github.ref != 'refs/heads/validation/windows-core-offline-eval-20261226-r2' && github.ref != 'refs/heads/validation/windows-core-direct-gui-eval-20261226' && github.ref != 'refs/heads/validation/windows-core-terminal-proof-eval-20261226' && github.ref != 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r2' && (github.event_name != 'pull_request' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle' || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028') || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369'))
+    if: github.ref != 'refs/heads/validation/windows-core-offline-eval-20261226' && github.ref != 'refs/heads/validation/windows-core-offline-eval-20261226-r2' && github.ref != 'refs/heads/validation/windows-core-direct-gui-eval-20261226' && github.ref != 'refs/heads/validation/windows-core-terminal-proof-eval-20261226' && github.ref != 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r2' && github.ref != 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r3' && (github.event_name != 'pull_request' || github.head_ref == 'fix/windows-gui-snapshot-backpressure-p0-20261024' || github.head_ref == 'fix/p0-film-activation-no-worker-force-kill' || github.head_ref == 'fix/p0-diagnostics-exe-secure-bearer-endpoint' || github.head_ref == 'feat/p0-296-versioned-film-ssh-lifecycle' || (github.head_ref == 'fix/p0-windows-unicode-executor-20261028' || github.head_ref == 'fix/p0-reboot-explicit-attempt2-20261028') || (github.event_name == 'pull_request' && github.head_ref == 'test/flux-landscape-draft-profile-20261206' && github.base_ref == 'fix/keyframe-research-runtime-contention-20261204') || (github.event_name == 'pull_request' && github.head_ref == 'fix/p0-owner-binding-research-context-369' && github.base_ref == 'test/flux-landscape-draft-profile-20261206') || (github.event_name == 'pull_request' && github.event.pull_request.number == 371 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/p0-delivery-replay-verify-readiness-20261217' && github.base_ref == 'fix/p0-owner-binding-research-context-369'))
     name: Build and lifecycle-test Windows UI Preview
     runs-on: windows-2025
     timeout-minutes: 60
@@ -1160,7 +1160,7 @@ jobs:
           }
 
   terminal-core-proof-evaluation:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r2'
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'jerryjwres-hue/picotoopet-v2.0' && github.ref == 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r3'
     permissions:
       contents: read
       actions: read
@@ -1182,33 +1182,33 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $parent = 'e5e980bd958b68914721299b949b7b668bae1ebb'
+          $parent = '852a5648282901eb8d4275c6dda12e5493e7051b'
           $head = (git rev-parse HEAD).Trim()
           $parents = @((git rev-list --parents -n 1 HEAD).Trim().Split(' '))
           if ($LASTEXITCODE -ne 0 -or $head -cnotmatch '^[0-9a-f]{40}$' -or
               $parents.Count -ne 2 -or $parents[0] -cne $head -or $parents[1] -cne $parent -or
               $env:GITHUB_SHA -cne $head -or $env:GITHUB_WORKFLOW_SHA -cne $head -or
-              $env:GITHUB_WORKFLOW_REF -cne 'jerryjwres-hue/picotoopet-v2.0/.github/workflows/windows-ui-preview-release.yml@refs/heads/validation/windows-core-terminal-proof-eval-20261226-r2' -or
+              $env:GITHUB_WORKFLOW_REF -cne 'jerryjwres-hue/picotoopet-v2.0/.github/workflows/windows-ui-preview-release.yml@refs/heads/validation/windows-core-terminal-proof-eval-20261226-r3' -or
               $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
               $env:GITHUB_REPOSITORY -cne 'jerryjwres-hue/picotoopet-v2.0' -or
-              $env:GITHUB_REF -cne 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r2' -or
+              $env:GITHUB_REF -cne 'refs/heads/validation/windows-core-terminal-proof-eval-20261226-r3' -or
               $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
               $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {
             throw 'TERMINAL_EVALUATION_SOURCE_OR_EVENT_MISMATCH'
           }
           $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
           if ($event.repository.full_name -cne $env:GITHUB_REPOSITORY -or
-              $event.ref -cnotin @('validation/windows-core-terminal-proof-eval-20261226-r2','refs/heads/validation/windows-core-terminal-proof-eval-20261226-r2') -or
+              $event.ref -cnotin @('validation/windows-core-terminal-proof-eval-20261226-r3','refs/heads/validation/windows-core-terminal-proof-eval-20261226-r3') -or
               $event.PSObject.Properties.Name -contains 'pull_request') { throw 'TERMINAL_MANUAL_PAYLOAD' }
           $pins = [ordered]@{
               'src' = 'f90afcd6fba0437a47b7dae349249c8f56884779'
               'src/picotoopet_core' = 'b298d8fbd0976a8d129632cf40214924d0dc89a6'
-              'tests' = 'bb3b6a85bc9ab57f5e35838396e7ed396840fa2d'
+              'tests' = '5b2627717a50477c5844d7bb94b4c98485ad0c31'
               'windows/desktop/src' = '2c2a6400180b96ffe7e80d7723ff2f8a7e6368f4'
-              'windows/desktop/tests' = '7700c52ee097b75d7ca38196eb632b5c1eca7d49'
-              'scripts/windows/core' = '68a7e19557ffe1ecb862efe2e5e567e93564ad6e'
+              'windows/desktop/tests' = '422ca87eed6a55f4baafc88eafd884b5f5673e33'
+              'scripts/windows/core' = 'c33d381dd09ceb28fae958ef15ebda99066334a2'
               'pyproject.toml' = '048ff971e9bb6214a8a02f67b5a4d5f4bb9dfc3d'
-              'tests/integration/windows_core_terminal_proof_child.py' = '8b697f65ac738c9dc79dfa5b3fa72fe3d43c045a'
+              'tests/integration/windows_core_terminal_proof_child.py' = 'f43b365ad752843190493e8667505aeb80d6562d'
               'contracts' = 'b13814015a3367d4c5aa30b7917aeeac275a9dfe'
           }
           foreach ($pin in $pins.GetEnumerator()) {
@@ -1223,6 +1223,8 @@ jobs:
             'M:tests/production/test_private_terminal_hosted_child_source.py',
             'M:windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/PreparedDirectorTerminalDispositionBinderSmokeTests.cs',
             'M:windows/desktop/tests/PicotooPet.Desktop.Core.SmokeTests/WindowsCoreTerminalProofSmokeTests.cs',
+            'M:windows/desktop/tests/PicotooPet.WindowsTerminalSupervisorProof.PrivateSmoke/Program.cs',
+            'A:windows/desktop/tests/PicotooPet.WindowsTerminalSupervisorProof.PrivateSmoke/TerminalPrepermitTraceFixture.cs',
             'M:windows/desktop/tests/PicotooPet.WindowsTerminalSupervisorProof.PrivateSmoke/TerminalSupervisorNativePair.cs'
           )
           $changes = @(git diff --no-renames --name-status $parent HEAD)
@@ -1359,8 +1361,11 @@ jobs:
           $lines = @(dotnet run --project $project --configuration Release --no-build 2>&1 | ForEach-Object { $_.ToString() })
           $code = $LASTEXITCODE
           $marker = 'TERMINAL_SUPERVISOR_PROOF=PASS; SYNTHETIC_CASES=209; REAL_TRANSPORT=ABSENT; NO_AUTHORITY'
-          if ($code -ne 0 -or @($lines | Where-Object { $_ -ceq $marker }).Count -ne 1) { throw 'TERMINAL_PURE_PROOF_NOT_PROVEN' }
+          $diagnostic = 'TERMINAL_PREPERMIT_TRACE=PASS; CPU_ONLY; CLOSED_NUMERIC_DIAGNOSTICS'
+          if ($code -ne 0 -or @($lines | Where-Object { $_ -ceq $marker }).Count -ne 1 -or
+              @($lines | Where-Object { $_ -ceq $diagnostic }).Count -ne 1) { throw 'TERMINAL_PURE_PROOF_NOT_PROVEN' }
           Write-Output $marker
+          Write-Output $diagnostic
       - name: Strict fresh Windows GUI smoke apphost
         id: smoke
         shell: pwsh
@@ -1422,6 +1427,8 @@ jobs:
             $markers = @(
               'WINDOWS_CORE_TERMINAL_PROOF_PREPERMIT=PASS; ACTUAL_GUI_JOB; EXACT_DUPLICATED_PAIR; NO_LISTENER',
               'WINDOWS_CORE_TERMINAL_PROOF_TRANSACTION=PASS; ONE_SOCKET; FOUR_ACTUAL_TEMP_BINDER_CALLBACKS; ONE_SYNTHETIC_GESTURE; PAIR_EOF',
+              'WINDOWS_CORE_TERMINAL_PROOF_OWN_CHILD_EXITED_JOB_EMPTY',
+              'WINDOWS_CORE_TERMINAL_PROOF_TEARDOWN_VERIFIED',
               'WINDOWS_CORE_TERMINAL_PROOF=PASS; ACTUAL_PYTHONW; STRICT_JOB; SAME_SOCKET; FOUR_BINDER_CHECKS; SYNTHETIC_ONLY; NO_PRODUCTION_AUTHORITY'
             )
             $lines = @($stdout -split '\r?\n')
@@ -1430,7 +1437,8 @@ jobs:
               if ($line -cin $markers -or
                   $line -cmatch '^WINDOWS_CORE_TERMINAL_PROOF_(?:PARENT_ERROR|CHILD_ERROR_STAGE)=[A-Z_]{1,48}$' -or
                   $line -cmatch '^WINDOWS_CORE_TERMINAL_PROOF_STDERR_BYTES=[0-9]{1,5}; COMPLETE=(True|False); SHA256=[0-9a-f]{64}$' -or
-                  $line -cin @('WINDOWS_CORE_TERMINAL_PROOF_PAIR_CLOSURE_UNVERIFIED','WINDOWS_CORE_TERMINAL_PROOF_TEARDOWN_UNVERIFIED')) {
+                  $line -cmatch '^WINDOWS_CORE_TERMINAL_PROOF_PRE_G_TRACE=[0-9]{3},(?:PARENT|READ|WRITE),(?:TOKEN|IDLE|ROOT_ABSENT|PAIR_HOSTED|PAIR_CHILD_HANDLE|PAIR_OWNER_SID|TOKEN_OWNER_MATCH|PAIR_DEADLINE|RETAINED_BEFORE_PAIR|PROCESS_ID_QUERY|PROCESS_ID_MATCH|RANDOM_NAME|SERVER_DIRECTION|SECURITY_DESCRIPTOR|CREATE_PIPE|SERVER_HANDLE|VALID_HANDLE|SERVER_HANDLE_INFO|CLIENT_HANDLE_INFO|NONINHERITABLE|LOCAL_FREE|WRAP_SERVER|CREATE_CLIENT|START_WAIT|START_CONNECT|WAIT_CONNECTION|CONNECT|CONNECTED_HANDLES|SERVER_PID_QUERY|SERVER_PID_MATCH|CLIENT_PID_QUERY|CLIENT_PID_MATCH|PIPE_INFO|PIPE_END_INSTANCE|RETAINED_BEFORE_DUPLICATE|DUPLICATE_MASK|DUPLICATE_SOURCE_INFO|DUPLICATE_HANDLE|DUPLICATE_VALUE|CLOSE_PARENT_CLIENT|RETAINED_AFTER_DUPLICATE|DIFFERENT_HANDLES|PAIR_RESULT|PACKAGE_RECHECK|FINAL_WAIT|BUILD_PERMIT|CLEANUP_CLIENT|CLEANUP_SERVER),(?:OK|LOGICAL_MISMATCH|WIN32|MANAGED_(?:UNAUTHORIZED|CANCELLED|TIMEOUT|WIN32|IO|INVALID_DATA|ARGUMENT|DISPOSED|INVALID_STATE|OTHER)|TASK_CANCELLED|TASK_PENDING|OWNER_MATCH|OWNER_MISMATCH),[0-9A-F]{8}$' -or
+                  $line -cin @('WINDOWS_CORE_TERMINAL_PROOF_PAIR_CLOSURE_UNVERIFIED','WINDOWS_CORE_TERMINAL_PROOF_TEARDOWN_UNVERIFIED','WINDOWS_CORE_TERMINAL_PROOF_PRE_G_TRACE_OVERFLOW','WINDOWS_CORE_TERMINAL_PROOF_OWN_CHILD_EXITED_JOB_EMPTY','WINDOWS_CORE_TERMINAL_PROOF_TEARDOWN_VERIFIED','WINDOWS_CORE_TERMINAL_PROOF_LOCAL_CLEANUP_UNVERIFIED')) {
                 Write-Output $line
               }
             }

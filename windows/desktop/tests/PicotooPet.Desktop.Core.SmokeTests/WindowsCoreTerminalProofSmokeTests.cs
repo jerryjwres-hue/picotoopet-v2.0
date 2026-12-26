@@ -7,6 +7,7 @@ using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using static PicotooPet.Desktop.Core.OwnerReview.TerminalPrepermitTrace;
 using PicotooPet.Desktop.Core.OwnerReview;
 using PicotooPet.Desktop.Services;
 using PicotooPet.Desktop.Services.ProductionReference;
@@ -18,7 +19,7 @@ namespace PicotooPet.Desktop.Core.SmokeTests;
 // All marker/archive and owner facts in this mode are generic TEMP fixtures.
 internal static partial class WindowsCoreDirectGuiSmokeTests
 {
-    private const string TerminalRef="refs/heads/validation/windows-core-terminal-proof-eval-20261226-r2";
+    private const string TerminalRef="refs/heads/validation/windows-core-terminal-proof-eval-20261226-r3";
     private const string TerminalChildRelative="tests/integration/windows_core_terminal_proof_child.py";
     private static void TerminalHosted()
     {
@@ -102,8 +103,8 @@ internal static partial class WindowsCoreDirectGuiSmokeTests
         var childSha=Text(p,"child_sha256");
         // Audited exact Git LF blob, or the sole deterministic Windows CRLF
         // checkout representation of those same reviewed source bytes.
-        Require(childSha is "7a8d666de72bb028e3ef42c54b4c337f9b1620e68852f96b3cc3300b53f29aad" or
-            "a6f88212bea96aaa0c0a4aa2bd656900e46eecb62f3a9508cada8b488beb99b2","TERMINAL_PROOF_EXACT_CHILD_SOURCE");
+        Require(childSha is "f97bfcdaebc276de801f8b8784a99969619473607bbb95fc4a5b07f3f86a383c" or
+            "7056fd7da8e3d049d57acb66d36fd18de2e5bdf6e8d080a88e72ce379bf263e7","TERMINAL_PROOF_EXACT_CHILD_SOURCE");
         var childScript=scope.Pin(script,null,1,65536);
         await childScript.RequireHashAsync(childSha,outerToken).ConfigureAwait(false);
         using var parent=Process.GetCurrentProcess();
@@ -135,6 +136,7 @@ internal static partial class WindowsCoreDirectGuiSmokeTests
             Arguments=start.ArgumentList.ToArray(),Environment=start.Environment.OrderBy(x=>x.Key).ToArray()}));
         using var job=WindowsProcessJob.TryCreateSingleProcess()??throw new InvalidDataException("TERMINAL_PROOF_JOB_ABSENT");
         stage="START";
+        var prepermitTrace=new TerminalPrepermitTrace();
         RequireIdle();scope.Recheck(outerToken);
         using var child=Process.Start(start)??throw new InvalidDataException("TERMINAL_PROOF_START");
         var capture=new StderrCapture();
@@ -144,7 +146,7 @@ internal static partial class WindowsCoreDirectGuiSmokeTests
         TerminalSupervisorNativePair? pair=null;
         TerminalSupervisorProof? proof=null;
         Task<int>? loop=null;
-        var captureComplete=false;var teardownComplete=true;
+        var captureComplete=false;var teardownComplete=true;var ownJobClosed=false;
         try
         {
             stage="ADOPT";
@@ -189,19 +191,25 @@ internal static partial class WindowsCoreDirectGuiSmokeTests
             Require(await PreparedDirectorRuntimePipe.ReadMarkerAsync(child.StandardOutput,96,ct).ConfigureAwait(false)
                 =="WINDOWS_CORE_TERMINAL_PROOF_WAIT","TERMINAL_PROOF_WAIT");
             stage="PRE_G";
+            prepermitTrace.Begin(Direction.PARENT,Operation.TOKEN);
             var seed=RandomNumberGenerator.GetBytes(32);
             try{token=Encoding.ASCII.GetBytes(Convert.ToBase64String(seed).TrimEnd('=').Replace('+','-').Replace('/','_'));}
             finally{CryptographicOperations.ZeroMemory(seed);}
-            Require(token.Length==43,"TERMINAL_PROOF_SYNTHETIC_TOKEN");
-            RequireIdle(child.Id);Require(!Directory.Exists(root),"TERMINAL_PROOF_PREPERMIT_ROOT");
+            Require(prepermitTrace.Logical(token.Length==43),"TERMINAL_PROOF_SYNTHETIC_TOKEN");
+            prepermitTrace.Begin(Direction.PARENT,Operation.IDLE);RequireIdle(child.Id);prepermitTrace.Passed();
+            prepermitTrace.Begin(Direction.PARENT,Operation.ROOT_ABSENT);
+            Require(prepermitTrace.Logical(!Directory.Exists(root)),"TERMINAL_PROOF_PREPERMIT_ROOT");
             void RequireRetained(){ct.ThrowIfCancellationRequested();Require(Observe()==expected,"TERMINAL_PROOF_CHILD_DRIFT");_=HeldClient();}
             void RequireWaiting(){RequireRetained();RequireIdle(child.Id);}
-            pair=await TerminalSupervisorNativePair.DuplicateBeforePermitAsync(child.SafeHandle,child.Id,owner,RequireWaiting,ct).ConfigureAwait(false);
-            await package.RequireCurrentAsync(ct).ConfigureAwait(false);
-            RequireWaiting();
+            pair=await TerminalSupervisorNativePair.DuplicateBeforePermitAsync(child.SafeHandle,child.Id,owner,RequireWaiting,prepermitTrace,ct).ConfigureAwait(false);
+            prepermitTrace.Begin(Direction.PARENT,Operation.PACKAGE_RECHECK);
+            await package.RequireCurrentAsync(ct).ConfigureAwait(false);prepermitTrace.Passed();
+            prepermitTrace.Begin(Direction.PARENT,Operation.FINAL_WAIT);
+            RequireWaiting();prepermitTrace.Passed();
             Console.WriteLine("WINDOWS_CORE_TERMINAL_PROOF_PREPERMIT=PASS; ACTUAL_GUI_JOB; EXACT_DUPLICATED_PAIR; NO_LISTENER");
+            prepermitTrace.Begin(Direction.PARENT,Operation.BUILD_PERMIT);
             var plan=new TerminalSupervisorPlan(instanceId,expected,clientPin,terminalScope,principal);
-            var permit=TerminalSupervisorProof.FixturePermit(pair.ChildReadHandle,pair.ChildWriteHandle,(uint)parent.Id,plan,Hash(token));
+            var permit=TerminalSupervisorProof.FixturePermit(pair.ChildReadHandle,pair.ChildWriteHandle,(uint)parent.Id,plan,Hash(token));prepermitTrace.Passed();
             stage="READY";
             try
             {
@@ -354,8 +362,9 @@ internal static partial class WindowsCoreDirectGuiSmokeTests
             Require(stale,"TERMINAL_PROOF_STALE_PROCESS_DENIED");
             stage="FINAL_SLOT";RequireIdle();await package.RequireCurrentAsync(ct).ConfigureAwait(false);
         }
-        catch
+        catch(Exception error)
         {
+            prepermitTrace.Managed(error);
             Console.WriteLine("WINDOWS_CORE_TERMINAL_PROOF_PARENT_ERROR="+stage);
             throw new InvalidDataException("TERMINAL_PROOF_HELD");
         }
@@ -366,7 +375,7 @@ internal static partial class WindowsCoreDirectGuiSmokeTests
             try{proof?.Abort();}catch(Exception){teardownComplete=false;}
             finally
             {
-                try{pair?.Dispose();}catch(Exception){teardownComplete=false;}
+                try{pair?.Dispose();}catch(Exception){teardownComplete=false;prepermitTrace.MarkLocalCleanupUnknown();}
                 finally
                 {
                     try{runBudget.Cancel();}catch(Exception){teardownComplete=false;}
@@ -383,8 +392,9 @@ internal static partial class WindowsCoreDirectGuiSmokeTests
                                     {child.Kill(entireProcessTree:false);child.WaitForExit(5000);}
                                 }
                             }
-                            teardownComplete&=child.HasExited&&await job.WaitUntilEmptyAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false)&&
+                            ownJobClosed=child.HasExited&&await job.WaitUntilEmptyAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false)&&
                                 job.RequireSingleProcessAccounting().Item1==0;
+                            teardownComplete&=ownJobClosed;
                         }
                         catch(Exception){teardownComplete=false;}
                     }
@@ -394,7 +404,7 @@ internal static partial class WindowsCoreDirectGuiSmokeTests
             {
                 try{await loop.WaitAsync(TimeSpan.FromSeconds(5),CancellationToken.None).ConfigureAwait(false);}
                 catch(Exception)
-                {teardownComplete=false;Console.WriteLine("WINDOWS_CORE_TERMINAL_PROOF_PAIR_CLOSURE_UNVERIFIED");}
+                {teardownComplete=false;prepermitTrace.MarkLocalCleanupUnknown();Console.WriteLine("WINDOWS_CORE_TERMINAL_PROOF_PAIR_CLOSURE_UNVERIFIED");}
             }
             try{await stderr.WaitAsync(TimeSpan.FromSeconds(5),CancellationToken.None).ConfigureAwait(false);}catch(Exception){teardownComplete=false;}
             var captured=capture.Snapshot();
@@ -406,8 +416,15 @@ internal static partial class WindowsCoreDirectGuiSmokeTests
             Console.WriteLine("WINDOWS_CORE_TERMINAL_PROOF_CHILD_ERROR_STAGE="+TerminalChildErrorStage(captured.Bytes));
             Console.WriteLine($"WINDOWS_CORE_TERMINAL_PROOF_STDERR_BYTES={captured.Bytes.Length}; COMPLETE={captureComplete}; SHA256={Hash(captured.Bytes)}");
             CryptographicOperations.ZeroMemory(captured.Bytes);CryptographicOperations.ZeroMemory(token);
+            // Emit after own process/Job/pipe cleanup, never in the WAIT/G
+            // critical path. The closed diagnostic does not confer readiness.
+            foreach(var line in prepermitTrace.Lines())Console.WriteLine(line);
+            if(ownJobClosed)Console.WriteLine("WINDOWS_CORE_TERMINAL_PROOF_OWN_CHILD_EXITED_JOB_EMPTY");
             if(!teardownComplete)Console.WriteLine("WINDOWS_CORE_TERMINAL_PROOF_TEARDOWN_UNVERIFIED");
+            if(!prepermitTrace.LocalCleanupKnown)Console.WriteLine("WINDOWS_CORE_TERMINAL_PROOF_LOCAL_CLEANUP_UNVERIFIED");
+            if(captureComplete&&ownJobClosed&&teardownComplete&&prepermitTrace.LocalCleanupKnown)
+                Console.WriteLine("WINDOWS_CORE_TERMINAL_PROOF_TEARDOWN_VERIFIED");
         }
-        Require(captureComplete&&teardownComplete,"TERMINAL_PROOF_CLOSURE_OR_STDERR_INCOMPLETE");
+        Require(captureComplete&&teardownComplete&&ownJobClosed&&prepermitTrace.LocalCleanupKnown,"TERMINAL_PROOF_CLOSURE_OR_STDERR_INCOMPLETE");
     }
 }

@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using System.ComponentModel;
+using static PicotooPet.Desktop.Core.OwnerReview.TerminalPrepermitTrace;
 using System.Diagnostics.CodeAnalysis;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
@@ -34,13 +36,15 @@ internal sealed class TerminalSupervisorNativePair : IDisposable
 
     private static void Need([DoesNotReturnIf(false)]bool condition)
     { if(!condition)throw new InvalidDataException("TERMINAL_FIXTURE_PRIVATE_PAIR_UNVERIFIED"); }
+    private static void Need([DoesNotReturnIf(false)]bool condition,TerminalPrepermitTrace trace)
+    { trace.Logical(condition);Need(condition); }
     private static void Hosted()
     {
         Need(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")=="true" &&
              Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")=="github-hosted" &&
              Environment.GetEnvironmentVariable("RUNNER_OS")=="Windows" &&
              Environment.GetEnvironmentVariable("GITHUB_EVENT_NAME")=="workflow_dispatch" &&
-             Environment.GetEnvironmentVariable("GITHUB_REF")=="refs/heads/validation/windows-core-terminal-proof-eval-20261226-r2");
+             Environment.GetEnvironmentVariable("GITHUB_REF")=="refs/heads/validation/windows-core-terminal-proof-eval-20261226-r3");
     }
 
     // This launch-specific adapter receives exact retained handle, NOT a PID
@@ -50,114 +54,246 @@ internal sealed class TerminalSupervisorNativePair : IDisposable
     // close/reopen or retry even if first duplicate succeeded.
     internal static async Task<TerminalSupervisorNativePair> DuplicateBeforePermitAsync(
         SafeProcessHandle retainedChild,int expectedChildPid,string ownerSid,Action requireRetained,
-        CancellationToken cancellationToken)
+        TerminalPrepermitTrace trace,CancellationToken cancellationToken)
     {
-        Hosted();Need(expectedChildPid>0 && expectedChildPid!=Environment.ProcessId &&
-            retainedChild is not null && !retainedChild.IsInvalid && !retainedChild.IsClosed);
+        trace.Begin(Direction.PARENT,Operation.PAIR_HOSTED);Hosted();trace.Passed();
+        trace.Begin(Direction.PARENT,Operation.PAIR_CHILD_HANDLE);
+        Need(expectedChildPid>0 && expectedChildPid!=Environment.ProcessId &&
+            retainedChild is not null && !retainedChild.IsInvalid && !retainedChild.IsClosed,trace);
+        trace.Begin(Direction.PARENT,Operation.PAIR_OWNER_SID);
         var owner=new SecurityIdentifier(ownerSid);
-        Need(owner.Value==ownerSid);
-        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(TimeSpan.FromSeconds(5));var ct=deadline.Token;
-        NamedPipeServerStream? reader=null,writer=null;
-        NamedPipeClientStream? childWriter=null,childReader=null;
+        Need(owner.Value==ownerSid,trace);
+        // Non-authorizing comparison only: .NET CurrentUserOnly checks
+        // WindowsIdentity.Owner, while our protected DACL names TokenUser.
+        trace.Begin(Direction.PARENT,Operation.TOKEN_OWNER_MATCH);
         try
         {
-            requireRetained();
-            Need(GetProcessId(retainedChild)==(uint)expectedChildPid);
-            (reader,childWriter)=await PairAsync(PipeDirection.In,ChildWriteMask,ownerSid,ct).ConfigureAwait(false);
-            (writer,childReader)=await PairAsync(PipeDirection.Out,ChildReadMask,ownerSid,ct).ConfigureAwait(false);
-            RequireLocalPair(reader,childWriter);RequireLocalPair(writer,childReader);
-            ct.ThrowIfCancellationRequested();requireRetained();
-            Need(GetProcessId(retainedChild)==(uint)expectedChildPid);
-            var remoteRead=DuplicateExact(childReader.SafePipeHandle,retainedChild,ChildReadMask);
-            ct.ThrowIfCancellationRequested();requireRetained();
-            Need(GetProcessId(retainedChild)==(uint)expectedChildPid);
-            var remoteWrite=DuplicateExact(childWriter.SafePipeHandle,retainedChild,ChildWriteMask);
+            using var identity=WindowsIdentity.GetCurrent();
+            trace.ObservedOwnerMatch(identity.Owner==owner);
+        }
+        catch(Exception error){trace.Managed(error);}
+        trace.Begin(Direction.PARENT,Operation.PAIR_DEADLINE);
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(5));var ct=deadline.Token;trace.Passed();
+        NamedPipeServerStream? reader=null,writer=null;
+        NamedPipeClientStream? childWriter=null,childReader=null;
+        TerminalSupervisorNativePair result;
+        Exception? cleanup=null;
+        try
+        {
+            trace.Begin(Direction.PARENT,Operation.RETAINED_BEFORE_PAIR);requireRetained();trace.Passed();
+            RequireProcessId(retainedChild,expectedChildPid,trace,Direction.PARENT);
+            (reader,childWriter)=await PairAsync(PipeDirection.In,ChildWriteMask,ownerSid,trace,Direction.WRITE,ct).ConfigureAwait(false);
+            (writer,childReader)=await PairAsync(PipeDirection.Out,ChildReadMask,ownerSid,trace,Direction.READ,ct).ConfigureAwait(false);
+            RequireLocalPair(reader,childWriter,trace,Direction.WRITE);RequireLocalPair(writer,childReader,trace,Direction.READ);
+            trace.Begin(Direction.READ,Operation.RETAINED_BEFORE_DUPLICATE);ct.ThrowIfCancellationRequested();requireRetained();trace.Passed();
+            RequireProcessId(retainedChild,expectedChildPid,trace,Direction.READ);
+            var remoteRead=DuplicateExact(childReader.SafePipeHandle,retainedChild,ChildReadMask,trace,Direction.READ);
+            trace.Begin(Direction.WRITE,Operation.RETAINED_BEFORE_DUPLICATE);ct.ThrowIfCancellationRequested();requireRetained();trace.Passed();
+            RequireProcessId(retainedChild,expectedChildPid,trace,Direction.WRITE);
+            var remoteWrite=DuplicateExact(childWriter.SafePipeHandle,retainedChild,ChildWriteMask,trace,Direction.WRITE);
             // Parent copies of child ends must be closed before permit, so EOF
             // cannot be faked by a lingering parent-side client handle.
-            childReader.Dispose();childReader=null;childWriter.Dispose();childWriter=null;
-            ct.ThrowIfCancellationRequested();requireRetained();
-            Need(GetProcessId(retainedChild)==(uint)expectedChildPid && remoteRead!=remoteWrite);
-            var result=new TerminalSupervisorNativePair(reader,writer,remoteRead,remoteWrite);
-            reader=null;writer=null;return result;
+            if(CloseLocal(childReader,trace,Direction.READ,Operation.CLOSE_PARENT_CLIENT) is not null)
+                throw new InvalidDataException("TERMINAL_FIXTURE_PRIVATE_PAIR_UNVERIFIED");
+            childReader=null;
+            if(CloseLocal(childWriter,trace,Direction.WRITE,Operation.CLOSE_PARENT_CLIENT) is not null)
+                throw new InvalidDataException("TERMINAL_FIXTURE_PRIVATE_PAIR_UNVERIFIED");
+            childWriter=null;
+            trace.Begin(Direction.PARENT,Operation.RETAINED_AFTER_DUPLICATE);ct.ThrowIfCancellationRequested();requireRetained();trace.Passed();
+            RequireProcessId(retainedChild,expectedChildPid,trace,Direction.PARENT);
+            trace.Begin(Direction.PARENT,Operation.DIFFERENT_HANDLES);Need(remoteRead!=remoteWrite,trace);
+            trace.Begin(Direction.PARENT,Operation.PAIR_RESULT);
+            result=new TerminalSupervisorNativePair(reader,writer,remoteRead,remoteWrite);
+            reader=null;writer=null;trace.Passed();
         }
-        catch(Exception)
-        { throw new InvalidDataException("TERMINAL_FIXTURE_PRIVATE_PAIR_UNVERIFIED"); }
+        catch(Exception error)
+        { trace.Managed(error);throw new InvalidDataException("TERMINAL_FIXTURE_PRIVATE_PAIR_UNVERIFIED"); }
         finally
         {
-            childReader?.Dispose();childWriter?.Dispose();
-            reader?.Dispose();writer?.Dispose();
+            try{cleanup=CloseLocal(childReader,trace,Direction.READ,Operation.CLEANUP_CLIENT,cleanup);}
+            finally
+            {
+                try{cleanup=CloseLocal(childWriter,trace,Direction.WRITE,Operation.CLEANUP_CLIENT,cleanup);}
+                finally
+                {
+                    try{cleanup=CloseLocal(reader,trace,Direction.WRITE,Operation.CLEANUP_SERVER,cleanup);}
+                    finally{cleanup=CloseLocal(writer,trace,Direction.READ,Operation.CLEANUP_SERVER,cleanup);}
+                }
+            }
         }
+        // A primary exception skips this return. A local close failure
+        // without a primary exception also denies; never throw from finally.
+        if(cleanup is not null)throw new InvalidDataException("TERMINAL_FIXTURE_PRIVATE_PAIR_UNVERIFIED");
+        return result;
     }
 
     private static async Task<(NamedPipeServerStream Server,NamedPipeClientStream Client)> PairAsync(
-        PipeDirection serverDirection,uint clientMask,string ownerSid,CancellationToken ct)
+        PipeDirection serverDirection,uint clientMask,string ownerSid,TerminalPrepermitTrace trace,Direction direction,CancellationToken ct)
     {
         // Unpredictable local-only single instance; names never leave parent.
-        var name="PicotooPet-TerminalFixture-"+Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+        trace.Begin(direction,Operation.RANDOM_NAME);
+        var name="PicotooPet-TerminalFixture-"+Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));trace.Passed();
         NamedPipeServerStream? server=null;NamedPipeClientStream? client=null;
+        Task? wait=null,connect=null;
+        var observed=false;var waitStarted=false;var connectStarted=false;
+        (NamedPipeServerStream Server,NamedPipeClientStream Client) result;
+        Exception? cleanup=null;
         try
         {
-            server=CreateServer(name,serverDirection,ownerSid);
+            server=CreateServer(name,serverDirection,ownerSid,trace,direction);
+            trace.Begin(direction,Operation.CREATE_CLIENT);
             client=new NamedPipeClientStream(".",name,(PipeAccessRights)clientMask,
                 PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly,
-                TokenImpersonationLevel.Anonymous,HandleInheritability.None);
+                TokenImpersonationLevel.Anonymous,HandleInheritability.None);trace.Passed();
             // Both native operations on own ordinary asynchronous handles;
             // cancellation is delivered to the pending server wait.
-            var wait=server.WaitForConnectionAsync(ct);var connect=client.ConnectAsync(5000,ct);
-            await Task.WhenAll(wait,connect).ConfigureAwait(false);
-            RequireLocalPair(server,client);
-            var result=(server,client);server=null;client=null;return result;
+            trace.Begin(direction,Operation.START_WAIT);waitStarted=true;wait=server.WaitForConnectionAsync(ct);trace.Passed();
+            trace.Begin(direction,Operation.START_CONNECT);connectStarted=true;connect=client.ConnectAsync(5000,ct);trace.Passed();
+            // Same combined await; inspect completed tasks without another wait.
+            try{await Task.WhenAll(wait,connect).ConfigureAwait(false);}
+            finally
+            {
+                trace.TaskResult(direction,Operation.WAIT_CONNECTION,wait);
+                trace.TaskResult(direction,Operation.CONNECT,connect);
+                observed=true;
+            }
+            RequireLocalPair(server,client,trace,direction);
+            result=(server,client);server=null;client=null;
         }
-        finally { client?.Dispose();server?.Dispose(); }
+        catch(Exception error){trace.Managed(error);throw;}
+        finally
+        {
+            // A synchronous ConnectAsync failure may leave the already
+            // issued server wait unresolved. Observe state only, never
+            // wait again; an unresolved task permanently invalidates the
+            // positive local closure diagnostic.
+            if(!observed)
+            {
+                if(wait is not null)trace.TaskResult(direction,Operation.WAIT_CONNECTION,wait);
+                else if(waitStarted)trace.MarkLocalCleanupUnknown();
+                if(connect is not null)trace.TaskResult(direction,Operation.CONNECT,connect);
+                else if(connectStarted)trace.MarkLocalCleanupUnknown();
+            }
+            try{cleanup=CloseLocal(client,trace,direction,Operation.CLEANUP_CLIENT,cleanup);}
+            finally{cleanup=CloseLocal(server,trace,direction,Operation.CLEANUP_SERVER,cleanup);}
+        }
+        if(cleanup is not null)throw new InvalidDataException("TERMINAL_FIXTURE_PRIVATE_PAIR_UNVERIFIED");
+        return result;
     }
 
-    private static NamedPipeServerStream CreateServer(string name,PipeDirection direction,string sid)
+    private static NamedPipeServerStream CreateServer(string name,PipeDirection direction,string sid,TerminalPrepermitTrace trace,Direction role)
     {
-        Need(direction is PipeDirection.In or PipeDirection.Out);
+        trace.Begin(role,Operation.SERVER_DIRECTION);Need(direction is PipeDirection.In or PipeDirection.Out,trace);
         // Exactly current owner SID, protected DACL, noninheritable handle.
         // The caller has already checked canonical actual primary token SID.
-        Need(ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            "O:"+sid+"D:P(A;;GA;;;"+sid+")",1,out var descriptor,IntPtr.Zero));
-        SafePipeHandle? handle=null;
+        trace.Begin(role,Operation.SECURITY_DESCRIPTOR);
+        var converted=ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            "O:"+sid+"D:P(A;;GA;;;"+sid+")",1,out var descriptor,IntPtr.Zero);
+        Need(trace.Native(converted,converted?0:Marshal.GetLastPInvokeError()));
+        SafePipeHandle? handle=null;var freeFailed=false;
         try
         {
             var attributes=new SecurityAttributes{Length=Marshal.SizeOf<SecurityAttributes>(),
                 SecurityDescriptor=descriptor,Inherit=0};
             var access=direction==PipeDirection.In?1u:2u;
+            trace.Begin(role,Operation.CREATE_PIPE);
             handle=CreateNamedPipeW(@"\\.\pipe\"+name,access|FirstInstance|Overlapped,
                 RejectRemote,1,4096,4096,5000,ref attributes);
-            Need(!handle.IsInvalid&&!handle.IsClosed&&NonInheritable(handle));
+            var created=!handle.IsInvalid;
+            Need(trace.Native(created,created?0:Marshal.GetLastPInvokeError()));
+            trace.Begin(role,Operation.SERVER_HANDLE);Need(!handle.IsClosed,trace);
+            RequireNonInheritable(handle,trace,role,Operation.SERVER_HANDLE_INFO);
         }
-        catch{handle?.Dispose();throw;}
+        catch(Exception error){trace.Managed(error);_=CloseLocal(handle,trace,role,Operation.CLEANUP_SERVER);throw;}
         finally
         {
             // No credential bytes in descriptor; nevertheless free exact owner.
-            if(LocalFree(descriptor)!=IntPtr.Zero){handle?.Dispose();Need(false);}
+            trace.Begin(role,Operation.LOCAL_FREE);var freed=false;
+            try
+            {
+                freed=LocalFree(descriptor)==IntPtr.Zero;
+                trace.Native(freed,freed?0:Marshal.GetLastPInvokeError());
+            }
+            catch(Exception error){trace.Managed(error);}
+            if(!freed)
+            {
+                trace.MarkLocalCleanupUnknown();
+                _=CloseLocal(handle,trace,role,Operation.CLEANUP_SERVER);
+                freeFailed=true;
+            }
         }
-        try{return new NamedPipeServerStream(direction,isAsync:true,isConnected:false,handle);}
-        catch{handle.Dispose();throw;}
+        // Preserve an earlier primary refusal; on ordinary return require
+        // exact descriptor closure before wrapping the server.
+        Need(!freeFailed);
+        trace.Begin(role,Operation.WRAP_SERVER);
+        try
+        {
+            var result=new NamedPipeServerStream(direction,isAsync:true,isConnected:false,handle);
+            trace.Passed();return result;
+        }
+        catch(Exception error){trace.Managed(error);_=CloseLocal(handle,trace,role,Operation.CLEANUP_SERVER);throw;}
     }
 
-    private static void RequireLocalPair(NamedPipeServerStream server,NamedPipeClientStream client)
+    private static Exception? CloseLocal(IDisposable? value,TerminalPrepermitTrace trace,Direction role,
+        Operation operation,Exception? prior=null)
+    {
+        if(value is null)return prior;
+        trace.Begin(role,operation);
+        try{value.Dispose();trace.Passed();}
+        catch(Exception error){trace.MarkLocalCleanupUnknown();trace.Managed(error);return prior??error;}
+        return prior;
+    }
+    private static void RequireLocalPair(NamedPipeServerStream server,NamedPipeClientStream client,
+        TerminalPrepermitTrace trace,Direction role)
     {
         var parent=(uint)Environment.ProcessId;
+        trace.Begin(role,Operation.CONNECTED_HANDLES);
         var s=server.SafePipeHandle;var c=client.SafePipeHandle;
-        Need(server.IsConnected&&client.IsConnected&&NonInheritable(s)&&NonInheritable(c)&&
-            GetNamedPipeServerProcessId(s,out var serverPid)&&serverPid==parent&&
-            GetNamedPipeClientProcessId(s,out var clientPid)&&clientPid==parent&&
-            GetNamedPipeInfo(c,out var cf,out _,out _,out var cm)&&cf==0&&cm==1);
+        Need(server.IsConnected&&client.IsConnected,trace);
+        RequireNonInheritable(s,trace,role,Operation.SERVER_HANDLE_INFO);
+        RequireNonInheritable(c,trace,role,Operation.CLIENT_HANDLE_INFO);
+        trace.Begin(role,Operation.SERVER_PID_QUERY);
+        var serverKnown=GetNamedPipeServerProcessId(s,out var serverPid);
+        Need(trace.Native(serverKnown,serverKnown?0:Marshal.GetLastPInvokeError()));
+        trace.Begin(role,Operation.SERVER_PID_MATCH);Need(serverPid==parent,trace);
+        trace.Begin(role,Operation.CLIENT_PID_QUERY);
+        var clientKnown=GetNamedPipeClientProcessId(s,out var clientPid);
+        Need(trace.Native(clientKnown,clientKnown?0:Marshal.GetLastPInvokeError()));
+        trace.Begin(role,Operation.CLIENT_PID_MATCH);Need(clientPid==parent,trace);
+        trace.Begin(role,Operation.PIPE_INFO);
+        var info=GetNamedPipeInfo(c,out var cf,out _,out _,out var cm);
+        Need(trace.Native(info,info?0:Marshal.GetLastPInvokeError()));
+        trace.Begin(role,Operation.PIPE_END_INSTANCE);Need(cf==0&&cm==1,trace);
     }
-    private static ulong DuplicateExact(SafePipeHandle source,SafeProcessHandle target,uint desired)
+    private static ulong DuplicateExact(SafePipeHandle source,SafeProcessHandle target,uint desired,
+        TerminalPrepermitTrace trace,Direction role)
     {
-        Need(desired is ChildReadMask or ChildWriteMask&&NonInheritable(source));
-        Need(DuplicateHandle(GetCurrentProcess(),source,target,out var remote,desired,false,0));
+        trace.Begin(role,Operation.DUPLICATE_MASK);Need(desired is ChildReadMask or ChildWriteMask,trace);
+        RequireNonInheritable(source,trace,role,Operation.DUPLICATE_SOURCE_INFO);
+        trace.Begin(role,Operation.DUPLICATE_HANDLE);
+        var duplicated=DuplicateHandle(GetCurrentProcess(),source,target,out var remote,desired,false,0);
+        Need(trace.Native(duplicated,duplicated?0:Marshal.GetLastPInvokeError()));
         var value=(ulong)(nuint)remote;
-        Need(value>0&&value<=long.MaxValue);
+        trace.Begin(role,Operation.DUPLICATE_VALUE);Need(value>0&&value<=long.MaxValue,trace);
         return value;
     }
-    private static bool NonInheritable(SafePipeHandle handle)=>
-        !handle.IsInvalid&&!handle.IsClosed&&GetHandleInformation(handle,out var flags)&&flags==0;
+    private static void RequireProcessId(SafeProcessHandle process,int expected,TerminalPrepermitTrace trace,Direction role)
+    {
+        trace.Begin(role,Operation.PROCESS_ID_QUERY);
+        var pid=GetProcessId(process);
+        var known=pid!=0;
+        Need(trace.Native(known,known?0:Marshal.GetLastPInvokeError()));
+        trace.Begin(role,Operation.PROCESS_ID_MATCH);Need(pid==(uint)expected,trace);
+    }
+    private static void RequireNonInheritable(SafePipeHandle handle,TerminalPrepermitTrace trace,Direction role,Operation op)
+    {
+        trace.Begin(role,Operation.VALID_HANDLE);Need(!handle.IsInvalid&&!handle.IsClosed,trace);
+        trace.Begin(role,op);
+        var info=GetHandleInformation(handle,out var flags);
+        Need(trace.Native(info,info?0:Marshal.GetLastPInvokeError()));
+        trace.Begin(role,Operation.NONINHERITABLE);Need(flags==0,trace);
+    }
 
     // One serial independent parent loop; never run on the GUI dispatcher or
     // block the WebSocket client which needs this reply to progress. Header
@@ -229,7 +365,7 @@ internal sealed class TerminalSupervisorNativePair : IDisposable
     private static extern SafePipeHandle CreateNamedPipeW(string name,uint openMode,uint pipeMode,
         uint instances,uint outBuffer,uint inBuffer,uint timeout,ref SecurityAttributes attributes);
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [DllImport("kernel32.dll",ExactSpelling=true)]
+    [DllImport("kernel32.dll",ExactSpelling=true,SetLastError=true)]
     private static extern IntPtr LocalFree(IntPtr memory);
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("kernel32.dll",ExactSpelling=true)]
@@ -264,4 +400,90 @@ internal sealed class TerminalSupervisorNativePair : IDisposable
     [return:MarshalAs(UnmanagedType.Bool)]
     private static extern bool PeekNamedPipe(SafePipeHandle pipe,IntPtr buffer,uint size,IntPtr read,
         out uint available,IntPtr left);
+}
+
+
+// Fixed bounded volatile PRE_G diagnostic; never an admission predicate.
+// No Exception.Message/ToString, names, SIDs, PIDs, handles, or token.
+internal sealed class TerminalPrepermitTrace
+{
+    internal enum Direction { PARENT, READ, WRITE }
+    internal enum Operation
+    {
+        TOKEN, IDLE, ROOT_ABSENT, PAIR_HOSTED, PAIR_CHILD_HANDLE, PAIR_OWNER_SID,
+        TOKEN_OWNER_MATCH, PAIR_DEADLINE, RETAINED_BEFORE_PAIR, PROCESS_ID_QUERY,
+        PROCESS_ID_MATCH, RANDOM_NAME, SERVER_DIRECTION, SECURITY_DESCRIPTOR,
+        CREATE_PIPE, SERVER_HANDLE, VALID_HANDLE, SERVER_HANDLE_INFO, CLIENT_HANDLE_INFO,
+        NONINHERITABLE, LOCAL_FREE, WRAP_SERVER, CREATE_CLIENT, START_WAIT, START_CONNECT,
+        WAIT_CONNECTION, CONNECT, CONNECTED_HANDLES, SERVER_PID_QUERY, SERVER_PID_MATCH,
+        CLIENT_PID_QUERY, CLIENT_PID_MATCH, PIPE_INFO, PIPE_END_INSTANCE,
+        RETAINED_BEFORE_DUPLICATE, DUPLICATE_MASK, DUPLICATE_SOURCE_INFO, DUPLICATE_HANDLE,
+        DUPLICATE_VALUE, CLOSE_PARENT_CLIENT, RETAINED_AFTER_DUPLICATE, DIFFERENT_HANDLES,
+        PAIR_RESULT, PACKAGE_RECHECK, FINAL_WAIT, BUILD_PERMIT, CLEANUP_CLIENT, CLEANUP_SERVER
+    }
+    private enum Outcome
+    {
+        OK, LOGICAL_MISMATCH, WIN32, MANAGED_UNAUTHORIZED, MANAGED_CANCELLED, MANAGED_TIMEOUT,
+        MANAGED_WIN32, MANAGED_IO, MANAGED_INVALID_DATA, MANAGED_ARGUMENT, MANAGED_DISPOSED, MANAGED_INVALID_STATE,
+        MANAGED_OTHER, TASK_CANCELLED, TASK_PENDING, OWNER_MATCH, OWNER_MISMATCH
+    }
+    private readonly record struct Row(Direction Direction,Operation Operation,Outcome Outcome,uint Code);
+    private readonly Row[] _rows=new Row[128];
+    private int _used;
+    private bool _overflow,_pending,_localCleanupUnknown;
+    internal bool LocalCleanupKnown=>!_localCleanupUnknown&&!_overflow;
+    internal void MarkLocalCleanupUnknown()=>_localCleanupUnknown=true;
+    private Direction _direction;
+    private Operation _operation;
+    internal void Begin(Direction direction,Operation operation)
+    { _direction=direction;_operation=operation;_pending=true; }
+    private void Add(Outcome outcome,uint code=0)
+    {
+        if(!_pending)return;
+        _pending=false;
+        if(_used==_rows.Length){_overflow=true;return;}
+        _rows[_used++]=new(_direction,_operation,outcome,code);
+    }
+    internal void Passed()=>Add(Outcome.OK);
+    internal bool Logical(bool result){Add(result?Outcome.OK:Outcome.LOGICAL_MISMATCH);return result;}
+    // Caller reads GetLastPInvokeError immediately following its failed native
+    // return. Success is deliberately zero (never a stale last error).
+    internal bool Native(bool result,int error){Add(result?Outcome.OK:Outcome.WIN32,result?0:unchecked((uint)error));return result;}
+    internal void ObservedOwnerMatch(bool result)=>Add(result?Outcome.OWNER_MATCH:Outcome.OWNER_MISMATCH);
+    internal void Managed(Exception error)
+    {
+        var category=error switch
+        {
+            UnauthorizedAccessException=>Outcome.MANAGED_UNAUTHORIZED,
+            OperationCanceledException=>Outcome.MANAGED_CANCELLED,
+            TimeoutException=>Outcome.MANAGED_TIMEOUT,
+            Win32Exception=>Outcome.MANAGED_WIN32,
+            InvalidDataException=>Outcome.MANAGED_INVALID_DATA,
+            IOException=>Outcome.MANAGED_IO,
+            ArgumentException=>Outcome.MANAGED_ARGUMENT,
+            ObjectDisposedException=>Outcome.MANAGED_DISPOSED,
+            InvalidOperationException=>Outcome.MANAGED_INVALID_STATE,
+            _=>Outcome.MANAGED_OTHER
+        };
+        Add(category,unchecked((uint)error.HResult));
+    }
+    internal void TaskResult(Direction direction,Operation operation,Task task)
+    {
+        Begin(direction,operation);
+        if(task.IsCompletedSuccessfully)Passed();
+        else if(task.IsCanceled)Add(Outcome.TASK_CANCELLED);
+        else if(task.IsFaulted&&task.Exception?.InnerException is Exception error)Managed(error);
+        else { MarkLocalCleanupUnknown();Add(Outcome.TASK_PENDING); }
+    }
+    internal string[] Lines()
+    {
+        var lines=new string[_used+(_overflow?1:0)];
+        for(var i=0;i<_used;i++)
+        {
+            var row=_rows[i];
+            lines[i]=FormattableString.Invariant($"WINDOWS_CORE_TERMINAL_PROOF_PRE_G_TRACE={i:D3},{row.Direction},{row.Operation},{row.Outcome},{row.Code:X8}");
+        }
+        if(_overflow)lines[^1]="WINDOWS_CORE_TERMINAL_PROOF_PRE_G_TRACE_OVERFLOW";
+        return lines;
+    }
 }

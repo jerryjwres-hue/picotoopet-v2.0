@@ -266,6 +266,10 @@ static int Run()
           closed.GetProperty("client_phase").GetString()=="closing" && calls==count);
     Deny(()=>reserved.HandleFixtureFrame(Request("accept",3)));
     Deny(TerminalSupervisorProof.RequireProductionAdapter);
+    // CPU-only sanitized trace: native results injected as numbers, no Win32 or handles.
+    var traceType=typeof(TerminalSupervisorProof).Assembly.GetType("PicotooPet.Desktop.Core.OwnerReview.TerminalPrepermitTrace");
+    if(traceType is null)throw new InvalidOperationException("TERMINAL_PREPERMIT_TRACE_RED: closed trace absent");
+    TerminalPrepermitTraceFixture.Run(traceType);
     Console.WriteLine($"TERMINAL_SUPERVISOR_PROOF=PASS; SYNTHETIC_CASES={cases}; REAL_TRANSPORT=ABSENT; NO_AUTHORITY");
     return 0;
 }
