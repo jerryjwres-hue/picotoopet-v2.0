@@ -21,7 +21,7 @@ namespace PicotooPet.Desktop.Core.SmokeTests;
 // All marker/archive and owner facts in this mode are generic TEMP fixtures.
 internal static partial class WindowsCoreDirectGuiSmokeTests
 {
-    private const string TerminalRef="refs/heads/validation/windows-core-terminal-proof-eval-20261226-r8";
+    private const string TerminalRef="refs/heads/validation/windows-core-terminal-proof-eval-20261226-r9";
     private const string TerminalChildRelative="tests/integration/windows_core_terminal_proof_child.py";
     private static void TerminalHosted()
     {
@@ -113,8 +113,8 @@ internal static partial class WindowsCoreDirectGuiSmokeTests
         var childSha=Text(p,"child_sha256");
         // Audited exact Git LF blob, or the sole deterministic Windows CRLF
         // checkout representation of those same reviewed source bytes.
-        Require(childSha is "d4d4ca819bb0395c478c45a369db8d76ce65622cb82497703fa150b7c0734bb4" or
-            "14f969b86ef0b8d530973d7f9455b8e5a1ad895d17baab0f487ec47d8d0ac4b4","TERMINAL_PROOF_EXACT_CHILD_SOURCE");
+        Require(childSha is "11315e37b45667df5aaab929f67fcac582e0da5ef6ba4a51021cc9913e83b80c" or
+            "011884b0d960aa66c9186135534dd8413720469bcc61e44bb3af2d71c8323cff","TERMINAL_PROOF_EXACT_CHILD_SOURCE");
         var childScript=scope.Pin(script,null,1,65536);
         await childScript.RequireHashAsync(childSha,outerToken).ConfigureAwait(false);
         using var parent=Process.GetCurrentProcess();
@@ -241,7 +241,9 @@ internal static partial class WindowsCoreDirectGuiSmokeTests
             RequireRetained();
             EmitTerminalProgress("WINDOWS_CORE_TERMINAL_PROOF_STAGE_READY_RETAINED");
             stage="PEER";
+            EmitTerminalProgress("WINDOWS_CORE_TERMINAL_PROOF_STAGE_PEER_BEGIN");
             mainPeer.Begin(PeerContext.CONNECT,PeerStep.TCP_CONNECT);
+            EmitTerminalProgress("WINDOWS_CORE_TERMINAL_PROOF_STAGE_SOCKET_CREATE_BEGIN");
             using(var socket=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp))
             {
                 EmitTerminalProgress("WINDOWS_CORE_TERMINAL_PROOF_STAGE_TCP_CONNECT_BEGIN");

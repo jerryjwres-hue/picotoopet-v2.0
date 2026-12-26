@@ -25,7 +25,7 @@ from email.parser import BytesParser
 from pathlib import Path
 from zipfile import ZipFile
 
-REF = "refs/heads/validation/windows-core-terminal-proof-eval-20261226-r8"
+REF = "refs/heads/validation/windows-core-terminal-proof-eval-20261226-r9"
 REPO = "jerryjwres-hue/picotoopet-v2.0"
 OLD_HEAD = "b275ef2d019f29ea397774b62525fbb43cfa5218"
 OLD_RUN = "51998149480"
@@ -40,8 +40,8 @@ TEST_LOCK_SHA = "f24e0ae9c3775d4188047ee615adb89f18494e6c9af27636e98faee0a66769d
 UV_SHA = "530a83fa2617804777689e3b88f7e5c80ef5f1e437461710f82d00cf4a868064"
 CHILD = "tests/integration/windows_core_terminal_proof_child.py"
 CHILD_HASHES = {
-    "d4d4ca819bb0395c478c45a369db8d76ce65622cb82497703fa150b7c0734bb4": 12188,
-    "14f969b86ef0b8d530973d7f9455b8e5a1ad895d17baab0f487ec47d8d0ac4b4": 12493,
+    "11315e37b45667df5aaab929f67fcac582e0da5ef6ba4a51021cc9913e83b80c": 12188,
+    "011884b0d960aa66c9186135534dd8413720469bcc61e44bb3af2d71c8323cff": 12493,
 }
 NEW_MEMBERS = {
     "picotoopet_core/config/windows_owner_creation.py",
