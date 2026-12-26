@@ -42,6 +42,7 @@ internal sealed class PreparedDirectorReviewedHostSecurityLease:IDisposable
     private bool _failed,_disposed;
     private PreparedDirectorStartupProgress? _startupProgress;
     private Action<CancellationToken>? _successorPreStart;
+    private Action<CancellationToken>? _reserveRecoveredSuccessor;
     internal string PinSha256{get;}
     internal string ModulePath=>_modulePath;
 
@@ -195,6 +196,9 @@ internal sealed class PreparedDirectorReviewedHostSecurityLease:IDisposable
         Func<SafeFileHandle,string> heldName,Action<int,int> requireProcessesAbsent,Action<int,int> requirePortsIdle,CancellationToken ct)
     {
         gpu.RequireOwnedBy(journal);ct.ThrowIfCancellationRequested();Require(journal.Pending(pruneSettled:false).Count==0);
+        // A new initial /1 pin cannot omit an already archived failure of
+        // this exact installed descriptor. Recovery evidence-only reads are unchanged.
+        journal.RequireInstalledArchiveLineage(gpu,profileSha,null);
         var scope=new RuntimeFileScope();
         try
         {
@@ -203,6 +207,7 @@ internal sealed class PreparedDirectorReviewedHostSecurityLease:IDisposable
             void Current(CancellationToken token)
             {
                 token.ThrowIfCancellationRequested();gpu.RequireOwnedBy(journal);scope.Recheck(token);
+                journal.RequireInstalledArchiveLineage(gpu,profileSha,null);
                 Require(journal.Pending(pruneSettled:false).Count==0);
                 Require(!PreparedDirectorRuntimeCandidatePins.PathExists(Path.Combine(proof.JournalRoot,"flux-draft-in-progress.json")));
                 foreach(var pair in proof.Pairs)requireProcessesAbsent(pair.Parent,pair.Child);
@@ -214,6 +219,65 @@ internal sealed class PreparedDirectorReviewedHostSecurityLease:IDisposable
             var lease=await OpenModuleLeaseAsync(scope,proof.FutureParent,proof.FreshRoot,pinSha,proof.Module,
                 verify,registry,heldName,ct).ConfigureAwait(false);
             try{Current(ct);lease._successorPreStart=Current;return lease;}
+            catch{lease.Dispose();throw;}
+        }
+        catch{scope.Dispose();throw;}
+    }
+
+    internal static Task<PreparedDirectorReviewedHostSecurityLease> OpenInstalledRecoveredSuccessorAsync(string pinPath,string pinSha,
+        string profilePath,string profileSha,string originalSha,string buildSha,string freshRoot,ProductionSubmissionJournal journal,
+        ProductionSubmissionJournal.GpuLease gpu,CancellationToken ct)
+        =>OpenInstalledRecoveredSuccessorCoreAsync(pinPath,pinSha,profilePath,profileSha,originalSha,buildSha,freshRoot,
+            ProductionSubmissionJournal.DefaultRoot,journal,gpu,VerifyAuthenticodePinned,ReadRegistration,ReadHeldNtName,
+            WindowsProcessJob.RequireCandidateRecoveryProcessesAbsent,PreparedDirectorRuntimeNetworkOwnership.RequireCandidateRecoveryPortsIdle,ct);
+
+    private static async Task<PreparedDirectorReviewedHostSecurityLease> OpenInstalledRecoveredSuccessorCoreAsync(string pinPath,string pinSha,
+        string profilePath,string profileSha,string originalSha,string buildSha,string freshRoot,string journalRoot,ProductionSubmissionJournal journal,
+        ProductionSubmissionJournal.GpuLease gpu,Func<string,SafeFileHandle,JsonObject> verify,Func<string,JsonObject> registry,
+        Func<SafeFileHandle,string> heldName,Action<int,int> requireProcessesAbsent,Action<int,int> requirePortsIdle,CancellationToken ct)
+    {
+        gpu.RequireOwnedBy(journal);ct.ThrowIfCancellationRequested();Require(journal.Pending(pruneSettled:false).Count==0);
+        var scope=new RuntimeFileScope();
+        try
+        {
+            var proof=await PreparedDirectorInstalledRecoveredSuccessorProof.ReadAsync(scope,pinPath,pinSha,profilePath,profileSha,originalSha,
+                buildSha,freshRoot,journalRoot,ct).ConfigureAwait(false);
+            var predecessor=proof.Failed.Recovery;RuntimeFilePin? reserved=null;
+            var usePath=journal.InstalledSuccessorIntentPath(predecessor.RunId);
+            var journalPin=scope.DirectoryFor(proof.Failed.Transition.JournalRoot);
+            Require(Path.GetDirectoryName(usePath)==journalPin.Last.FinalPath);
+            void Current(CancellationToken token)
+            {
+                token.ThrowIfCancellationRequested();gpu.RequireOwnedBy(journal);scope.Recheck(token);
+                Require(journal.Pending(pruneSettled:false).Count==0);
+                Require(!PreparedDirectorRuntimeCandidatePins.PathExists(Path.Combine(journalPin.Last.FinalPath,"flux-draft-in-progress.json")));
+                if(reserved is null)journal.RequireInstalledSuccessorAvailable(gpu,profileSha,predecessor.RunId);
+                else{journal.RequireInstalledArchiveLineage(gpu,profileSha,predecessor.RunId);reserved.Recheck();}
+                foreach(var pair in proof.Pairs)requireProcessesAbsent(pair.Parent,pair.Child);
+                foreach(var pair in proof.Pairs)requirePortsIdle(pair.Parent,pair.Child);
+                PreparedDirectorInstalledRecoveredSuccessorProof.RequireCurrent(scope,proof,token);token.ThrowIfCancellationRequested();
+            }
+            Current(ct);
+            var lease=await OpenModuleLeaseAsync(scope,proof.FutureParent,proof.FreshRoot,pinSha,proof.Failed.Transition.Module,
+                verify,registry,heldName,ct).ConfigureAwait(false);
+            try
+            {
+                Current(ct);lease._successorPreStart=Current;
+                lease._reserveRecoveredSuccessor=token=>
+                {
+                    Require(reserved is null&&!PreparedDirectorRuntimeCandidatePins.PathExists(proof.FreshRoot));
+                    lease.RequireCurrent(token);Current(token);token.ThrowIfCancellationRequested();
+                    // The existing journal lock durably consumes this predecessor
+                    // before private mirror construction. A failure after this
+                    // write deliberately retains the one-use intent.
+                    var raw=journal.ReserveInstalledRecoveredSuccessor(gpu,predecessor,proof.PinSha,proof.BuildSha,proof.FreshRoot,
+                        proof.ArchiveIntentSha,proof.RecoveryOuterSha);
+                    reserved=scope.Pin(usePath,journalPin,raw.Length,raw.Length);Require(reserved.Identity.FinalPath==usePath);
+                    reserved.RequireHashAsync(PreparedDirectorJson.Digest(raw),token).GetAwaiter().GetResult();
+                    Current(token);
+                };
+                return lease;
+            }
             catch{lease.Dispose();throw;}
         }
         catch{scope.Dispose();throw;}
@@ -340,6 +404,15 @@ internal sealed class PreparedDirectorReviewedHostSecurityLease:IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed,this);Require(!_failed);
             current(ct);
+        }
+        catch{_failed=true;throw;}
+    }
+    internal void ReserveRecoveredSuccessor(CancellationToken ct)
+    {
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed,this);Require(!_failed);
+            var reserve=_reserveRecoveredSuccessor;Require(reserve is not null);reserve!(ct);
         }
         catch{_failed=true;throw;}
     }

@@ -243,7 +243,10 @@ internal static class PreparedDirectorInstalledRecoveredSuccessorSmokeTests
         var badArchive=Read(archivePath);badArchive["Phase"]="StartIssued";Write(archivePath,badArchive);
         try{await Bad(NewPin(),"archived raw marker no longer exact").ConfigureAwait(false);}finally{File.WriteAllBytes(archivePath,saved[archivePath]);}
         File.Delete(archivePath);
-        try{await Bad(baseline,"missing archived marker cannot substitute no current marker").ConfigureAwait(false);}
+        try{
+            await Bad(baseline,"missing archived marker cannot substitute no current marker").ConfigureAwait(false);
+            await OldRepinDenied("orphaned same-profile durable intent is still HOLD for old /1").ConfigureAwait(false);
+        }
         finally{File.WriteAllBytes(archivePath,saved[archivePath]);}
         File.Delete(intentPath);
         try{
@@ -251,6 +254,50 @@ internal static class PreparedDirectorInstalledRecoveredSuccessorSmokeTests
             await OldRepinDenied("orphaned same-profile raw archive is still HOLD for old /1").ConfigureAwait(false);
         }
         finally{File.WriteAllBytes(intentPath,saved[intentPath]);}
+        // Even another separately valid, same-profile candidate archive makes
+        // this proposed predecessor stale/ambiguous. No arbitrary selection.
+        const string otherRun="30000000-0000-4000-8000-000000000252";
+        var otherArchive=Path.Combine(journalRoot,"prepared-director-runtime-reconciled-"+otherRun+".marker.json");
+        var otherIntent=Path.Combine(journalRoot,"prepared-director-runtime-reconciled-"+otherRun+".receipt.json");
+        using(var gpu=journal.AcquireGpu())
+        using(var owned=journal.BeginPreparedDirectorRuntime(gpu,otherRun,profileSha,null))
+        {owned.MarkStartIssued();owned.RecordOwnedProcess(FailedChild+10,RecoveryCreation+20);}
+        var otherEvidence=new PreparedDirectorRuntimeCandidateRecovery(otherRun,profileSha,Text(archived,"prior_build_sha256"),
+            FailedParent+10,RecoveryCreation+10,FailedChild+10,RecoveryCreation+20,HashFile(markerPath),
+            Pin("other-outer"),Pin("other-parent"),Pin("other-diagnostic"));
+        journal.ReconcilePreparedDirectorCandidateRuntime(otherEvidence,()=>{_=journal.Pending(pruneSettled:false);});
+        var otherIntentRaw=File.ReadAllBytes(otherIntent);
+        try{
+            File.Delete(otherIntent);
+            await Bad(baseline,"secondary same-profile orphan archive denied").ConfigureAwait(false);
+            File.WriteAllBytes(otherIntent,otherIntentRaw);
+            await Bad(baseline,"secondary same-profile valid archive denied").ConfigureAwait(false);
+        }
+        finally{File.Delete(otherArchive);File.Delete(otherIntent);}
+        // A valid retained consumer of another run of the same exact
+        // profile also blocks the new route, even if its archive pair is gone.
+        var otherUse=Path.Combine(journalRoot,"prepared-director-installed-successor-"+otherRun+".intent.json");
+        JsonObject OtherUse(string manifest)=>new(){
+            ["schema"]="picotoopet.prepared-director-installed-successor-use/1",["state"]="CANDIDATE_SUCCESSOR_RESERVED_NO_AUTHORITY",
+            ["predecessor_run_id"]=otherRun,["successor_pin_sha256"]=Pin("other-successor-pin"),["profile_manifest_sha256"]=manifest,
+            ["build_sha256"]=Pin("other-successor-build"),["fresh_run_root"]=Path.Combine(root,"installed-recovered-successor-"+otherRun,"candidate-run"),
+            ["archived_marker_sha256"]=otherEvidence.MarkerSha256,["archive_intent_sha256"]=Hash(otherIntentRaw),
+            ["recovery_outer_receipt_sha256"]=Pin("other-recovery-outer"),["candidate_only"]=true,["no_post"]=true,
+            ["runtime_readiness_verified"]=false,["enrollment_allowed"]=false,["render_or_post_allowed"]=false};
+        Write(otherUse,OtherUse(profileSha));
+        try{
+            await Bad(baseline,"other-run same-profile retained consumer without archive denied").ConfigureAwait(false);
+            Write(otherUse,OtherUse(Pin("independent-consumed-profile")));
+            await Open(baseline).ConfigureAwait(false); // valid unrelated consumer is not a global block
+        }
+        finally{File.Delete(otherUse);}
+        await Open(baseline,after:lease=>{
+            var reserve=lease.GetType().GetMethod("ReserveRecoveredSuccessor",BindingFlags.NonPublic|BindingFlags.Instance)!;
+            Write(otherUse,OtherUse(profileSha));
+            try{Deny(()=>{reserve.Invoke(lease,[CancellationToken.None]);return Task.CompletedTask;},"late other-run consumer before reserve").GetAwaiter().GetResult();}
+            finally{File.Delete(otherUse);}
+        }).ConfigureAwait(false);
+        SmokeAssert.True(!File.Exists(useIntent),"late retained consumer cannot reserve selected predecessor");
         File.WriteAllText(markerPath,"invented retained current marker");
         try{await Bad(baseline,"unresolved current runtime marker").ConfigureAwait(false);
             SmokeAssert.Equal("invented retained current marker",File.ReadAllText(markerPath),"unresolved marker not cleared");}
@@ -306,17 +353,42 @@ internal static class PreparedDirectorInstalledRecoveredSuccessorSmokeTests
             reserve.Invoke(lease,[CancellationToken.None]);
             SmokeAssert.True(File.Exists(useIntent),"actual durable predecessor-use intent before mirror copy");
             var initial=File.ReadAllBytes(useIntent);
+            var current=lease.GetType().GetMethod("RequireSuccessorPreStartCurrent",BindingFlags.NonPublic|BindingFlags.Instance)!;
+            current.Invoke(lease,[CancellationToken.None]); // must still admit this same owner after its own reserve
+            Deny(()=>{File.WriteAllBytes(useIntent,[9]);return Task.CompletedTask;},"actual exact one-use intent is held before start").GetAwaiter().GetResult();
+            current.Invoke(lease,[CancellationToken.None]);
             Deny(()=>{reserve.Invoke(lease,[CancellationToken.None]);return Task.CompletedTask;},"same lease cannot reserve twice").GetAwaiter().GetResult();
             SmokeAssert.True(initial.AsSpan().SequenceEqual(File.ReadAllBytes(useIntent)),"one-use intent cannot be overwritten");
         }).ConfigureAwait(false);
         var consumed=Read(useIntent);SmokeAssert.Equal(Text(failed,"runtime_run_id"),Text(consumed,"predecessor_run_id"),"one-use predecessor identity");
         SmokeAssert.Equal(Hash(Raw(baseline)),Text(consumed,"successor_pin_sha256"),"exact successor pin digest");
         SmokeAssert.Equal(fresh,Text(consumed,"fresh_run_root"),"exact deterministic target");
+        SmokeAssert.Equal(profileSha,Text(consumed,"profile_manifest_sha256"),"one-use profile digest");
+        SmokeAssert.Equal(newBuild,Text(consumed,"build_sha256"),"one-use successor executable");
+        SmokeAssert.Equal(HashFile(archivePath),Text(consumed,"archived_marker_sha256"),"one-use exact raw archive");
+        SmokeAssert.Equal(HashFile(intentPath),Text(consumed,"archive_intent_sha256"),"one-use exact durable recovery intent");
+        SmokeAssert.Equal(HashFile(recoveryPath),Text(consumed,"recovery_outer_receipt_sha256"),"one-use exact recovery receipt");
         SmokeAssert.True(!consumed["runtime_readiness_verified"]!.GetValue<bool>()&&!consumed["enrollment_allowed"]!.GetValue<bool>()
             &&!consumed["render_or_post_allowed"]!.GetValue<bool>(),"durable reservation never grants authority");
         var useRaw=File.ReadAllBytes(useIntent);
         await Bad(baseline,"reserved predecessor cannot replay even without any created target").ConfigureAwait(false);
         await Bad(NewPin(Path.Combine(root,"alternate-after-reserve")),"reserved predecessor cannot select an alternate root",runRoot:Path.Combine(root,"alternate-after-reserve")).ConfigureAwait(false);
+        File.Delete(archivePath);File.Delete(intentPath);
+        try{
+            await OldRepinDenied("old /1 denied by retained same-profile one-use receipt even without both archive documents").ConfigureAwait(false);
+            SmokeAssert.True(useRaw.AsSpan().SequenceEqual(File.ReadAllBytes(useIntent)),"consumed receipt itself still retained");
+        }
+        finally{File.WriteAllBytes(archivePath,saved[archivePath]);File.WriteAllBytes(intentPath,saved[intentPath]);}
+        // A separately pinned unrelated descriptor still uses the unchanged
+        // first-admission contract; no global disable or broader approval.
+        var unrelatedProfile=Pin("unrelated-profile");var unrelated=Copy(repinned);unrelated["profile_manifest_sha256"]=unrelatedProfile;
+        Write(oldTransitionPath,unrelated);
+        using(var gpu=journal.AcquireGpu())
+        {
+            var task=(Task)oldOpen.Invoke(null,[oldTransitionPath,HashFile(oldTransitionPath),unrelatedProfile,originalSha,newBuild,bypassRoot,
+                journalRoot,journal,gpu,measure,registry,heldName,(Action<int,int>)Processes,(Action<int,int>)Ports,CancellationToken.None])!;
+            await task.ConfigureAwait(false);using var lease=(IDisposable)task.GetType().GetProperty("Result")!.GetValue(task)!;
+        }
         SmokeAssert.True(useRaw.AsSpan().SequenceEqual(File.ReadAllBytes(useIntent)),"reserved predecessor receipt remains byte identical");Unchanged();
     }
 }

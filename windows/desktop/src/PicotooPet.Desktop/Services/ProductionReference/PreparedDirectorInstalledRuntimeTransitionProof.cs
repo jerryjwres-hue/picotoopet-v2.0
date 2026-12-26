@@ -20,7 +20,8 @@ internal static class PreparedDirectorInstalledRuntimeTransitionProof
         "terminal_parent_receipt_sha256","terminal_diagnostic_sha256","terminal_progress_sha256","terminal_progress_verification_sha256"];
     internal sealed record Context(string FreshRoot,LocalEditorialDirectoryChain FutureParent,string JournalRoot,JsonElement Module,
         (int Parent,int Child)[] Pairs,LocalEditorialDirectoryChain OldProofRoot,string[] OldProofLeaves,LocalEditorialDirectoryChain ProofRoot,
-        long LastChildCreation,string[] RunIds);
+        long LastChildCreation,string[] RunIds,string[] HistoricalBuilds,string[] HistoricalSources,string[] HistoricalWorkflows,
+        LocalEditorialDirectoryChain[] HistoricalDirectories);
 
     internal static Task<Context> ReadAsync(RuntimeFileScope scope,string pinPath,string pinSha,string profileSha,string originalSha,
         string buildSha,string freshRoot,string journalRoot,CancellationToken ct)
@@ -74,7 +75,7 @@ internal static class PreparedDirectorInstalledRuntimeTransitionProof
         if(ownedRoot is not null)Require(!ownedRoot.HasAncestor(proof.Last)&&!proof.HasAncestor(ownedRoot.Last));
         scope.Recheck(ct);RequireMembership(proof,ct);
         return new Context(freshRoot,parent,history.JournalRoot,history.Module,history.Pairs,history.ProofRoot,history.ProofLeaves,proof,
-            history.LastChildCreation,history.RunIds);
+            history.LastChildCreation,history.RunIds,history.Builds,history.Sources,history.Workflows,history.HeldDirectories);
     }
 
     internal static void RequireMembership(LocalEditorialDirectoryChain proof,CancellationToken ct)
