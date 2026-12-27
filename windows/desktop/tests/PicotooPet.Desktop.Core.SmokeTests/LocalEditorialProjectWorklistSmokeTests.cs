@@ -257,10 +257,55 @@ internal static class LocalEditorialProjectWorklistSmokeTests
             "Simple plans without camera metadata report unlabelled, not inferred visual gaps");
     }
 
+    private static void CheckSelectedReceiptCoverage()
+    {
+        string digest = new('a', 64);
+        LocalEditorialWorklistRow[] rows =
+        [
+            // Deliberately inconsistent display state labels: coverage comes from the actual row fields.
+            new("Q01", 0, 24, "Opening", null, 97, "Planned", digest, 0, 24),
+            new("Q02", 24, 48, "Shifted", null, 97, "ReceiptRangeMatches", digest, 25, 49),
+            new("Q03", 48, 72, "Unmatched", null, 97, "ReceiptRangeMatches"),
+            new("Q04", 72, 96, "Partial", null, 97, "ReceiptRangeMatches", digest, 72, null),
+            new("Q05", 96, 120, "Malformed", null, 97, "ReceiptRangeMatches", "not-a-digest", 96, 120),
+            new("Q06", 120, 144, "Invalid range", null, 97, "ReceiptRangeMatches", digest, 120, 119),
+            new("Q07", 144, 168, "Ending", null, 97, "RangeMismatch", digest, 144, 168),
+        ];
+        var plan = new LocalEditorialProjectWorklist("Synthetic", 24, 168, digest, "ExplicitSpans",
+            rows, digest, null, 48, 2, DateTimeOffset.UnixEpoch);
+        const string prefix = "计划/回执核对（不判断实际播放/成片） · ";
+        var selected = plan.Summary;
+        SmokeAssert.True(selected.Contains(prefix + "计划 7 镜 · 回执坐标吻合 2 · 回执区间不同 1" +
+            " · 本次回执无对应证据 1 · 回执证据不完整 3 · 待核对 5 镜：Q02、Q03、Q04、Q05、Q06",
+            StringComparison.Ordinal), "PLAN_RECEIPT_COVERAGE_RED: distinguish actual compared fields from row status labels");
+
+        var unselected = (plan with { ReceiptSha256 = null }).Summary;
+        SmokeAssert.True(unselected.Contains(prefix + "计划 7 镜 · 未选择对照回执，7 镜未核对",
+            StringComparison.Ordinal) && !unselected.Contains("回执坐标吻合 2", StringComparison.Ordinal),
+            "Without a selected receipt, no corresponding media is inferred from row fields or labels");
+        var unknownReceipt = (plan with { ReceiptSha256 = "unknown" }).Summary;
+        SmokeAssert.True(unknownReceipt.Contains(prefix + "计划 7 镜 · 对照回执信息不完整，7 镜未核对",
+            StringComparison.Ordinal), "Incomplete receipt metadata remains unknown");
+
+        var complete = (plan with { Rows = [rows[0]], PlannedFrames = 24, MatchedFrames = 24 }).Summary;
+        SmokeAssert.True(complete.Contains(prefix + "计划 1 镜 · 回执坐标吻合 1 · 回执区间不同 0" +
+            " · 本次回执无对应证据 0 · 回执证据不完整 0 · 待核对 0 镜", StringComparison.Ordinal),
+            "Matching coordinates are counted without asserting playback, completion, or production readiness");
+
+        LocalEditorialWorklistRow[] many = Enumerable.Range(1, 9)
+            .Select(i => new LocalEditorialWorklistRow($"Q{i:D2}", (i - 1) * 24, i * 24, "Planned", null, 97, "Planned"))
+            .ToArray();
+        var longList = (plan with { Rows = many, PlannedFrames = 216, MatchedFrames = 0 }).Summary;
+        SmokeAssert.True(longList.Contains("本次回执无对应证据 9 · 回执证据不完整 0" +
+            " · 待核对 9 镜：Q01、Q02、Q03、Q04、Q05、Q06（另 3 镜）", StringComparison.Ordinal),
+            "Show bounded pending shot IDs in authored order without hiding the total");
+    }
+
     internal static void RunPlanSummaryOnly()
     {
         CheckPlannedPacing();
         CheckPlannedCameraLabels();
+        CheckSelectedReceiptCoverage();
     }
 
     internal static void Run()

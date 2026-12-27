@@ -35,9 +35,54 @@ public sealed record LocalEditorialProjectWorklist(
         (PlanFormat == "BudgetSpans" ? " · 按原始预算累计区间" : " · 原作区间") +
         (ReceiptSha256 is null ? " · 未选择对照回执" :
         $" · 回执精确坐标匹配 {MatchedFrames} 帧；未对应回执行 {UnmatchedReceiptRows} 条") +
-        "\n" + PlannedPacing() + "\n" + PlannedCameraCoverage();
+        "\n" + PlannedReceiptCoverage() + "\n" + PlannedPacing() + "\n" + PlannedCameraCoverage();
     public string Detail { get; } = "只读项目计划。源镜头帧数为作者预算，非实测生成。对照回执仅核验独立文件及镜头坐标，" +
         "无计划版本绑定，不代表审片、实际播放、完片、生产或发布批准。";
+
+    private string PlannedReceiptCoverage()
+    {
+        // The parsed comparison records source digest and range, not playback or completion.
+        // Treat absent or incomplete comparison metadata as unknown, never as absent media.
+        static bool HasDigest(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigit);
+
+        var prefix = string.Create(CultureInfo.InvariantCulture,
+            $"计划/回执核对（不判断实际播放/成片） · 计划 {Rows.Count} 镜");
+        if (ReceiptSha256 is null)
+            return string.Create(CultureInfo.InvariantCulture, $"{prefix} · 未选择对照回执，{Rows.Count} 镜未核对");
+        if (!HasDigest(ReceiptSha256))
+            return string.Create(CultureInfo.InvariantCulture, $"{prefix} · 对照回执信息不完整，{Rows.Count} 镜未核对");
+
+        const int maxShown = 6;
+        int matched = 0, different = 0, absent = 0, incomplete = 0;
+        var pendingIds = new List<string>(maxShown);
+        foreach (var row in Rows)
+        {
+            if (row.ReceiptSourceSha256 is null && row.ReceiptStartFrame is null && row.ReceiptEndFrame is null)
+                absent++;
+            else if (HasDigest(row.ReceiptSourceSha256) &&
+                row.ReceiptStartFrame is int start && row.ReceiptEndFrame is int end && start >= 0 && end > start)
+            {
+                if (start == row.StartFrame && end == row.EndFrame)
+                {
+                    matched++;
+                    continue;
+                }
+                different++;
+            }
+            else
+                incomplete++;
+
+            if (pendingIds.Count < maxShown) pendingIds.Add(row.ShotId);
+        }
+
+        int pending = different + absent + incomplete;
+        string summary = string.Create(CultureInfo.InvariantCulture,
+            $"{prefix} · 回执坐标吻合 {matched} · 回执区间不同 {different} · 本次回执无对应证据 {absent} · 回执证据不完整 {incomplete} · 待核对 {pending} 镜");
+        if (pending == 0) return summary;
+        summary += "：" + string.Join("、", pendingIds);
+        return pending == pendingIds.Count ? summary :
+            string.Create(CultureInfo.InvariantCulture, $"{summary}（另 {pending - pendingIds.Count} 镜）");
+    }
 
     private string PlannedCameraCoverage()
     {
