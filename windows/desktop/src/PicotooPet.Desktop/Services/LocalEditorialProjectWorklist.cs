@@ -34,9 +34,20 @@ public sealed record LocalEditorialProjectWorklist(
         $"{Title} · {Rows.Count} 镜头 · 计划 {PlannedFrames} 帧 / {Fps} fps ({(double)PlannedFrames / Fps:F2}s)") +
         (PlanFormat == "BudgetSpans" ? " · 按原始预算累计区间" : " · 原作区间") +
         (ReceiptSha256 is null ? " · 未选择对照回执" :
-        $" · 回执精确坐标匹配 {MatchedFrames} 帧；未对应回执行 {UnmatchedReceiptRows} 条");
+        $" · 回执精确坐标匹配 {MatchedFrames} 帧；未对应回执行 {UnmatchedReceiptRows} 条") +
+        "\n" + PlannedPacing();
     public string Detail { get; } = "只读项目计划。源镜头帧数为作者预算，非实测生成。对照回执仅核验独立文件及镜头坐标，" +
         "无计划版本绑定，不代表审片、实际播放、完片、生产或发布批准。";
+
+    private string PlannedPacing()
+    {
+        const double longShotSeconds = 2.5;
+        double average = (double)PlannedFrames / Fps / Rows.Count;
+        double thresholdFrames = longShotSeconds * Fps;
+        int longShots = Rows.Count(row => row.PlannedFrames > thresholdFrames);
+        return string.Create(CultureInfo.InvariantCulture,
+            $"计划节奏 · 平均镜长 {average:0.00#} 秒 · {longShots} 镜超过 {longShotSeconds} 秒（{100d * longShots / Rows.Count:F1}%）");
+    }
 }
 
 public static partial class LocalEditorialReviewReader

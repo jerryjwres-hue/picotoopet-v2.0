@@ -204,8 +204,31 @@ internal static class LocalEditorialProjectWorklistSmokeTests
             "Opaque planned-source path not exposed");
     }
 
+    private static void CheckPlannedPacing()
+    {
+        // 60, 61 and 24 planned frames. The source budgets and shorter receipt must not affect pacing.
+        LocalEditorialWorklistRow[] rows =
+        [
+            new("Q01", 0, 60, "Opening", null, 97, "Planned"),
+            new("Q02", 60, 121, "Action", null, 97, "RangeMismatch", "clip", 0, 48),
+            new("Q03", 121, 145, "Insert", null, 49, "Planned"),
+        ];
+        var plan = new LocalEditorialProjectWorklist("Synthetic", 24, 145, "plan", "ExplicitSpans",
+            rows, "receipt", null, 0, 0, DateTimeOffset.UnixEpoch);
+        var summary = plan.Summary;
+        SmokeAssert.True(summary.Contains("平均镜长 2.014 秒", StringComparison.Ordinal),
+            "Average uses exact planned frames before rounding");
+        SmokeAssert.True(summary.Contains("1 镜超过 2.5 秒（33.3%）", StringComparison.Ordinal),
+            "Only the 61-frame shot exceeds 2.5 seconds at 24 fps");
+
+        var budget = plan with { PlanFormat = "BudgetSpans", PlannedFrames = 60, Rows = [rows[0]], ReceiptSha256 = null };
+        SmokeAssert.True(budget.Summary.Contains("0 镜超过 2.5 秒（0.0%）", StringComparison.Ordinal),
+            "A single shot at the threshold is not long, even with a larger source budget");
+    }
+
     internal static void Run()
     {
+        CheckPlannedPacing();
         var project = Path.Combine(Path.GetTempPath(), "PicotooWorklistSmoke-" + Guid.NewGuid().ToString("N"));
         var outside = project + "-outside";
         Directory.CreateDirectory(project);
