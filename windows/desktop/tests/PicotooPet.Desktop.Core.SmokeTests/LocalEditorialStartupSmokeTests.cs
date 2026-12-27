@@ -127,7 +127,7 @@ internal static class LocalEditorialStartupSmokeTests
             && head == Environment.GetEnvironmentVariable("GITHUB_WORKFLOW_SHA")
             && head == Environment.GetEnvironmentVariable("PICOTOO_SOURCE_HEAD_SHA");
         bool exactR7 = ExactPlayerCandidate("validation/r7-offline-editorial-player-20261224");
-        bool exactR8 = ExactPlayerCandidate("validation/r8-episode-review-20261227");
+        bool exactR8 = ExactPlayerCandidate("validation/r8-project-delegation-20261227");
         SmokeAssert.True(Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true"
             && Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") == "github-hosted"
             && Environment.GetEnvironmentVariable("RUNNER_OS") == "Windows"

@@ -52,7 +52,7 @@ public partial class ReferenceBatchPreviewPanel : UserControl
     {
         if (DataContext is not ReferenceBatchPreviewViewModel vm || !vm.CanAbandonUnstartedLtxBatch) return;
         if (System.Windows.MessageBox.Show(Window.GetWindow(this),
-                "放弃已放行但还没开始生成的视频镜头？正在生成的镜头不会被动，也不会删除任何已生成的视频。",
+                "撤销当前项目已放行但尚未执行的镜头？正在生成的镜头不会被动，也不会删除任何已生成的视频。",
                 "放弃未开始的视频批次", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         try { await vm.AbandonUnstartedLtxBatchAsync(); }
         catch (Exception) { /* Status text explains why nothing changed. */ }
@@ -397,6 +397,23 @@ public partial class ReferenceBatchPreviewPanel : UserControl
         if (DataContext is not ReferenceBatchPreviewViewModel vm) return;
         try { await vm.RefreshAsync(); }
         catch (Exception) { OperationStatusText.SetCurrentValue(System.Windows.Controls.TextBlock.TextProperty, "未能验证本地快照或 Core 回执，请稍后重试。"); }
+    }
+
+    private async void DelegateReviewedBatch_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is not ReferenceBatchPreviewViewModel vm || !vm.CanDelegateReviewedBatch
+            || vm.Receipt is not { } receipt) return;
+        var shots = string.Join("、", receipt.References.Select(item => item.ShotId));
+        var summary = $"项目 {vm.GoalId}\n创意包 {vm.CreativePackageId}\n镜头 {shots}\n"
+            + $"审批到期 {receipt.ExpiresAt.ToLocalTime():yyyy-MM-dd HH:mm:ss zzz}\n\n"
+            + "核验当前审批、冻结计划并放行本机 GPU 顺序执行本批。未开始时可撤销。"
+            + "不包含其他项目、自动重拍、云端付费或发布。是否继续？";
+        if (System.Windows.MessageBox.Show(Window.GetWindow(this), summary, "确认本批委托",
+            MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        if (DataContext != vm || !vm.CanDelegateReviewedBatch || vm.Receipt != receipt) return;
+        try { await vm.DelegateReviewedBatchAsync(receipt.ApprovalId); }
+        catch (Exception) { /* The original approval, freeze and Worker checks retain their own status. */ }
+        OperationStatusText.SetCurrentValue(System.Windows.Controls.TextBlock.TextProperty, vm.StatusText);
     }
 
     private async void CreateReviewedPlan_Click(object sender, RoutedEventArgs e)

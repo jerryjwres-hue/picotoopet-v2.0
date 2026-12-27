@@ -227,6 +227,10 @@
     <Button x:Name="RefreshBatchButton" Content="刷新 Core 回执" Padding="12,7" Margin="0,0,8,8" IsEnabled="{Binding CanRefresh, FallbackValue=False}" Click="RefreshBatch_Click" />
     <Button x:Name="OpenApprovalsButton" Content="打开审批中心" Padding="12,7" Margin="0,0,0,8" Click="OpenApprovals_Click" />
    </WrapPanel>
+   <Button x:Name="DelegateReviewedBatchButton" Content="委托本机执行本批已批准镜头"
+           HorizontalAlignment="Left" Padding="12,7" Margin="0,0,0,8"
+           ToolTip="刷新当前项目的有效 LTX 审批后，一次确认冻结计划并放行本批。不会授权其他项目或发布。"
+           IsEnabled="{Binding CanDelegateReviewedBatch, FallbackValue=False}" Click="DelegateReviewedBatch_Click"/>
    <Button x:Name="CreateReviewedPlanButton" Content="{Binding ReviewedPlanLabel, FallbackValue=创建已审核生产计划}"
            HorizontalAlignment="Left" Padding="12,7" Margin="0,0,0,8"
            IsEnabled="{Binding CanCreateReviewedPlan, FallbackValue=False}" Click="CreateReviewedPlan_Click" />

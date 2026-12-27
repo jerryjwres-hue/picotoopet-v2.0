@@ -1036,6 +1036,16 @@ internal static class ReferenceBatchPreviewWpfSmokeTests
             SmokeAssert.Equal("Approved", vm.Receipt?.Status, "Receipt must be refreshed to Approved");
             SmokeAssert.True(!vm.CanConfirmOwnerLocalSelection, "A confirmed batch cannot be confirmed twice");
 
+            SmokeAssert.True(!vm.CanDelegateReviewedBatch, "Incomplete freeze requires a fresh review");
+            await vm.RefreshAsync();
+            SmokeAssert.True(vm.CanDelegateReviewedBatch, "Restore one approved batch without approving it again");
+            await RejectAsync(() => vm.DelegateReviewedBatchAsync("wrong-approval"));
+            SmokeAssert.Equal(1, gateway.FreezeCalls, "A different approval cannot be used");
+            await RejectAsync(() => vm.DelegateReviewedBatchAsync(gateway.CurrentApprovalId));
+            SmokeAssert.Equal(2, gateway.FreezeCalls, "Explicit delegation retries the same approved freeze");
+            SmokeAssert.Equal(1, gateway.Decisions.Count, "Reconnecting must never issue a new approval");
+            SmokeAssert.True(!vm.CanDelegateReviewedBatch, "Partial freeze requires refresh");
+
             // B. Re-confirming the same images after the approval expired: Core
             //    replays the old expired receipt for the same key, so the window
             //    renews once with a distinct key and decides the NEW approval.
@@ -1082,6 +1092,8 @@ internal static class ReferenceBatchPreviewWpfSmokeTests
             await RejectAsync(() => manual.UseOwnerLocalCandidateAsync(manual.ObservedCandidates[0]));
 
             var panel = new ReferenceBatchPreviewPanel();
+            SmokeAssert.True(panel.FindName("DelegateReviewedBatchButton") is Button,
+                "Missing reviewed project delegation action");
             SmokeAssert.True(panel.FindName("ConfirmOwnerLocalSelectionButton") is Button,
                 "One-click owner confirmation button is missing");
             SmokeAssert.True(panel.FindName("AbandonUnstartedLtxBatchButton") is Button,

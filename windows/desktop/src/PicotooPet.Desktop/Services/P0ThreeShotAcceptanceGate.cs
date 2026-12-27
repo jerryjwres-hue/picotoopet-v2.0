@@ -367,12 +367,15 @@ internal static partial class P0ThreeShotAcceptanceGate
     // 11c. Owner "放弃未开始的视频批次": close the ACTIVE batch from its own
     //      facts. In-flight or leased shots are refused by the writer below.
     internal static Task<int> AbandonUnstartedLtxBatchAsync(
-        Func<string, CancellationToken, Task<ProductionJobRecord>> readJob, CancellationToken ct) =>
+        Func<string, CancellationToken, Task<ProductionJobRecord>> readJob, CancellationToken ct,
+        string packageId, string packageDigest, string projectKey) =>
         AbandonUnstartedLtxBatchAtAsync(DefaultPath,
-            new ProductionSubmissionJournal(ProductionSubmissionJournal.DefaultRoot), readJob, ct);
+            new ProductionSubmissionJournal(ProductionSubmissionJournal.DefaultRoot), readJob, ct,
+            packageId, packageDigest, projectKey);
 
     internal static async Task<int> AbandonUnstartedLtxBatchAtAsync(string path, ProductionSubmissionJournal journal,
-        Func<string, CancellationToken, Task<ProductionJobRecord>> readJob, CancellationToken ct)
+        Func<string, CancellationToken, Task<ProductionJobRecord>> readJob, CancellationToken ct,
+        string packageId, string packageDigest, string projectKey)
     {
         var active = ActiveEntries(ReadAt(path));
         if (active is null) return 0;
@@ -381,6 +384,10 @@ internal static partial class P0ThreeShotAcceptanceGate
             current.Add(await readJob(entry.JobId, ct).ConfigureAwait(false));
         using var gpu = journal.AcquireGpu();
         if (journal.Pending().Count != 0) throw new ProductionWorkerException("MEDIA_PENDING_RECONCILIATION");
+        ct.ThrowIfCancellationRequested();
+        if (!BelongsToStory(current, packageId) || current.Any(job =>
+                job.CreativePackageDigest != packageDigest || job.ProjectKey != projectKey))
+            throw new ProductionWorkerException("LTX_BATCH_PROJECT_MISMATCH");
         ReturnLtxBatchToHoldAtPath(current, abandonUnfinished: true, path);
         return current.Count;
     }

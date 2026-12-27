@@ -308,17 +308,33 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
         //    the local Worker before the approval window can lapse.
         try
         {
-            if (CanCreateReviewedPlan) await CreateReviewedPlanAsync(ct);
-            if (CanArmReviewedLtxJobs) await ArmReviewedLtxJobsAsync(ct);
+            if (CanDelegateReviewedBatch) await DelegateReviewedBatchAsync(receipt.ApprovalId, ct);
+            else StatusText = "首帧已批准，尚未放行。请刷新当前项目回执并核对生产计划。";
         }
         catch
         {
             StatusText = "首帧已批准，但视频没能自动开始：" + StatusText;
             throw;
         }
-        StatusText = CreatedLtxJobs.Count > 0
-            ? $"已确认首帧并开始生成 {CreatedLtxJobs.Count} 个视频镜头；本机 Worker 按顺序执行。"
-            : "首帧已批准；视频计划尚未冻结，请稍后重试。";
+    }
+
+    // Only an explicit, project-bound owner action may request both steps.
+    public bool CanDelegateReviewedBatch => _portraitFluxCandidate && CanCreateReviewedPlan
+        && _initialReceipt is not null && Receipt?.ApprovalId == _initialReceipt.ApprovalId;
+
+    public async Task DelegateReviewedBatchAsync(string approvalId, CancellationToken ct = default)
+    {
+        if (!CanDelegateReviewedBatch || Receipt?.ApprovalId != approvalId)
+            throw new InvalidDataException("REFERENCE_DELEGATION_APPROVAL_CHANGED");
+        ct.ThrowIfCancellationRequested();
+        await CreateReviewedPlanAsync(ct);
+        ct.ThrowIfCancellationRequested();
+        if (!CanArmReviewedLtxJobs || Receipt?.ApprovalId != approvalId)
+        {
+            StatusText = "计划尚未完整核验或审批已过期。未放行，请刷新 Core 回执。";
+            throw new InvalidDataException("REFERENCE_DELEGATION_NOT_CURRENT");
+        }
+        await ArmReviewedLtxJobsAsync(ct);
     }
 
     public bool CanAbandonUnstartedLtxBatch => !IsBusy && _portraitFluxCandidate && _gateway is IReviewedLtxPilotGateway;
@@ -333,11 +349,16 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
         try
         {
             var count = await P0ThreeShotAcceptanceGate.AbandonUnstartedLtxBatchAsync(
-                production.ReadReviewedLtxJobAsync, ct);
+                production.ReadReviewedLtxJobAsync, ct, CreativePackageId, CreativePackageDigest, "goal-" + GoalId);
             StatusText = count == 0
                 ? "当前没有已放行、未开始的视频批次。"
                 : $"已放弃 {count} 个未开始的视频镜头；可以重新确认首帧并开始生成。";
             return count;
+        }
+        catch (ProductionWorkerException error) when (error.Code == "LTX_BATCH_PROJECT_MISMATCH")
+        {
+            StatusText = "当前放行的批次属于其他项目或版本。请打开对应项目撤销，原授权未改变。";
+            throw;
         }
         catch (PicotooPet.Desktop.Core.Production.ProductionWorkerException error)
             when (error.Code == "LTX_BATCH_IN_FLIGHT")
@@ -1350,6 +1371,9 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
             //     two/three never need a hand-edited acceptance file.
             await P0ThreeShotAcceptanceGate.ReturnFinishedLtxBatchToHoldAsync(
                 verified, production.ReadReviewedLtxJobAsync, ct);
+            ct.ThrowIfCancellationRequested();
+            if (current.ExpiresAt <= DateTimeOffset.UtcNow)
+                throw new InvalidDataException("REFERENCE_LTX_APPROVAL_NOT_CURRENT");
             P0ThreeShotAcceptanceGate.ArmReviewedLtxJobs(verified);
             StatusText = $"已明确放行 {verified.Count} 个冻结 LTX 镜头；由既有 Worker 顺序执行，尚未确认渲染成功。";
         }
@@ -1548,6 +1572,7 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
         RaisePropertyChanged(nameof(CanSubmit));
         RaisePropertyChanged(nameof(CanRefresh));
         RaisePropertyChanged(nameof(CanCreateReviewedPlan));
+        RaisePropertyChanged(nameof(CanDelegateReviewedBatch));
         RaisePropertyChanged(nameof(CanArmReviewedLtxJobs));
         RaisePropertyChanged(nameof(CanReadLtxReview));
     }
