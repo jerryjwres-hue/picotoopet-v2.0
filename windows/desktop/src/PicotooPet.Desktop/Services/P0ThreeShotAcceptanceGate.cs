@@ -367,15 +367,15 @@ internal static partial class P0ThreeShotAcceptanceGate
     // 11c. Owner "放弃未开始的视频批次": close the ACTIVE batch from its own
     //      facts. In-flight or leased shots are refused by the writer below.
     internal static Task<int> AbandonUnstartedLtxBatchAsync(
-        Func<string, CancellationToken, Task<ProductionJobRecord>> readJob, CancellationToken ct,
-        string packageId, string packageDigest, string projectKey) =>
+        Func<string, CancellationToken, Task<ProductionJobRecord>> readJob,
+        string packageId, string packageDigest, string projectKey, CancellationToken ct) =>
         AbandonUnstartedLtxBatchAtAsync(DefaultPath,
-            new ProductionSubmissionJournal(ProductionSubmissionJournal.DefaultRoot), readJob, ct,
-            packageId, packageDigest, projectKey);
+            new ProductionSubmissionJournal(ProductionSubmissionJournal.DefaultRoot), readJob,
+            packageId, packageDigest, projectKey, ct);
 
     internal static async Task<int> AbandonUnstartedLtxBatchAtAsync(string path, ProductionSubmissionJournal journal,
-        Func<string, CancellationToken, Task<ProductionJobRecord>> readJob, CancellationToken ct,
-        string packageId, string packageDigest, string projectKey)
+        Func<string, CancellationToken, Task<ProductionJobRecord>> readJob,
+        string packageId, string packageDigest, string projectKey, CancellationToken ct)
     {
         var active = ActiveEntries(ReadAt(path));
         if (active is null) return 0;

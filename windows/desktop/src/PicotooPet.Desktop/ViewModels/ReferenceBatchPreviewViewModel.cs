@@ -349,7 +349,7 @@ public sealed class ReferenceBatchPreviewViewModel : ObservableObject
         try
         {
             var count = await P0ThreeShotAcceptanceGate.AbandonUnstartedLtxBatchAsync(
-                production.ReadReviewedLtxJobAsync, ct, CreativePackageId, CreativePackageDigest, "goal-" + GoalId);
+                production.ReadReviewedLtxJobAsync, CreativePackageId, CreativePackageDigest, "goal-" + GoalId, ct);
             StatusText = count == 0
                 ? "当前没有已放行、未开始的视频批次。"
                 : $"已放弃 {count} 个未开始的视频镜头；可以重新确认首帧并开始生成。";

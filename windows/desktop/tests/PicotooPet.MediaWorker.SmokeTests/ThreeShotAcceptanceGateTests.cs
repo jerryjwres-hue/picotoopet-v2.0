@@ -515,25 +515,24 @@ internal static class ThreeShotAcceptanceGateTests
         Directory.CreateDirectory(journalRoot);
         var journal = new ProductionSubmissionJournal(journalRoot);
         RecoveryTests.Assert(P0ThreeShotAcceptanceGate.AbandonUnstartedLtxBatchAtAsync(path, journal,
-                (id, _) => Task.FromResult(a.Single(job => job.ProductionJobId == id)), CancellationToken.None,
-                a[0].CreativePackageId, a[0].CreativePackageDigest, a[0].ProjectKey)
+                (id, _) => Task.FromResult(a.Single(job => job.ProductionJobId == id)),
+                a[0].CreativePackageId, a[0].CreativePackageDigest, a[0].ProjectKey, CancellationToken.None)
             .GetAwaiter().GetResult() == 0, "HOLD has nothing to abandon");
         P0ThreeShotAcceptanceGate.ArmReviewedLtxJobsAtPath(b, path);
         Expect("LTX_BATCH_PROJECT_MISMATCH", () => P0ThreeShotAcceptanceGate.AbandonUnstartedLtxBatchAtAsync(path, journal,
-                (id, _) => Task.FromResult(b.Single(job => job.ProductionJobId == id)), CancellationToken.None,
-                a[0].CreativePackageId, a[0].CreativePackageDigest, a[0].ProjectKey).GetAwaiter().GetResult(),
+                (id, _) => Task.FromResult(b.Single(job => job.ProductionJobId == id)),
+                a[0].CreativePackageId, a[0].CreativePackageDigest, a[0].ProjectKey, CancellationToken.None).GetAwaiter().GetResult(),
             "One project must not release another project's batch");
         RecoveryTests.Assert(Mode() == "allow_ltx_batch", "Cross-project cancellation must not modify the grant");
         Expect("LTX_BATCH_IN_FLIGHT", () => P0ThreeShotAcceptanceGate.AbandonUnstartedLtxBatchAtAsync(path, journal,
                 (id, _) => Task.FromResult(b.Single(job => job.ProductionJobId == id) is var job && job == b[1]
                     ? job with { Status = "Rendering" } : b.Single(x => x.ProductionJobId == id)),
-                CancellationToken.None,
-                b[0].CreativePackageId, b[0].CreativePackageDigest, b[0].ProjectKey).GetAwaiter().GetResult(),
+                b[0].CreativePackageId, b[0].CreativePackageDigest, b[0].ProjectKey, CancellationToken.None).GetAwaiter().GetResult(),
             "a rendering shot must never be abandoned");
         RecoveryTests.Assert(Mode() == "allow_ltx_batch", "rejected abandon must keep the permit");
         RecoveryTests.Assert(P0ThreeShotAcceptanceGate.AbandonUnstartedLtxBatchAtAsync(path, journal,
-                (id, _) => Task.FromResult(b.Single(job => job.ProductionJobId == id)), CancellationToken.None,
-                b[0].CreativePackageId, b[0].CreativePackageDigest, b[0].ProjectKey)
+                (id, _) => Task.FromResult(b.Single(job => job.ProductionJobId == id)),
+                b[0].CreativePackageId, b[0].CreativePackageDigest, b[0].ProjectKey, CancellationToken.None)
             .GetAwaiter().GetResult() == 3, "three never-started shots are abandoned");
         RecoveryTests.Assert(Mode() == "hold", "abandoned batch must return to HOLD");
         P0ThreeShotAcceptanceGate.ArmReviewedLtxJobsAtPath(c, path);
