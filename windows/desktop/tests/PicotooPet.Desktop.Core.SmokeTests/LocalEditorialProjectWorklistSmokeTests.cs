@@ -226,9 +226,46 @@ internal static class LocalEditorialProjectWorklistSmokeTests
             "A single shot at the threshold is not long, even with a larger source budget");
     }
 
-    internal static void Run()
+    private static void CheckPlannedCameraLabels()
+    {
+        LocalEditorialProjectWorklist Plan(string?[] cameras)
+        {
+            var rows = cameras.Select((camera, i) => new LocalEditorialWorklistRow(
+                $"Q{i + 1:D2}", i * 24, (i + 1) * 24, "Wide, medium, close-up in narrative text",
+                camera, 97, "RangeMismatch", "clip", 0, 12)).ToArray();
+            return new LocalEditorialProjectWorklist("Synthetic", 24, rows.Length * 24, "plan",
+                "ExplicitSpans", rows, "receipt", null, 0, 0, DateTimeOffset.UnixEpoch);
+        }
+
+        const string prefix = "计划景别标签（非实际画面核验） · ";
+        var mixed = Plan(["  Wide ", "Wide shot", "LONG SHOT", "远景", "全景",
+            "Medium", "mEDium shot", "中景", "CLOSE-UP", "close up", "closeup", "近景", "特写",
+            "Wide low tracking view", "Not a close-up", null, "   "]).Summary;
+        SmokeAssert.True(mixed.Contains(prefix + "远/全景 5 · 中景 3 · 近景/特写 5 · 其他/未识别 2 · 未标注 2",
+            StringComparison.Ordinal), "PLANNED_CAMERA_COVERAGE_RED: counts only explicit whole camera labels");
+        SmokeAssert.True(!mixed.Contains("未见明确标签：", StringComparison.Ordinal),
+            "No label gap when all three groups are explicitly represented");
+
+        var sparse = Plan(["Wide shot", "Medium-profile pan", "Close-up then medium", null]).Summary;
+        SmokeAssert.True(sparse.Contains(prefix + "远/全景 1 · 中景 0 · 近景/特写 0 · 其他/未识别 2 · 未标注 1" +
+            " · 未见明确标签：中景、近景/特写", StringComparison.Ordinal),
+            "Free descriptions and narrative purpose cannot establish camera-label coverage");
+
+        var unlabelled = Plan([null, null]).Summary;
+        SmokeAssert.True(unlabelled.Contains(prefix + "远/全景 0 · 中景 0 · 近景/特写 0 · 其他/未识别 0 · 未标注 2" +
+            " · 未见明确标签：远/全景、中景、近景/特写", StringComparison.Ordinal),
+            "Simple plans without camera metadata report unlabelled, not inferred visual gaps");
+    }
+
+    internal static void RunPlanSummaryOnly()
     {
         CheckPlannedPacing();
+        CheckPlannedCameraLabels();
+    }
+
+    internal static void Run()
+    {
+        RunPlanSummaryOnly();
         var project = Path.Combine(Path.GetTempPath(), "PicotooWorklistSmoke-" + Guid.NewGuid().ToString("N"));
         var outside = project + "-outside";
         Directory.CreateDirectory(project);

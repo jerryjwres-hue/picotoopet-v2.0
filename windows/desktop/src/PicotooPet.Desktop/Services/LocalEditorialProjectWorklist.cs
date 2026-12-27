@@ -35,9 +35,45 @@ public sealed record LocalEditorialProjectWorklist(
         (PlanFormat == "BudgetSpans" ? " · 按原始预算累计区间" : " · 原作区间") +
         (ReceiptSha256 is null ? " · 未选择对照回执" :
         $" · 回执精确坐标匹配 {MatchedFrames} 帧；未对应回执行 {UnmatchedReceiptRows} 条") +
-        "\n" + PlannedPacing();
+        "\n" + PlannedPacing() + "\n" + PlannedCameraCoverage();
     public string Detail { get; } = "只读项目计划。源镜头帧数为作者预算，非实测生成。对照回执仅核验独立文件及镜头坐标，" +
         "无计划版本绑定，不代表审片、实际播放、完片、生产或发布批准。";
+
+    private string PlannedCameraCoverage()
+    {
+        int wide = 0, medium = 0, close = 0, unknown = 0, unlabelled = 0;
+        foreach (var row in Rows)
+        {
+            // Camera is free text, not a defined camera enum. Recognize whole, explicit
+            // shot-size labels only; neither narrative purpose nor substrings prove coverage.
+            switch (row.Camera?.Trim().ToUpperInvariant())
+            {
+                case null or "":
+                    unlabelled++;
+                    break;
+                case "WIDE" or "WIDE SHOT" or "LONG SHOT" or "远景" or "全景":
+                    wide++;
+                    break;
+                case "MEDIUM" or "MEDIUM SHOT" or "中景":
+                    medium++;
+                    break;
+                case "CLOSE-UP" or "CLOSE UP" or "CLOSEUP" or "近景" or "特写":
+                    close++;
+                    break;
+                default:
+                    unknown++;
+                    break;
+            }
+        }
+
+        var missing = new List<string>(3);
+        if (wide == 0) missing.Add("远/全景");
+        if (medium == 0) missing.Add("中景");
+        if (close == 0) missing.Add("近景/特写");
+        return string.Create(CultureInfo.InvariantCulture,
+            $"计划景别标签（非实际画面核验） · 远/全景 {wide} · 中景 {medium} · 近景/特写 {close} · 其他/未识别 {unknown} · 未标注 {unlabelled}") +
+            (missing.Count == 0 ? string.Empty : " · 未见明确标签：" + string.Join("、", missing));
+    }
 
     private string PlannedPacing()
     {

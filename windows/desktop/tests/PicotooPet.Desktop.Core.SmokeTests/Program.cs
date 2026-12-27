@@ -15,6 +15,12 @@ internal static class Program
     {
         try
         {
+            if (args.Contains("--local-editorial-plan-summary-only", StringComparer.Ordinal))
+            {
+                LocalEditorialProjectWorklistSmokeTests.RunPlanSummaryOnly();
+                Console.WriteLine("LOCAL_EDITORIAL_PLAN_SUMMARY_SYNTHETIC=PASS; PLAN_LABELS_ONLY; ACTUAL_MEDIA=NO");
+                return 0;
+            }
             if (args.Contains("--local-editorial-project-worklist-only", StringComparer.Ordinal))
             {
                 LocalEditorialProjectWorklistSmokeTests.Run();
