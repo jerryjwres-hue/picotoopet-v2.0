@@ -5,8 +5,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $branch='validation/r7-offline-editorial-player-20261224'
 $pinFile='r7-reviewed-trees.json'
-if ($env:GITHUB_REF -ceq 'refs/heads/validation/r8-offline-editorial-project-worklist-20261224') {
-    $branch='validation/r8-offline-editorial-project-worklist-20261224'
+if ($env:GITHUB_REF -ceq 'refs/heads/validation/r8-episode-review-20261227') {
+    $branch='validation/r8-episode-review-20261227'
     $pinFile='r8-reviewed-trees.json'
 }
 $ref="refs/heads/$branch"

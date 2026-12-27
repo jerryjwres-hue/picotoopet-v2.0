@@ -31,7 +31,7 @@ CANDIDATE_REF = "refs/heads/" + CANDIDATE_BRANCH
 CANDIDATE_WORKFLOW_REF = REPO + "/.github/workflows/windows-ui-preview-release.yml@" + CANDIDATE_REF
 OFFLINE_CANDIDATE_BRANCH = "validation/r5-offline-editorial-ui-preview-20261224"
 PLAYER_CANDIDATE_BRANCH = "validation/r7-offline-editorial-player-20261224"
-WORKLIST_CANDIDATE_BRANCH = "validation/r8-offline-editorial-project-worklist-20261224"
+WORKLIST_CANDIDATE_BRANCH = "validation/r8-episode-review-20261227"
 MANUAL_CANDIDATE_BRANCHES = (CANDIDATE_BRANCH, OFFLINE_CANDIDATE_BRANCH, PLAYER_CANDIDATE_BRANCH, WORKLIST_CANDIDATE_BRANCH)
 
 

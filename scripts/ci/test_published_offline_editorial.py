@@ -15,7 +15,7 @@ from test_published_maintenance_exit import APP, digest, hosted, native, process
 
 REF = "refs/heads/validation/r5-offline-editorial-ui-preview-20261224"
 PLAYER_REF = "refs/heads/validation/r7-offline-editorial-player-20261224"
-WORKLIST_REF = "refs/heads/validation/r8-offline-editorial-project-worklist-20261224"
+WORKLIST_REF = "refs/heads/validation/r8-episode-review-20261227"
 FLAG = "--local-editorial-review"
 TITLE = "Picotoo Pet AI - Local Editorial Review (Offline / Read-only)"
 TARGET = "PicotooPetV2/MacCoreApiToken"
